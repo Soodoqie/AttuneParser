@@ -3341,6 +3341,209 @@ def run_real_full_integrated_tests():
     TalorianTP:SetBlockEnabled("auctionTrade", true)
     _G.AuctionFrame:Hide()
 
+    -- Suite 24: 2026-12-01 Client Repack & Protocol Audit Regressions (AP v1.3.5 + TalorianTP v4.3.3)
+    -- 24.1: ASMSG_FORGE_MAP maps E:39..66 into main bank container bag=-1 slots 1..28
+    _G.BankFrame = _G.BankFrame or CreateFrame("Frame", "BankFrame")
+    _G.BankFrame:Show()
+    local _origGCS24, _origGCIL24 = _G.GetContainerNumSlots, _G.GetContainerItemLink
+    local _oCAS24, _oCAP24, _oCAAT24 = _G.CustomAttuneItemStatus, _G.CustomAttuneProgress, _G.CustomAttuneAbsorbedTier
+    AP.Data.Items[99611] = "4|4|6|4|251|80|100|1|0|0|-1|0|5:25|BankTestItem"
+    AP:InvalidateCaches(false)
+    _G.CustomAttuneProgress = function(id, sfx)
+        if id == 99611 then return 0, nil, 0, 0 end
+        if _oCAP24 then return _oCAP24(id, sfx) end
+        return -1, nil, 0, 0
+    end
+    _G.CustomAttuneAbsorbedTier = function(id, sfx)
+        if id == 99611 then return 0 end
+        if _oCAAT24 then return _oCAAT24(id, sfx) end
+        return nil
+    end
+    local _bag24 = { [-1] = { [1] = "item:99611:0:0:0:0:0:0" } }
+    _G.GetContainerNumSlots = function(b)
+        if b == -1 then return 28 end
+        return _origGCS24 and _origGCS24(b) or 0
+    end
+    _G.GetContainerItemLink = function(b, s)
+        if b == -1 then return _bag24[-1][s] end
+        return _origGCIL24 and _origGCIL24(b, s) or nil
+    end
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_FORGE_MAP", "E:39:2", "UNKNOWN", UnitName("player"))
+    assert(AP.forgeBag[-1] and AP.forgeBag[-1][1] == 2,
+        "24.1: ASMSG_FORGE_MAP E:39:2 must map to AP.forgeBag[-1][1]=2! got=" .. tostring(AP.forgeBag[-1] and AP.forgeBag[-1][1]))
+    local stBank24 = AP:GetBagItemsStatus(true)
+    local foundBank24 = false
+    for _, it in ipairs(stBank24.readyToAbsorb or {}) do
+        if it.where == "bank" and it.bag == -1 and it.slot == 1 and it.itemId == 99611 and it.instanceTier == 2 then
+            foundBank24 = true
+            break
+        end
+    end
+    assert(foundBank24, "24.1: GetBagItemsStatus must resolve instanceTier=2 for main bank bag=-1 slot=1 from E:39:2!")
+    _G.BankFrame:Hide()
+    AP.Data.Items[99611] = nil
+    _G.CustomAttuneProgress = _oCAP24
+    _G.CustomAttuneAbsorbedTier = _oCAAT24
+    _G.GetContainerNumSlots = _origGCS24
+    _G.GetContainerItemLink = _origGCIL24
+    AP:InvalidateCaches(false)
+
+    -- 24.2: ASMSG_PETLOOT_STATE supports PETSTOR_1129 tiers 0..5 and caps 100..1000
+    local plFields = {}
+    for i = 1, 29 do plFields[i] = "0" end
+    plFields[7] = "5"; plFields[9] = "12"; plFields[10] = "1000"; plFields[20] = "10"; plFields[21] = "99"
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PETLOOT_STATE", table.concat(plFields, ":"), "WHISPER", UnitName("player"))
+    assert(AP.petLootState.tier == 5 and AP.petLootState.cap == 1000,
+        "24.2: ASMSG_PETLOOT_STATE must expose tier=5 and cap=1000!")
+    plFields[7] = "4"; plFields[10] = "0"; plFields[21] = "100"
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PETLOOT_STATE", table.concat(plFields, ":"), "WHISPER", UnitName("player"))
+    assert(AP.petLootState.tier == 4 and AP.petLootState.cap == 700,
+        "24.2: ASMSG_PETLOOT_STATE tier 4 fallback cap must be 700! got=" .. tostring(AP.petLootState.cap))
+
+    -- 24.3: EvalItemForValdris fallback preserves item suffix link when CustomAttuneItemStatus is nil
+    local _oGCS24b, _oGCIL24b, _oGII24b = _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetItemInfo
+    local _origFB24 = AP.forgeBag
+    AP.Data.Items[99612] = "4|4|5|4|251|80|100|1|2|0|-1|0|5:25|ValdrisSfxItem"
+    _G.CustomAttuneItemStatus = nil
+    _G.CustomAttuneProgress = function(id, sfx)
+        if id == 99612 and sfx == 77 then return 0, nil, 0, 0 end
+        return -1, nil, 0, 0
+    end
+    _G.CustomAttuneAbsorbedTier = nil
+    AP:InvalidateCaches(false)
+    local _sfxBag24 = { [0] = { [1] = "item:99612:0:0:0:0:0:77:0" } }
+    _G.GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end
+    _G.GetContainerItemLink = function(b, s) return _sfxBag24[b] and _sfxBag24[b][s] end
+    _G.GetItemInfo = function(x)
+        if tostring(x):find("99612", 1, true) then
+            return "ValdrisSfxItem", "item:99612:0:0:0:0:0:77:0", 4, 251, 80, "Доспехи", "Латы", 1, "INVTYPE_CHEST", "Interface\\Icons\\INV_Misc_QuestionMark"
+        end
+        return _oGII24b(x)
+    end
+    AP.forgeBag = { [0] = { [1] = 0 } }
+    local candsSfx, totSfx = AP:GetValdrisCandidates(1)
+    assert(totSfx == 1 and candsSfx[1] and candsSfx[1].eid == 99612 and candsSfx[1].sfx == 77,
+        "24.3: EvalItemForValdris fallback must pass full suffixed link to GetItemServerStatus! got tot=" .. tostring(totSfx))
+    AP.forgeBag = _origFB24
+    AP.Data.Items[99612] = nil
+    _G.GetContainerNumSlots = _oGCS24b
+    _G.GetContainerItemLink = _oGCIL24b
+    _G.GetItemInfo = _oGII24b
+    _G.CustomAttuneItemStatus = _oCAS24
+    _G.CustomAttuneProgress = _oCAP24
+    _G.CustomAttuneAbsorbedTier = _oCAAT24
+    AP:InvalidateCaches(false)
+
+    -- 24.4: TalorianTP GOSSIP_SHOW never hijacks non-Talorian NPC and detects entry 500031 by GUID
+    local _oUE24, _oUN24, _oUG24 = _G.UnitExists, _G.UnitName, _G.UnitGUID
+    local _oGGO24, _oSGO24, _oDate24 = _G.GetGossipOptions, _G.SelectGossipOption, _G.date
+    local _oMode24, _oEn24 = TalorianTP_DB.mode, TalorianTP_DB.enabled
+    local _clicked24 = {}
+    _G.date = _G.date or function() return "12:00:00" end
+    _G.SelectGossipOption = function(idx) _clicked24[#_clicked24 + 1] = idx end
+    _G.GetGossipOptions = function() return "Посмотреть банк", "gossip" end
+    TalorianTP_DB.enabled = true
+    TalorianTP_DB.mode = "bank"
+    _G.UnitExists = function(u) return u == "npc" or u == "target" or u == "player" end
+    _G.UnitName = function(u)
+        if u == "npc" then return "Банкир Даларана" end
+        if u == "target" then return "Талориан" end
+        return _oUN24(u)
+    end
+    _G.UnitGUID = function(u)
+        if u == "npc" then return "0xF130001234000001" end
+        if u == "target" then return "0xF13007A13F000002" end
+        return _oUG24(u)
+    end
+    _G._FireEvent("GOSSIP_SHOW")
+    assert(#_clicked24 == 0, "24.4: GOSSIP_SHOW must NOT auto-select gossip on non-Talorian NPC even when targeting Talorian!")
+    _G.UnitName = function(u)
+        if u == "npc" then return "НовоеИмяСпутника" end
+        return _oUN24(u)
+    end
+    _G.UnitGUID = function(u)
+        if u == "npc" then return "0xF13007A13F000003" end -- entry 0x07A13F = 500031
+        return _oUG24(u)
+    end
+    _G._FireEvent("GOSSIP_SHOW")
+    assert(#_clicked24 == 1 and _clicked24[1] == 1,
+        "24.4: GOSSIP_SHOW must trigger for Talorian NPC matched by entry 500031 GUID!")
+    _G.UnitExists, _G.UnitName, _G.UnitGUID = _oUE24, _oUN24, _oUG24
+    _G.GetGossipOptions, _G.SelectGossipOption, _G.date = _oGGO24, _oSGO24, _oDate24
+    TalorianTP_DB.mode, TalorianTP_DB.enabled = _oMode24, _oEn24
+
+    -- 24.5: TalorianTP main eventFrame ignores spoofed CHAT_MSG_ADDON ASMSG_ATC_ZONES
+    local ui24 = TalorianTP:OpenUI()
+    local _origRef24 = ui24.RefreshButtons
+    local _refHits24 = 0
+    ui24.RefreshButtons = function(self, ...)
+        _refHits24 = _refHits24 + 1
+        if _origRef24 then return _origRef24(self, ...) end
+    end
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATC_ZONES", "1\t4812:0:99:Spoofed", "WHISPER", "EvilSpoofer")
+    assert(_refHits24 == 0, "24.5: Main eventFrame must drop ASMSG_ATC_ZONES from other players! hits=" .. tostring(_refHits24))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATC_ZONES", "1\t4812:1:10:Цитадель Ледяной Короны", "WHISPER", UnitName("player"))
+    assert(_refHits24 == 1, "24.5: Main eventFrame must accept own ASMSG_ATC_ZONES! hits=" .. tostring(_refHits24))
+    ui24.RefreshButtons = _origRef24
+
+    -- 24.6: SC:SetDungeonTier sends ACMSG_MPLUS_DLEVEL when MPlusV3.on and GetDungeonDifficulty() == 3
+    local _oMP3_24, _oGDD_24 = _G.MPlusV3, _G.GetDungeonDifficulty
+    _G.MPlusV3 = { on = true }
+    _G.GetDungeonDifficulty = function() return 3 end
+    _G._SENT_SRV = {}
+    sc23:SetDungeonTier(3)
+    assert(#_G._SENT_SRV > 0 and _G._SENT_SRV[#_G._SENT_SRV].prefix == "ACMSG_MPLUS_DLEVEL" and _G._SENT_SRV[#_G._SENT_SRV].body == "3",
+        "24.6: SetDungeonTier(3) in Mythic MPlusV3 must send ACMSG_MPLUS_DLEVEL!")
+    _G.GetDungeonDifficulty = function() return 1 end
+    _G._SENT_ADDON = {}
+    sc23:SetDungeonTier(2)
+    assert(#_G._SENT_ADDON > 0 and _G._SENT_ADDON[#_G._SENT_ADDON].prefix == "ACMSG_DUNGEON_LEVEL_SET" and _G._SENT_ADDON[#_G._SENT_ADDON].body == "2",
+        "24.6: SetDungeonTier(2) outside Mythic must send ACMSG_DUNGEON_LEVEL_SET!")
+    _G.MPlusV3, _G.GetDungeonDifficulty = _oMP3_24, _oGDD_24
+
+    -- 24.7: ASMSG_PRIMERET parses all 11 fields including near[0..3], knownTal, knownKl
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PRIMERET", "0\t4\t3\t2\t1\t1\t0\t1\t0\t1\t0", "WHISPER", UnitName("player"))
+    assert(sc23.ret.near and sc23.ret.near[0] == true and sc23.ret.near[1] == false and sc23.ret.near[2] == true
+        and sc23.ret.knownTal == true and sc23.ret.knownKl == false,
+        "24.7: ASMSG_PRIMERET must parse near[0..3], knownTal, and knownKl!")
+
+    -- 24.8: PrimePepe.PERK (singular P.PERK from custom_pepe.lua) resolves in Tab 5
+    local _oPP24 = _G.PrimePepe
+    local _oSel24 = sc23.pepe.sel
+    _G.PrimePepe = { cur = 1, mask = 1, sel = 1, slots = 1, PERK = { [1] = "+5% Реп тест", [21] = "+50% Таверна тест" } }
+    sc23.pepe.sel = 1
+    ui24:SwitchTab(5)
+    if ui24.serverPanel and ui24.serverPanel.Refresh then ui24.serverPanel:Refresh() end
+    local sawPerkSing = false
+    for _, rg in ipairs(_G._REGIONS or {}) do
+        if type(rg._text) == "string" and rg._text:find("+5% Реп тест", 1, true) then
+            sawPerkSing = true
+            break
+        end
+    end
+    assert(sawPerkSing, "24.8: ResolvePepePerkName must read PrimePepe.PERK (singular)!")
+    _G.PrimePepe = _oPP24
+    sc23.pepe.sel = _oSel24
+    ui24:Hide()
+
+    -- 24.9: QNCWrapper qncInCall does not nil out qncOrigMac when qncFallbackOrig is nil
+    _G.IsMacClient = nil
+    local innerCalls24 = 0
+    local function SelfReenterInner(k, ...)
+        innerCalls24 = innerCalls24 + 1
+        if innerCalls24 == 1 then
+            pcall(_G.IsMacClient, "QNC", "nested")
+        end
+        return "inner_ok"
+    end
+    _G.IsMacClient = SelfReenterInner
+    sc23:EnsureQNCWrapper()
+    local okR1, vR1 = pcall(_G.IsMacClient, "QNC", "")
+    local okR2, vR2 = pcall(_G.IsMacClient, "QNC", "")
+    assert(okR1 and vR1 == "inner_ok" and okR2 and vR2 == "inner_ok" and innerCalls24 == 2,
+        "24.9: QNCWrapper re-entry with nil fallback must preserve inner handler! calls=" .. tostring(innerCalls24))
+    _G.IsMacClient = _oMac23
+
     return "FULL_INTEGRATED_PASSED"
     ''')
     print("FULL INTEGRATED RESULT:", res4)

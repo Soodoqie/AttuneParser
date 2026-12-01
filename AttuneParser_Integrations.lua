@@ -5862,6 +5862,9 @@ do
     }
     local function ResolveBagForge(bag, slot, eid)
         local t = (bag and slot and AP.forgeBag and AP.forgeBag[bag]) and AP.forgeBag[bag][slot]
+        if t == nil and bag == -1 and slot and AP.forgeEquip then
+            t = AP.forgeEquip[38 + slot]
+        end
         if t ~= nil then return tonumber(t) or 0 end
         return 0
     end
@@ -6359,7 +6362,7 @@ do
                 end
             end
         elseif type(AP.GetItemServerStatus) == "function" then
-            local st = AP:GetItemServerStatus(eid, "item:" .. eid)
+            local st = AP:GetItemServerStatus(eid, link or ("item:" .. eid))
             if st and (st.doneTier or -1) >= bagForge and not st.isCompleted then
                 curDone = true
                 if (st.doneTier or -1) >= wantMax then nextOpen = false end

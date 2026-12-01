@@ -9,7 +9,7 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.3.4"
+AP.VERSION = "1.3.5"
 AP.Data = AP.Data or {}
 
 -- User-confirmed server tier defaults (replaced live when ASMSG_ATTUNE_TIERS arrives)
@@ -71,7 +71,8 @@ AP.paragon = AP.paragon or { level = 0, curXP = 0, maxXP = 0, loaded = false }
 AP.guildAttuneBonusPct = AP.guildAttuneBonusPct or 0
 AP.worldLocked80 = AP.worldLocked80 or false
 AP.mentorWhere = AP.mentorWhere or nil
-AP.petLootState = AP.petLootState or { rev = -1, count = 0, total = 0, dspHas = 0, dspSkill = 0, proto = 0, flags = 0, sellMask = 7, vendor = 0, balance = 0, loaded = false }
+AP.PETLOOT_CAPS = AP.PETLOOT_CAPS or { [0] = 100, 200, 350, 500, 700, 1000 }
+AP.petLootState = AP.petLootState or { rev = -1, count = 0, total = 0, tier = 0, cap = 100, dspHas = 0, dspSkill = 0, proto = 0, flags = 0, sellMask = 7, vendor = 0, balance = 0, loaded = false }
 AP.petLootItems = AP.petLootItems or {}      -- [dbId] = { dbId, itemId, count, forgeTier, absBP, done, sfx, dspReq }
 AP.petLootJunk = AP.petLootJunk or { summary = nil, running = nil, askPending = false }
 AP.bagum = AP.bagum or { open = false, r1 = 3, r2 = 3, rev1 = 3, rev2 = 3, fee = 1000000, dustEn = false, d = { 0, 0, 0 }, c = { 0, 0, 0, 0 }, frost = 0 }
@@ -2715,8 +2716,11 @@ do
             else
                 if whereLabel == "bank" then
                     itemTier = AP.forgeBag[bag] and AP.forgeBag[bag][slot]
+                    if itemTier == nil and bag == -1 and slot then
+                        itemTier = AP.forgeEquip[38 + slot]
+                    end
                 end
-                if itemTier == nil then
+                if itemTier == nil and (whereLabel ~= "bank" or not AP.forgeMapLoaded) then
                     itemTier = AP.forgeByEntry[eid]
                 end
             end
@@ -4093,9 +4097,18 @@ do
                         local slot, tier = tonumber(b), tonumber(c)
                         if slot and tier then
                             AP.forgeEquip[slot] = tier
-                            local lk = GetInventoryItemLink and GetInventoryItemLink("player", slot)
-                            local eid = lk and AP.ExtractItemId(lk)
-                            if eid then AP.forgeByEntry[eid] = tier end
+                            if slot >= 39 and slot <= 66 then
+                                local bSlot = slot - 38
+                                AP.forgeBag[-1] = AP.forgeBag[-1] or {}
+                                AP.forgeBag[-1][bSlot] = tier
+                                local lk = GetContainerItemLink and GetContainerItemLink(-1, bSlot)
+                                local eid = lk and AP.ExtractItemId(lk)
+                                if eid then AP.forgeByEntry[eid] = tier end
+                            else
+                                local lk = GetInventoryItemLink and GetInventoryItemLink("player", slot)
+                                local eid = lk and AP.ExtractItemId(lk)
+                                if eid then AP.forgeByEntry[eid] = tier end
+                            end
                         end
                     elseif a == "B" then
                         local bg, slot, tier = tonumber(b), tonumber(c), tonumber(d)
@@ -4341,6 +4354,8 @@ do
             if #v >= 15 then
                 local rev = v[21] or 0
                 local cnt = v[9] or 0
+                local pTier = math.max(0, math.min(5, v[7] or 0))
+                local pCap = (v[10] and v[10] > 0) and v[10] or (AP.PETLOOT_CAPS and AP.PETLOOT_CAPS[pTier]) or 100
                 if (AP.petLootState and AP.petLootState.rev ~= rev) or cnt == 0 then
                     AP.petLootItems = {}
                 end
@@ -4350,6 +4365,8 @@ do
                     rev = rev,
                     count = cnt,
                     total = cnt,
+                    tier = pTier,
+                    cap = pCap,
                     proto = v[20] or 0,
                     sellMask = v[22] or 7,
                     flags = v[23] or 0,
