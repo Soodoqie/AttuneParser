@@ -3696,6 +3696,9 @@ def run_ui_overhaul_tests(include_talorian=True):
 
     assert(_G._PH_REG["attune_parser"] and _G._PH_REG["attune_parser"].iconSmall,
         "AttuneParser must register PrimeHub tile with iconSmall")
+    local apMM26 = _G.AttuneParserMinimapButton
+    assert(apMM26 and apMM26:GetWidth() == 31 and apMM26._mmBorder and not apMM26._primeRing and not apMM26._primeBack,
+        "AttuneParserMinimapButton must use single-circle 31x31 TrackingBorder without double slot_ring!")
 
     AttuneParser:OpenUI("bags")
     local apFrame = _G.AttuneParserFrame
@@ -3746,6 +3749,13 @@ def run_ui_overhaul_tests(include_talorian=True):
         _G._FireEvent("PLAYER_LOGIN")
         assert(_G._PH_REG["talorian_tp"] and _G._PH_REG["talorian_tp"].iconSmall,
             "TalorianTP must register PrimeHub tile with iconSmall")
+        local tpMM26 = _G.TalorianMinimapButton
+        assert(tpMM26 and tpMM26:GetWidth() == 31 and tpMM26._mmBorder and not tpMM26._primeRing and not tpMM26._primeBack,
+            "TalorianMinimapButton must use single-circle 31x31 TrackingBorder without double slot_ring!")
+        TalorianTP_DB.enabled = false
+        tpMM26:UpdateVisualState()
+        TalorianTP_DB.enabled = true
+        tpMM26:UpdateVisualState()
         TalorianTP:OpenUI()
         local ui = _G.TalorianMainFrame
         assert(ui and ui.destButtons and #(ui.destButtons) == 24, "TalorianMainFrame must create 24 destination cards")
@@ -3800,6 +3810,70 @@ def run_ui_overhaul_tests(include_talorian=True):
                 "Explorer item tooltip must anchor beside frame, got " .. tostring(aAnc) .. " / " .. tostring(aRelPt))
             af.itemRows[1]._scripts.OnLeave(af.itemRows[1])
         end
+        ''')
+    # Simulated PrimeHub\tex\ enabled pass: verify ii_attune (distinct from hi_attune) & single-circle minimap buttons
+    lua_ph = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua_ph.execute(WOW_SHIM)
+    lua_ph.execute(r'''
+    _G._PH_REG2 = {}
+    _G.PrimeHub = {
+        Register = function(_, def) if type(def) == "table" and def.id then _G._PH_REG2[def.id] = def end end,
+    }
+    local function wrapTex(t)
+        local _oST = t.SetTexture
+        function t:SetTexture(p, ...)
+            _oST(self, p, ...)
+            return true
+        end
+        function t:GetTexture() return self._tex end
+        return t
+    end
+    local _oCT = UIParent.CreateTexture
+    function UIParent:CreateTexture(nm, layer)
+        return wrapTex(_oCT(self, nm, layer))
+    end
+    local _oCF = _G.CreateFrame
+    function _G.CreateFrame(...)
+        local fr = _oCF(...)
+        local _oFCT = fr.CreateTexture
+        function fr:CreateTexture(nm, layer)
+            return wrapTex(_oFCT(self, nm, layer))
+        end
+        return fr
+    end
+    ''')
+    for rel in files:
+        p = resolve_addon_path(rel)
+        with open(p, "r", encoding="utf-8") as fh:
+            lua_ph.execute(fh.read())
+    lua_ph.execute(r'''
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    _G._FireEvent("PLAYER_LOGIN")
+    local apReg = _G._PH_REG2["attune_parser"]
+    assert(apReg and apReg.icon and apReg.icon:find("ii_attune", 1, true) and not apReg.icon:find("hi_attune", 1, true),
+        "With PrimeHub textures, AttuneParser tile must use ii_attune (distinct from Poглощение hi_attune)! got=" .. tostring(apReg and apReg.icon))
+    local apMM = _G.AttuneParserMinimapButton
+    assert(apMM and apMM:GetWidth() == 31 and apMM._mmBorder and not apMM._primeRing and not apMM._primeBack,
+        "With PrimeHub textures, AttuneParserMinimapButton must keep single-circle 31x31 TrackingBorder!")
+    assert(apMM.icon:GetTexture():find("ii_attune", 1, true),
+        "AttuneParserMinimapButton must show cropped ii_attune artwork! got=" .. tostring(apMM.icon:GetTexture()))
+    local med = AttuneParser.Skin.MakeMedallion(UIParent, 28, "ii_attune", "FALLBACK", true)
+    assert(med and med.icon and not med._ring,
+        "MakeMedallion with PrimeHub art must not double-wrap inside slot_ring!")
+    ''')
+    if include_talorian:
+        lua_ph.execute(r'''
+        _G._FireEvent("ADDON_LOADED", "TalorianTP")
+        _G._FireEvent("PLAYER_LOGIN")
+        local tpReg = _G._PH_REG2["talorian_tp"]
+        assert(tpReg and tpReg.icon and tpReg.icon:find("hi_qnav", 1, true),
+            "With PrimeHub textures, TalorianTP tile must keep compass hi_qnav! got=" .. tostring(tpReg and tpReg.icon))
+        local tpMM = _G.TalorianMinimapButton
+        assert(tpMM and tpMM:GetWidth() == 31 and tpMM._mmBorder and not tpMM._primeRing and not tpMM._primeBack,
+            "With PrimeHub textures, TalorianMinimapButton must keep single-circle 31x31 TrackingBorder!")
+        local tmed = TalorianTP.Skin.MakeMedallion(UIParent, 28, "hi_qnav", "FALLBACK", true)
+        assert(tmed and tmed.icon and not tmed._ring,
+            "TalorianTP MakeMedallion with PrimeHub art must not double-wrap inside slot_ring!")
         ''')
     print("SUITE 26 UI OVERHAUL: PASSED (include_talorian=" + str(include_talorian) + ")")
 

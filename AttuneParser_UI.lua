@@ -599,20 +599,28 @@ do
         f:SetSize(sz, sz)
         local hasPrimeFrame = PS.CheckPrimeTex("slot_back") and PS.CheckPrimeTex("slot_ring")
         local texPath = PS.PrimeTex(primeRel, fallbackIcon)
-        if hasPrimeFrame then
+        local isPrimeArt = (type(texPath) == "string") and (texPath:find("PrimeHub\\tex\\", 1, true) ~= nil)
+        if withGlow and PS.CheckPrimeTex("glow_round") then
+            local gl = f:CreateTexture(nil, "BORDER")
+            gl:SetTexture(PRIME_TEX_DIR .. "glow_round")
+            gl:SetBlendMode("ADD")
+            gl:SetSize(sz + 14, sz + 14)
+            gl:SetPoint("CENTER", f, "CENTER", 0, 0)
+            gl:SetAlpha(0.28)
+            f._glow = gl
+        end
+        if isPrimeArt then
+            -- Готовый медальон PrimeHub уже имеет собственный обод - не оборачиваем его во второй slot_ring
+            local ic = f:CreateTexture(nil, "ARTWORK")
+            ic:SetAllPoints(f)
+            ic:SetTexture(texPath)
+            ApplyCleanTexCoord(ic, texPath)
+            f.icon = ic
+        elseif hasPrimeFrame then
             local back = f:CreateTexture(nil, "BACKGROUND")
             back:SetTexture(PRIME_TEX_DIR .. "slot_back")
             back:SetAllPoints(f)
             f._back = back
-            if withGlow and PS.CheckPrimeTex("glow_round") then
-                local gl = f:CreateTexture(nil, "BORDER")
-                gl:SetTexture(PRIME_TEX_DIR .. "glow_round")
-                gl:SetBlendMode("ADD")
-                gl:SetSize(sz + 14, sz + 14)
-                gl:SetPoint("CENTER", f, "CENTER", 0, 0)
-                gl:SetAlpha(0.28)
-                f._glow = gl
-            end
             local ic = f:CreateTexture(nil, "ARTWORK")
             local inner = math.max(12, math.floor(sz * 0.66 + 0.5))
             ic:SetSize(inner, inner)
@@ -3471,7 +3479,7 @@ local function CreateMainWindow()
     table.insert(UISpecialFrames, "AttuneParserFrame")
     mainFrame = f
 
-    local emblem = PS.MakeMedallion(f, 30, "hi_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", true)
+    local emblem = PS.MakeMedallion(f, 30, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", true)
     emblem:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -12)
     f.emblem = emblem
 
@@ -3722,7 +3730,7 @@ do
         PS.ApplyWindow(wf)
         table.insert(UISpecialFrames, "AP_OnboardingFrame")
 
-        local wEmblem = PS.MakeMedallion(wf, 28, "hi_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", true)
+        local wEmblem = PS.MakeMedallion(wf, 28, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", true)
         wEmblem:SetPoint("TOPLEFT", wf, "TOPLEFT", 14, -12)
 
         local wTitle = wf:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
@@ -3971,66 +3979,42 @@ do
     local function CreateMinimapButton()
         if mmBtn or not Minimap then return mmBtn end
         local b = CreateFrame("Button", "AttuneParserMinimapButton", Minimap)
-        b:SetSize(34, 34)
+        b:SetSize(31, 31)
         b:SetFrameStrata("MEDIUM")
         b:SetFrameLevel(8)
         b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         b:RegisterForDrag("LeftButton")
         b:SetClampedToScreen(true)
 
-        local hasPrimeMM = PS.CheckPrimeTex("slot_back") and PS.CheckPrimeTex("slot_ring")
-        local iconPath = PS.PrimeTex("hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater")
-
-        if hasPrimeMM then
-            local back = b:CreateTexture(nil, "BACKGROUND")
-            back:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\slot_back")
-            back:SetAllPoints(b)
-            b._primeBack = back
-        end
+        local bg = b:CreateTexture(nil, "BACKGROUND")
+        bg:SetSize(20, 20)
+        bg:SetPoint("TOPLEFT", b, "TOPLEFT", 6, -6)
+        bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+        bg:SetVertexColor(0, 0, 0, 0.85)
+        b._mmBg = bg
 
         local icon = b:CreateTexture(nil, "ARTWORK")
-        icon:SetTexture(iconPath)
-        if hasPrimeMM then
-            icon:SetSize(21, 21)
-            if type(iconPath) == "string" and iconPath:find("PrimeHub\\tex\\", 1, true) then
-                icon:SetTexCoord(0, 1, 0, 1)
-            else
-                icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-            end
+        icon:SetSize(20, 20)
+        icon:SetPoint("TOPLEFT", b, "TOPLEFT", 6, -6)
+        if PS.CheckPrimeTex("ii_attune") then
+            icon:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\ii_attune")
+            icon:SetTexCoord(0.21, 0.79, 0.21, 0.79)
         else
-            icon:SetSize(20, 20)
+            icon:SetTexture("Interface\\Icons\\INV_Enchant_EssenceCosmicGreater")
             icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
         end
-        icon:SetPoint("CENTER", 0, 0)
         b.icon = icon
 
-        if hasPrimeMM then
-            local ov = CreateFrame("Frame", nil, b)
-            ov:SetAllPoints(b)
-            local ring = ov:CreateTexture(nil, "OVERLAY")
-            ring:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\slot_ring")
-            ring:SetAllPoints(ov)
-            b._primeRing = ring
-            if PS.CheckPrimeTex("glow_round") then
-                local hl = b:CreateTexture(nil, "HIGHLIGHT")
-                hl:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\glow_round")
-                hl:SetBlendMode("ADD")
-                hl:SetSize(44, 44)
-                hl:SetPoint("CENTER", 0, 0)
-                hl:SetAlpha(0.70)
-                b:SetHighlightTexture(hl)
-            end
-        else
-            local border = b:CreateTexture(nil, "OVERLAY")
-            border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
-            border:SetSize(52, 52)
-            border:SetPoint("TOPLEFT", b, "TOPLEFT", -1, 1)
-            b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
-        end
+        local border = b:CreateTexture(nil, "OVERLAY")
+        border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+        border:SetSize(53, 53)
+        border:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
+        b._mmBorder = border
+        b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
 
         local badgeWrap = CreateFrame("Frame", nil, b)
-        badgeWrap:SetSize(18, 18)
-        badgeWrap:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 3, -3)
+        badgeWrap:SetSize(16, 16)
+        badgeWrap:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 2, -2)
         badgeWrap:SetFrameLevel((b.GetFrameLevel and b:GetFrameLevel() or 8) + 4)
         if PS.CheckPrimeTex("badge") then
             local bt = badgeWrap:CreateTexture(nil, "BACKGROUND")
@@ -4136,8 +4120,8 @@ do
         pcall(ph.Register, ph, {
             id = "attune_parser",
             title = "AttuneParser",
-            icon = PS.PrimeTex("hi_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater"),
-            iconSmall = PS.PrimeTex("hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater"),
+            icon = PS.PrimeTex("ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater"),
+            iconSmall = PS.PrimeTex("ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater"),
             order = 36,
             status = function()
                 if AP:GetSetting("showPrimeHub") == false then return nil end

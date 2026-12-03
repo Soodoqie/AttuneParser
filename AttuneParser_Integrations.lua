@@ -1033,7 +1033,7 @@ do
         f.dockBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
         if PS.MakeMedallion then
-            local ejEmblem = PS.MakeMedallion(f, 22, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
+            local ejEmblem = PS.MakeMedallion(f, 22, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
             ejEmblem:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
             f._emblem = ejEmblem
         end
@@ -1169,7 +1169,7 @@ do
         end
 
         f.openApBtn = PS.MakeBtn(f, 138, 24, "AttuneParser", "dark")
-        if PS.AttachBtnIcon then PS.AttachBtnIcon(f.openApBtn, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 13) end
+        if PS.AttachBtnIcon then PS.AttachBtnIcon(f.openApBtn, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 13) end
         f.openApBtn:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 10)
         f.openApBtn:SetScript("OnClick", function() AP:OpenUI("top") end)
 
@@ -1482,7 +1482,7 @@ do
         b.label = fs
 
         if PS.AttachBtnIcon then
-            PS.AttachBtnIcon(b, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 14)
+            PS.AttachBtnIcon(b, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 14)
         end
     end
 
@@ -1619,7 +1619,7 @@ do
         f.dockBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
         if PS.MakeMedallion then
-            local aEmb = PS.MakeMedallion(f, 22, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
+            local aEmb = PS.MakeMedallion(f, 22, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
             aEmb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
             f._emblem = aEmb
         end
