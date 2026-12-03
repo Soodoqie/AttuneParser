@@ -491,6 +491,140 @@ do
         end
         return sf
     end
+
+    local PRIME_TEX_DIR = "Interface\\AddOns\\PrimeHub\\tex\\"
+    local primeTexCache = {}
+    function PS.CheckPrimeTex(rel)
+        if not rel or rel == "" then return false end
+        if primeTexCache[rel] ~= nil then return primeTexCache[rel] end
+        local ok = false
+        if UIParent and UIParent.CreateTexture then
+            local probe = UIParent:CreateTexture(nil, "BACKGROUND")
+            if probe and probe.SetTexture then
+                local setOk = probe:SetTexture(PRIME_TEX_DIR .. rel)
+                ok = (setOk and probe.GetTexture and probe:GetTexture() ~= nil) and true or false
+                probe:SetTexture(nil)
+            end
+            if probe and probe.Hide then probe:Hide() end
+        end
+        primeTexCache[rel] = ok
+        return ok
+    end
+    function PS.PrimeTex(rel, fallback)
+        if PS.CheckPrimeTex(rel) then
+            return PRIME_TEX_DIR .. rel
+        end
+        return fallback
+    end
+    local function ApplyCleanTexCoord(tex, path)
+        if not tex or not tex.SetTexCoord then return end
+        if type(path) == "string" and path:find("PrimeHub\\tex\\", 1, true) then
+            tex:SetTexCoord(0, 1, 0, 1)
+        else
+            tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        end
+    end
+    function PS.AttachBtnIcon(btn, primeRel, fallbackIcon, iconSz)
+        if not btn then return nil end
+        local sz = iconSz or 14
+        local texPath = PS.PrimeTex(primeRel, fallbackIcon)
+        if not texPath then return nil end
+        local ic = btn._psIcon
+        if not ic then
+            ic = btn:CreateTexture(nil, "ARTWORK")
+            ic:SetSize(sz, sz)
+            ic:SetPoint("LEFT", btn, "LEFT", 6, 0)
+            btn._psIcon = ic
+            if btn.label then
+                btn.label:ClearAllPoints()
+                btn.label:SetPoint("LEFT", ic, "RIGHT", 4, 0)
+                btn.label:SetPoint("RIGHT", btn, "RIGHT", -5, 0)
+                btn.label:SetJustifyH("CENTER")
+            end
+        end
+        ic:SetTexture(texPath)
+        ApplyCleanTexCoord(ic, texPath)
+        return ic
+    end
+    function PS.MakeMedallion(parent, size, primeRel, fallbackIcon, withGlow)
+        local sz = size or 28
+        local f = CreateFrame("Frame", nil, parent)
+        f:SetSize(sz, sz)
+        local hasPrimeFrame = PS.CheckPrimeTex("slot_back") and PS.CheckPrimeTex("slot_ring")
+        local texPath = PS.PrimeTex(primeRel, fallbackIcon)
+        if hasPrimeFrame then
+            local back = f:CreateTexture(nil, "BACKGROUND")
+            back:SetTexture(PRIME_TEX_DIR .. "slot_back")
+            back:SetAllPoints(f)
+            f._back = back
+            if withGlow and PS.CheckPrimeTex("glow_round") then
+                local gl = f:CreateTexture(nil, "BORDER")
+                gl:SetTexture(PRIME_TEX_DIR .. "glow_round")
+                gl:SetBlendMode("ADD")
+                gl:SetSize(sz + 14, sz + 14)
+                gl:SetPoint("CENTER", f, "CENTER", 0, 0)
+                gl:SetAlpha(0.28)
+                f._glow = gl
+            end
+            local ic = f:CreateTexture(nil, "ARTWORK")
+            local inner = math.max(12, math.floor(sz * 0.66 + 0.5))
+            ic:SetSize(inner, inner)
+            ic:SetPoint("CENTER", f, "CENTER", 0, 0)
+            if texPath then
+                ic:SetTexture(texPath)
+                ApplyCleanTexCoord(ic, texPath)
+            end
+            f.icon = ic
+            local ov = CreateFrame("Frame", nil, f)
+            ov:SetAllPoints(f)
+            local ring = ov:CreateTexture(nil, "OVERLAY")
+            ring:SetTexture(PRIME_TEX_DIR .. "slot_ring")
+            ring:SetAllPoints(ov)
+            f._ring = ring
+        else
+            PS.StyleBox(f, 0.85, true)
+            local ic = f:CreateTexture(nil, "ARTWORK")
+            ic:SetPoint("TOPLEFT", f, "TOPLEFT", 2, -2)
+            ic:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -2, 2)
+            if texPath then
+                ic:SetTexture(texPath)
+                ApplyCleanTexCoord(ic, texPath)
+            end
+            f.icon = ic
+        end
+        function f:SetIconTex(newPath)
+            if self.icon and newPath then
+                self.icon:SetTexture(newPath)
+                ApplyCleanTexCoord(self.icon, newPath)
+            end
+        end
+        return f
+    end
+    function PS.StyleCheck(chk, mark, on)
+        if not chk then return end
+        local hasPrimeChk = PS.CheckPrimeTex("ic_check_s")
+        if hasPrimeChk and not chk._primeChkTex then
+            local ct = chk:CreateTexture(nil, "OVERLAY")
+            ct:SetSize(13, 13)
+            ct:SetPoint("CENTER", chk, "CENTER", 0, 0)
+            ct:SetTexture(PRIME_TEX_DIR .. "ic_check_s")
+            ct:SetVertexColor(0.42, 0.96, 0.50, 1)
+            chk._primeChkTex = ct
+        end
+        if on then
+            PS.StyleBox(chk, 0.78, true)
+            if chk._primeChkTex then
+                chk._primeChkTex:Show()
+                if mark then mark:SetText("") end
+            elseif mark then
+                mark:SetText("|cff40ff40V|r")
+            end
+        else
+            PS.StyleBox(chk, 0.55, false)
+            if chk._primeChkTex then chk._primeChkTex:Hide() end
+            if mark then mark:SetText("") end
+        end
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -613,19 +747,21 @@ local function RefreshHeaderAndFooter()
         talLoaded = (AP._talorianBridge ~= nil) or (type(rawget(_G, "TalorianTP")) == "table")
         talTtpOn = not (type(_G.TalorianTP_DB) == "table" and _G.TalorianTP_DB.enabled == false)
     end
-    local talStr = talActive and "|cff40ff40Талориан: ВКЛ|r"
+    local talStr = talActive and "|cff40ff40Талориан: подключен|r"
         or (talOff and "|cff94a3b8Талориан: Выкл|r"
-        or ((talLoaded and not talTtpOn) and "|cffffd200Талориан: Выкл (/ttp)|r" or "|cff94a3b8Автономный режим|r"))
+        or ((talLoaded and not talTtpOn) and "|cffffd200Талориан: Выкл (в /ttp)|r" or "|cff94a3b8Автономный режим|r"))
 
-    local gStr = gift.active and ("|cffa855f7" .. (gift.name or "Дар") .. "|r (" .. (gift.remText or "?") .. ")") or "|cff94a3b8Дар не активен|r"
-    mainFrame.subText:SetText(string.format("v%s | База: %d предм. | %s | %s", tostring(AP.VERSION), tonumber(bi.items) or 0, gStr, talStr))
+    local gStr = gift.active and ("|cffa855f7" .. (gift.name or "Дар") .. "|r (" .. (gift.remText or "?") .. ")") or "|cff94a3b8Дар дня не активен|r"
+    mainFrame.subText:SetText(string.format("v%s | В базе: %d предм. | %s | %s", tostring(AP.VERSION), tonumber(bi.items) or 0, gStr, talStr))
 
     local showHeaderLinks = (type(AP.IsBlockEnabled) ~= "function") or AP:IsBlockEnabled("blkHeaderLinks")
     if showHeaderLinks then
         if ms.claimable and ms.claimable > 0 then
+            mainFrame.claimBtn:SetWidth(104)
             mainFrame.claimBtn.label:SetText("Вехи (+" .. ms.claimable .. ")")
             PS.PaintBtn(mainFrame.claimBtn, "green")
         else
+            mainFrame.claimBtn:SetWidth(86)
             mainFrame.claimBtn.label:SetText("Вехи")
             PS.PaintBtn(mainFrame.claimBtn, "dark")
         end
@@ -978,10 +1114,10 @@ local function BuildTopTab(parent)
 
     -- Строка 1: Режимы + Обхват + Обновить + Сброс
     local modeDefs = {
-        { key = "new", label = "Новые", w = 82 },
-        { key = "forge", label = "Ковка -> 90%", w = 104 },
-        { key = "wednesday", label = "Дар среды", w = 96 },
-        { key = "noreq", label = "Без ур. (1)", w = 94 },
+        { key = "new", label = "Новые", w = 78, tip = "Показывает подземелья и рейды, где осталось больше всего еще не изученных вами предметов." },
+        { key = "forge", label = "Ковка -> 90%", w = 104, tip = "Показывает инсты, где выпадают вещи с незавершенной ковкой (Эпик / Легенд / Титан) для добивания бонусных статов." },
+        { key = "wednesday", label = "Дар среды", w = 94, tip = "Режим для среды: объединяет все недокованные вещи (включая вещи в вашем Банке вещей и сумках), которые выгоднее всего ковать при скидке." },
+        { key = "noreq", label = "С 1-го ур.", w = 90, tip = "Предметы без требования 80-го уровня: удобно для быстрой прокачки поглощения на альтах и в открытом мире." },
     }
     local modeBtns = {}
     local mx = 8
@@ -993,6 +1129,13 @@ local function BuildTopTab(parent)
             AP:SetSetting("topMode", md.key)
             box.RefreshData()
         end)
+        b:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+            GameTooltip:SetText("|cffffd200Режим: " .. md.label .. "|r")
+            GameTooltip:AddLine(md.tip, 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
         modeBtns[md.key] = b
     end
 
@@ -1014,6 +1157,15 @@ local function BuildTopTab(parent)
         AP:SetSetting("scope", (cur == "account") and "hero" or "account")
         box.RefreshData()
     end)
+    scopeBtn:SetScript("OnEnter", function(self)
+        local isAcc = (AP:GetSetting("scope") == "account")
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText("|cffffd200Учет прогресса: " .. (isAcc and "Весь аккаунт" or "Текущий персонаж") .. "|r")
+        GameTooltip:AddLine("Персонаж: учитывает только те вещи, которые еще не поглощены текущим героем.", 0.9, 0.9, 0.9, true)
+        GameTooltip:AddLine("Аккаунт: учитывает только полностью новые вещи, которых еще нет ни на одном персонаже аккаунта.", 0.9, 0.9, 0.9, true)
+        GameTooltip:Show()
+    end)
+    scopeBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     -- Строка 2: Категория + Эра + Сложность/Локация + КД + Квесты + Сорт + Поиск
     local kindBtn = PS.MakeBtn(filterBar, 92, 20, "Тип: Все", "dark")
@@ -1121,6 +1273,13 @@ local function BuildTopTab(parent)
         AP:SetSetting("onlyUnlocked", not AP:GetSetting("onlyUnlocked"))
         box.RefreshData()
     end)
+    cdBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText("|cffffd200Фильтр сохранений (КД)|r")
+        GameTooltip:AddLine("Если включено, скрывает рейды и подземелья, на которые у персонажа уже есть сохранение (КД).", 0.9, 0.9, 0.9, true)
+        GameTooltip:Show()
+    end)
+    cdBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     local hqBtn = PS.MakeBtn(filterBar, 68, 20, "Без кв.", "dark")
     hqBtn:SetPoint("LEFT", cdBtn, "RIGHT", 4, 0)
@@ -1130,8 +1289,8 @@ local function BuildTopTab(parent)
     end)
     hqBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:SetText("|cffffd200Фильтр редких квестов|r")
-        GameTooltip:AddLine("Скрывает предметы с долгими или сложными цепочками заданий при подсчете инстов.", 0.9, 0.9, 0.9, true)
+        GameTooltip:SetText("|cffffd200Без долгих квестов|r")
+        GameTooltip:AddLine("Не учитывать предметы из очень долгих или редких цепочек заданий, чтобы рейтинг инстов был честнее.", 0.9, 0.9, 0.9, true)
         GameTooltip:Show()
     end)
     hqBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1144,6 +1303,13 @@ local function BuildTopTab(parent)
         AP:SetSetting("sortBy", nxt)
         box.RefreshData()
     end)
+    sortBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText("|cffffd200Порядок списка инстов|r")
+        GameTooltip:AddLine("ЛКМ: переключает сортировку:\n- Рейтинг (оптимально по пользе)\n- Кол-во (где больше всего вещей)\n- Статы (где выше прибавка к характеристикам)", 0.9, 0.9, 0.9, true)
+        GameTooltip:Show()
+    end)
+    sortBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     local searchWrap = CreateFrame("Frame", nil, filterBar)
     searchWrap:SetPoint("LEFT", sortBtn, "RIGHT", 4, 0)
@@ -1592,10 +1758,10 @@ local function BuildSummaryTab(parent)
         return c
     end
 
-    local c1 = MakeCard(0, 0, 368, 224, "Каталог, Вехи и Помощник")
+    local c1 = MakeCard(0, 0, 368, 224, "Прогресс, Вехи и Талориан")
     local c2 = MakeCard(376, 0, 368, 224, "Бонус дня, Опыт и Пыль")
-    local c3 = MakeCard(0, -232, 368, 212, "Уровень, Специализация и Автоматика")
-    local c4 = MakeCard(376, -232, 368, 212, "Суммарные статы поглощения")
+    local c3 = MakeCard(0, -232, 368, 212, "Доп. уровень, Спек и Помощники")
+    local c4 = MakeCard(376, -232, 368, 212, "Бонусы статов от поглощения")
     box._c1 = c1
     box._c3 = c3
     box._c4 = c4
@@ -1649,7 +1815,8 @@ local function BuildSummaryTab(parent)
         end
     end
 
-    local xpHelpBtn = PS.MakeBtn(c2, 108, 18, "Правила опыта (?)", "dark")
+    local xpHelpBtn = PS.MakeBtn(c2, 118, 18, "Как идет опыт?", "dark")
+    PS.AttachBtnIcon(xpHelpBtn, "ii_faq", "Interface\\Icons\\INV_Misc_QuestionMark", 12)
     xpHelpBtn:SetPoint("TOPRIGHT", c2, "TOPRIGHT", -8, -7)
     local function EnsureXPHelpFrame()
         local hf = _G.AP_XPHelpFrame
@@ -1764,31 +1931,31 @@ local function BuildSummaryTab(parent)
         end
 
         table.insert(lines, "")
-        table.insert(lines, "|cff40ff401. Опыт поглощения предметов:|r")
-        table.insert(lines, "  Формула: (1 + Дар Субботы [+1] + Эликсир поглощения [+1]) x (1 + Гильдия +5/10/25%)")
-        table.insert(lines, "  * Дар Субботы (900206) и Эликсир (900210) складываются (до x3), затем x Гильдия = до |cff40ff40x3.75|r.")
-        table.insert(lines, "  * База: обычный квест 100, групповой 200, квест данжа 350, моб в мире = уровень/2 (40 для 80 ур.). Опыт идет всем надетым подходящим вещам; нужно 0.24 x ilvl^2.")
-        table.insert(lines, "  * Вещи с требованием 80 ур. (кроме стартовых) не качаются на мобах в мире - только квесты и инсты.")
+        table.insert(lines, "|cff40ff401. Опыт вещей (Поглощение):|r")
+        table.insert(lines, "  Формула: (1 + Дар Субботы [+1] + Эликсир [+1]) x (1 + Гильдия +5/10/25%)")
+        table.insert(lines, "  * Дар Субботы (900206) и Эликсир поглощения (900210) складываются (до x3), затем умножаются на бонус гильдии = до |cff40ff40x3.75|r.")
+        table.insert(lines, "  * Базовый опыт: обычный квест 100, групповой 200, квест данжа 350, моб в мире = уровень/2 (40 для 80 ур.). Идет сразу всем надетым вещам (нужно 0.24 x ilvl^2).")
+        table.insert(lines, "  * Вещи для 80 ур. (кроме стартовых) не качаются на мобах в мире - ходите с ними по инстам и квестам.")
         table.insert(lines, "  * |cffff6060НЕ влияют|r на поглощение: Эликсир двойного опыта, Дар Воскресенья, Праздник опыта, Благословение новичка, перк Paragon и сложность данжа.")
 
         table.insert(lines, "")
-        table.insert(lines, "|cff38bdf82. Опыт Paragon (Доп. уровень):|r")
-        table.insert(lines, "  * Базовые x2 |cffff6060НЕ суммируются|r (действует только одно x2): Эликсир двойного опыта (900211), Дар Воскресенья (900207), Праздник опыта (Сб, 900125), Благословение новичка (1040174, до 100 ур. Paragon).")
-        table.insert(lines, "  * За существ перемножаются: (x2 или x1) x (1 + перк «Опыт Paragon» до +25%) x (1 + dlvlBonus сложности с сервера) x коэф. карты (напр. Наксрамас x0.5). На квесты сложность и mapXP не действуют.")
-        table.insert(lines, "  * На ExtraLevel-мирах у Луизы есть бафф «Опытный максималист» (+10% за 200 ур., стак до 100).")
+        table.insert(lines, "|cff38bdf82. Дополнительный уровень (Paragon):|r")
+        table.insert(lines, "  * Бонусы x2 |cffff6060НЕ складываются|r (работает только один x2): Эликсир двойного опыта (900211), Дар Воскресенья (900207), Праздник опыта (Сб), Благословение новичка (1040174, до 100 ур.).")
+        table.insert(lines, "  * За убийство существ множители перемножаются: (x2 или x1) x (1 + перк «Опыт Paragon» до +25%) x (1 + бонус сложности) x коэф. зоны (напр. Наксрамас x0.5).")
+        table.insert(lines, "  * На ExtraLevel-мирах у Луизы есть бафф «Опытный максималист» (+10% за каждые 200 ур., до 100 стаков).")
 
         table.insert(lines, "")
         table.insert(lines, "|cffff9f403. Дополнительная сложность инстов ([Сложность]):|r")
-        table.insert(lines, "  |cff1eff001 Необычная:|r урон -20%, хил -15%, |cff40ff40опыт +30%|r | враги: HP x1.48, удар 18%/36%, крит +20%/+24%")
-        table.insert(lines, "  |cffbb79e82 Эпическая:|r урон -40%, укл/пар/бл -15, броня -15%, хил -30%, |cff40ff40опыт +60%|r | враги: HP x2.18, удар 60%/120%, крит +33%/+40%")
-        table.insert(lines, "  |cffff80003 Легендарная:|r урон -60%, укл/пар/бл -40, броня -45%, хил -50%, |cff40ff40опыт +120%|r | враги: HP x2.96, удар 90%/180%, крит +42%/+50%")
-        table.insert(lines, "  |cff00ffcc4 Титаническая:|r урон -75%, укл/пар/бл -75, броня -65%, хил -80%, |cff40ff40опыт +200%|r | враги: HP x3.80, удар 118%/236%, крит +48%/+57.6%")
-        table.insert(lines, "  * В клиенте Paragon для dlvlBonus указаны ориентиры +0/5/15/25% за мобов, но аддон берет точное значение dlvlBonus напрямую с сервера.")
+        table.insert(lines, "  |cff1eff001 Необычная:|r ваш урон -20%, лечение -15%, |cff40ff40опыт +30%|r | враги: HP x1.48, удар 18%/36%, крит +20%/+24%")
+        table.insert(lines, "  |cffbb79e82 Эпическая:|r ваш урон -40%, укл/пар/бл -15, броня -15%, леч. -30%, |cff40ff40опыт +60%|r | враги: HP x2.18, удар 60%/120%, крит +33%/+40%")
+        table.insert(lines, "  |cffff80003 Легендарная:|r ваш урон -60%, укл/пар/бл -40, броня -45%, леч. -50%, |cff40ff40опыт +120%|r | враги: HP x2.96, удар 90%/180%, крит +42%/+50%")
+        table.insert(lines, "  |cff00ffcc4 Титаническая:|r ваш урон -75%, укл/пар/бл -75, броня -65%, леч. -80%, |cff40ff40опыт +200%|r | враги: HP x3.80, удар 118%/236%, крит +48%/+57.6%")
+        table.insert(lines, "  * Точный бонус Paragon для текущей сложности аддон получает напрямую с сервера.")
 
         table.insert(lines, "")
         table.insert(lines, "|cffffd2004. Обычный опыт (1-80) и гильдия:|r")
-        table.insert(lines, "  * «Опытность» (+5/10/15/25%) ускоряет обычный опыт; Эликсир двойного опыта (900211) удваивает обычный, гильдейский и Paragon опыт.")
-        table.insert(lines, "  * «Единство гильдии» (+5/10%) ускоряет только опыт гильдии (база 75+: +40/+80/+200 моб/элита/босс, квесты +100..+140).")
+        table.insert(lines, "  * «Опытность» (+5/10/15/25%) ускоряет прокачку 1-80 и удваивается Эликсиром двойного опыта (900211).")
+        table.insert(lines, "  * «Единство гильдии» (+5/10%) ускоряет только опыт гильдии (на 75+: +40/+80/+200 за моба/элиту/босса).")
         return table.concat(lines, "\n")
     end
     local function ShowXPHelp(anchor, pinMode)
@@ -1838,22 +2005,31 @@ local function BuildSummaryTab(parent)
     c2._xpHelpBtn = xpHelpBtn
     box._c2 = c2
 
-    local claimBtn2 = PS.MakeBtn(c1, 130, 22, "Забрать вехи", "green")
+    local claimBtn2 = PS.MakeBtn(c1, 134, 22, "Забрать вехи", "green")
+    PS.AttachBtnIcon(claimBtn2, "ii_perks", "Interface\\Icons\\Achievement_General_StayClassy", 13)
     claimBtn2:SetPoint("BOTTOMLEFT", c1, "BOTTOMLEFT", 10, 6)
     claimBtn2:SetScript("OnClick", function()
         AP:ClaimAllMilestones()
         AP.After(0.6, function() box.RefreshData() end, "ap_ui_claim2")
     end)
 
-    local scanBtn = PS.MakeBtn(c1, 136, 22, "До-скан предметов", "dark")
+    local scanBtn = PS.MakeBtn(c1, 146, 22, "Проверить вещи", "dark")
+    PS.AttachBtnIcon(scanBtn, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 13)
     scanBtn:SetPoint("LEFT", claimBtn2, "RIGHT", 6, 0)
     scanBtn:SetScript("OnClick", function()
         AP:InvalidateCaches(false)
         AP:StartBackgroundScan()
         box.RefreshData()
     end)
+    scanBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("|cffffd200Фоновая проверка базы вещей|r")
+        GameTooltip:AddLine("Перепроверяет оставшиеся предметы из каталога, если их свойства еще не успели загрузиться.", 0.9, 0.9, 0.9, true)
+        GameTooltip:Show()
+    end)
+    scanBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    local syncBtn2 = PS.MakeBtn(c2, 126, 22, "Обновить данные", "dark")
+    local syncBtn2 = PS.MakeBtn(c2, 134, 22, "Обновить данные", "dark")
     syncBtn2:SetPoint("BOTTOMLEFT", c2, "BOTTOMLEFT", 10, 6)
     syncBtn2:SetScript("OnClick", function()
         AP:RequestServerSync(true)
@@ -1861,6 +2037,7 @@ local function BuildSummaryTab(parent)
     end)
 
     local bagumBtn = PS.MakeBtn(c2, 174, 22, "Обмен ресурсов", "green")
+    PS.AttachBtnIcon(bagumBtn, "ii_forge", "Interface\\Icons\\Trade_BlackSmithing", 13)
     bagumBtn:SetPoint("LEFT", syncBtn2, "RIGHT", 6, 0)
     bagumBtn:Hide()
     bagumBtn:SetScript("OnClick", function()
@@ -1884,7 +2061,8 @@ local function BuildSummaryTab(parent)
     end)
     bagumBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    local openTalBtn = PS.MakeBtn(c3, 136, 22, "Открыть Талориана", "green")
+    local openTalBtn = PS.MakeBtn(c3, 146, 22, "Открыть Талориана", "green")
+    PS.AttachBtnIcon(openTalBtn, "hi_qnav_s", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", 13)
     openTalBtn:SetPoint("BOTTOMLEFT", c3, "BOTTOMLEFT", 10, 6)
     openTalBtn:SetScript("OnClick", function()
         AP:OpenTalorianUI()
@@ -1930,16 +2108,16 @@ local function BuildSummaryTab(parent)
             or (talBridgeOn and ("|cff40ff40Подключен|r" .. petNote))
             or ((talLoaded and not talTtpOn) and ("|cffffd200Выключен в настройках спутника|r" .. petNote))
             or (hasPet and "|cffffd200Питомец есть, модуль телепорта не загружен|r" or "|cff94a3b8Спутник не найден - автономный режим|r")
-        local catLbl = cat.v2 and "Каталог класса" or "Каталог"
+        local catLbl = cat.v2 and "Коллекция класса" or "Коллекция"
 
         c1.body:SetText(string.format(
-            "%s: |cffffffff%d / %d|r (%d%%)\nАккаунт: |cff40ff40%d|r  |  Герой: |cff38bdf8%d|r\n\nВехи: поглощено |cffffffff%d|r\nДоступно наград: %s%d|r%s\n\nСкан предметов: %s (%d/%d)\nТалориан: %s",
+            "%s: |cffffffff%d / %d|r (%d%%)\nПоглощено аккаунтом: |cff40ff40%d|r  |  Героем: |cff38bdf8%d|r\n\nВехи: всего |cffffffff%d|r | Наград ждет: %s%d|r%s\n\nПроверка базы: %s (%d/%d)\nТалориан: %s",
             catLbl, cat.doneBase or 0, cat.totalBase or 0, cat.pctBase or 0,
             cat.acc or 0, cat.hero or 0,
             ms.done or 0,
             (ms.claimable or 0) > 0 and "|cff40ff40" or "|cff94a3b8", ms.claimable or 0,
-            ms.nextNeed and string.format("\nСледующая веха: %d (ост. %d)", ms.nextNeed, ms.nextRemain or 0) or "",
-            active and "идет" or "готов", done or 0, tot or 0,
+            ms.nextNeed and string.format("\nСледующая веха на %d (ост. %d)", ms.nextNeed, ms.nextRemain or 0) or "",
+            active and "идет" or "готова", done or 0, tot or 0,
             talTxt
         ))
         if (ms.claimable or 0) > 0 then
@@ -1986,12 +2164,12 @@ local function BuildSummaryTab(parent)
             table.insert(parParts, "|cffff6060x2 не стак.|r")
         end
         local eqLine = ((eq.count or 0) > 0)
-            and string.format("Надетые (%d шт.): ~%d кв. (мир) / %d (данж)", eq.count or 0, eq.questsToFinishAllNormal or 0, eq.questsToFinishAllDungeon or 0)
-            or "|cff94a3b8Надетые: все поглощены на 100% (текущая ковка)|r"
+            and string.format("Прокачка надетых (%d шт.): ~%d обычн. кв. или %d в данже", eq.count or 0, eq.questsToFinishAllNormal or 0, eq.questsToFinishAllDungeon or 0)
+            or "|cff94a3b8Надетые: все поглощены на 100% (в текущем тире ковки)|r"
         c2.body:SetText(string.format(
-            "Бонус дня: %s\n%s\nПоглощение: |cff40ff40x%s|r (%s)\nParagon (мобы): |cff38bdf8x%s|r (%s)\nПыль (%d:1 / %d:1)%s:\n  Мерц: |cffa335ee%d|r (+%d Пыл.) | Пыл: |cffff8000%d|r (+%d Астр.) | Астр: |cff38bdf8%d|r\n  Тит. потенциал: |cff40ff40%d|r (%d зол.) | Сундуки: %d | Лед: %d (+%d)\n%s",
+            "Бонус дня: %s\n%s\nОпыт поглощения: |cff40ff40x%s|r (%s)\nОпыт Paragon (мобы): |cff38bdf8x%s|r (%s)\nПыль (обмен %d:1 / %d:1)%s:\n  Мерц.: |cffa335ee%d|r (+%d Пыл.) | Пыл.: |cffff8000%d|r (+%d Астр.) | Астр.: |cff38bdf8%d|r\n  Всего на Титан: |cff40ff40%d|r (%d зол.) | Сундуки: %d | Лед: %d (+%d)\n%s",
             g.active and ("|cffa855f7" .. (g.name or "Бонус") .. "|r (" .. (g.remText or "?") .. ")") or "|cff94a3b8нет|r",
-            (g.desc and g.desc ~= "") and ("|cffb0a080" .. g.desc .. "|r") or (g.active and "|cff94a3b8Наведите курсор на бафф дня для описания|r" or "|cff94a3b8Бафф дня пока не активен|r"),
+            (g.desc and g.desc ~= "") and ("|cffb0a080" .. g.desc .. "|r") or (g.active and "|cff94a3b8Наведите на бафф дня у миникарты для подробностей|r" or "|cff94a3b8Бафф дня пока не активен|r"),
             fmtMult(eq.xpMult or 1), table.concat(attParts, ", "),
             fmtMult(px.paragonMobMult or 1), table.concat(parParts, ", "),
             st.rate1 or 3, st.rate2 or 3, rbNote,
@@ -2020,9 +2198,9 @@ local function BuildSummaryTab(parent)
         local vt = (type(AP.GetMPlusVaultSummary) == "function") and AP:GetMPlusVaultSummary() or {}
         local vStr = (vt.quick == 1) and "|cff40ff40Награда!|r" or ((vt.quick == 2) and "получено" or "ожидание")
         c3.body:SetText(string.format(
-            "Доп. уровень: |cffffd200ур. %d|r (%d / %d, %d%%) | 80 мир: %s\nСпециализация: |cff38bdf8%s|r%s\nАвтопоглощение: %s | BoE: %s\nАвтопродажа: %s | Черный список: |cffffd200%d|r\nРасщепление: %d | Осколки: %d | Ключи M+: %s",
+            "Доп. уровень: |cffffd200ур. %d|r (%d / %d, %d%%) | Огран. 80 в мире: %s\nСпециализация: |cff38bdf8%s|r%s\nАвтопоглощение: %s | Вещи BoE (не перс.): %s\nАвтопродажа дублей: %s | В черном списке: |cffffd200%d|r\nРасщепление: навык %d | Осколки: %d | Сундук M+: %s",
             par.level or 0, par.curXP or 0, par.maxXP or 0, par.pct or 0,
-            par.worldLocked80 and "|cffff6060Ограничен|r" or "|cff40ff40Нет|r",
+            par.worldLocked80 and "|cffff6060Да|r" or "|cff40ff40Нет|r",
             sp.specName or "?", sp.isCustomLegion and " [Legion]" or "",
             as.on == true and "|cff40ff40ВКЛ|r" or (as.on == false and "|cffff6060ВЫКЛ|r" or "|cff94a3b8?|r"),
             as.boeAllowed == true and "|cff40ff40Да|r" or "|cff94a3b8Нет|r",
@@ -2049,7 +2227,7 @@ local function BuildSummaryTab(parent)
             end
         end
         if #lines == 0 then
-            c4.body:SetText("|cff94a3b8Статы еще не загружены с сервера.\nНажмите «Обновить данные».|r")
+            c4.body:SetText("|cff94a3b8Статы еще загружаются с сервера.\nНажмите «Обновить данные» чуть ниже.|r")
         else
             local out = {}
             for i = 1, math.min(20, #lines), 2 do
@@ -2085,13 +2263,13 @@ local function BuildBagsTab(parent)
 
     local wBtns = {}
     local filters = {
-        { key = "all", label = "Все", w = 40 },
-        { key = "bag", label = "Сумки", w = 54 },
-        { key = "petloot", label = "Сборщик", w = 66 },
-        { key = "itembank", label = "Банк вещей", w = 84 },
-        { key = "equip", label = "Надетые", w = 64 },
-        { key = "bank", label = "Банк", w = 48 },
-        { key = "guild", label = "Гильдбанк", w = 74 },
+        { key = "all", label = "Все", w = 40, tip = "Все непоглощенные и недокованные вещи из всех источников." },
+        { key = "bag", label = "Сумки", w = 54, tip = "Предметы, лежащие сейчас в ваших сумках." },
+        { key = "petloot", label = "Сборщик", w = 66, tip = "Вещи в хранилище Кладбоши (Сборщика трофеев)." },
+        { key = "itembank", label = "Банк вещей", w = 84, tip = "Вещи в серверном Банке вещей (Дополнительный банк)." },
+        { key = "equip", label = "Надетые", w = 64, tip = "Надетая сейчас экипировка, которая еще качается." },
+        { key = "bank", label = "Банк", w = 48, tip = "Вещи из вашего личного банковского хранилища." },
+        { key = "guild", label = "Гильдбанк", w = 74, tip = "Подходящие вещи, доступные в банке гильдии." },
     }
     local wx = 6
     for _, fl in ipairs(filters) do
@@ -2106,6 +2284,15 @@ local function BuildBagsTab(parent)
             elseif fl.key == "itembank" and type(AP.RequestWhereItemsSync) == "function" then AP:RequestWhereItemsSync() end
             box.RefreshData()
         end)
+        if fl.tip then
+            b:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+                GameTooltip:SetText("|cffffd200" .. fl.label .. "|r")
+                GameTooltip:AddLine(fl.tip, 0.9, 0.9, 0.9, true)
+                GameTooltip:Show()
+            end)
+            b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        end
         wBtns[fl.key] = b
     end
 
@@ -2115,6 +2302,13 @@ local function BuildBagsTab(parent)
         box.hideBlacklist = not box.hideBlacklist
         box.RefreshData()
     end)
+    blBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText("|cffffd200Фильтр черного списка (ЧС)|r")
+        GameTooltip:AddLine("Вещи в черном списке не надеваются и не продаются автоматически.", 0.9, 0.9, 0.9, true)
+        GameTooltip:Show()
+    end)
+    blBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     local refBtn = PS.MakeBtn(topBar, 74, 22, "Обновить", "dark")
     refBtn:SetPoint("RIGHT", topBar, "RIGHT", -6, 0)
@@ -2934,26 +3128,23 @@ local function BuildSettingsTab(parent)
         end
         table.insert(updaters, function()
             local on = AP:GetSetting(settingKey) == true
+            PS.StyleCheck(chk, mark, on)
             if on then
-                mark:SetText("|cff40ff40V|r")
-                PS.StyleBox(chk, 0.75, true)
                 txt:SetTextColor(0.95, 0.95, 0.95)
             else
-                mark:SetText("")
-                PS.StyleBox(chk, 0.55, false)
                 txt:SetTextColor(0.62, 0.66, 0.72)
             end
         end)
         return row
     end
 
-    AddToggle(widGroup, 10, -4,  344, 22, "showMinimap", "Кнопка у миникарты", "Показывать или скрывать кнопку AttuneParser у миникарты (/ap minimap).")
-    AddToggle(widGroup, 10, -28, 344, 22, "showPrimeHub", "Значок в меню аддонов (PrimeHub)", "Показывать плитку AttuneParser в общем центре аддонов.")
-    AddToggle(widGroup, 10, -52, 344, 22, "showAuctionUI", "Помощник ковки на аукционе", "Показывать кнопку и панель фильтра поглощения на аукционе.")
-    AddToggle(widGroup, 10, -76, 344, 22, "showValdrisBar", "Панель прогрессии Вальдриса", "Верхняя панель в окне улучшения вещей (выбор вещи по иконкам и автоулучшение).")
-    AddToggle(widGroup, 10, -100, 344, 22, "showEJOverlay", "Панель в Путеводителе", "Боковая панель прогресса подземелья, вещей в сумках и бонусов в Путеводителе.")
-    AddToggle(widGroup, 10, -124, 344, 22, "showEJBadges", "Отметки добычи в Путеводителе", "Показывать значки прогресса и ковки прямо на строках добычи.")
-    AddToggle(widGroup, 10, -148, 344, 22, "tradeAlert", "Сводка в чате при обмене", "Выводить в чат сводку по поглощаемым и недокованным вещам в окне обмена.")
+    AddToggle(widGroup, 10, -4,  344, 22, "showMinimap", "Значок у миникарты", "Показывать или скрывать круглую иконку AttuneParser у миникарты (/ap minimap).")
+    AddToggle(widGroup, 10, -28, 344, 22, "showPrimeHub", "Плитка в меню WoW Prime (/hub)", "Показывать плитку AttuneParser в общем центре управления аддонами.")
+    AddToggle(widGroup, 10, -52, 344, 22, "showAuctionUI", "Подсказки ковки на аукционе", "Показывать кнопку и панель выгодных лотов рядом с окном аукциона.")
+    AddToggle(widGroup, 10, -76, 344, 22, "showValdrisBar", "Панель помощника у Вальдриса", "Удобная панель сверху в окне улучшения вещей (список с иконками и автоулучшение).")
+    AddToggle(widGroup, 10, -100, 344, 22, "showEJOverlay", "Панель в Путеводителе", "Показывает сводку подземелья, подходящие вещи из сумок и выбор цели Талориана.")
+    AddToggle(widGroup, 10, -124, 344, 22, "showEJBadges", "Отметки добычи в Путеводителе", "Показывать цветные метки прогресса и процентов ковки прямо в добыче боссов.")
+    AddToggle(widGroup, 10, -148, 344, 22, "tradeAlert", "Подсказки в чате при обмене", "Писать в чат при обмене, какие вещи из окна Trade можно поглотить.")
 
     AddSetDiv(widGroup, -176)
 
@@ -3022,7 +3213,8 @@ local function BuildSettingsTab(parent)
     end
 
     AddSetDiv(leftCard, -356)
-    local wizardBtn = PS.MakeBtn(leftCard, 344, 28, "|cffffd200Мастер выбора блоков (первый запуск)|r", "gold")
+    local wizardBtn = PS.MakeBtn(leftCard, 344, 28, "|cffffd200Мастер настройки блоков интерфейса|r", "gold")
+    PS.AttachBtnIcon(wizardBtn, "ii_faq", "Interface\\Icons\\INV_Misc_QuestionMark", 14)
     wizardBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 12, -364)
     wizardBtn:SetScript("OnClick", function()
         if type(AP.ShowOnboardingWizard) == "function" then
@@ -3031,7 +3223,7 @@ local function BuildSettingsTab(parent)
     end)
     local wizardHint = leftCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     wizardHint:SetPoint("BOTTOMLEFT", 12, 10)
-    wizardHint:SetText("|cff8896a8Также доступно в любое время по команде /ap blocks|r")
+    wizardHint:SetText("|cff8896a8Также открывается из чата в любое время: /ap blocks|r")
 
     local function UpdateSubTabs()
         local isW = (box.subTab ~= "blocks")
@@ -3046,9 +3238,9 @@ local function BuildSettingsTab(parent)
     tabWidBtn:SetScript("OnClick", function() box.subTab = "widgets"; UpdateSubTabs() end)
     tabBlkBtn:SetScript("OnClick", function() box.subTab = "blocks"; UpdateSubTabs() end)
 
-    AddToggle(rightCard, 10, -40, 344, 22, "wedAuto", "Приоритет ковки по средам", "По средам при открытии списка автоматически включать приоритет ковки до 90%.")
-    AddToggle(rightCard, 10, -68, 344, 22, "excludeHeavyQuests", "Исключать тяжелые квест-цепочки", "Скрывать труднодоступные квестовые награды из рекомендаций фарма.")
-    AddToggle(rightCard, 10, -96, 344, 22, "autoWarmStats", "Фоновая загрузка характеристик", "После входа плавно до-загружать характеристики редких предметов без лагов.")
+    AddToggle(rightCard, 10, -40, 344, 22, "wedAuto", "Приоритет ковки по средам", "По средам (в день скидки на ковку) сразу открывает список недокованных вещей.")
+    AddToggle(rightCard, 10, -68, 344, 22, "excludeHeavyQuests", "Скрывать долгие квест-цепочки", "Убирает из рейтинга подземелий предметы из слишком длинных квестовых цепочек.")
+    AddToggle(rightCard, 10, -96, 344, 22, "autoWarmStats", "Тихая дозагрузка характеристик", "Плавно подгружает редкие вещи в фоне после входа в игру, чтобы интерфейс не тормозил.")
 
     AddSetDiv(rightCard, -126)
     local talHdr = rightCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -3191,13 +3383,17 @@ local function CreateMainWindow()
     table.insert(UISpecialFrames, "AttuneParserFrame")
     mainFrame = f
 
+    local emblem = PS.MakeMedallion(f, 30, "hi_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", true)
+    emblem:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -12)
+    f.emblem = emblem
+
     local hdr = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    hdr:SetPoint("TOPLEFT", f, "TOPLEFT", 18, -11)
+    hdr:SetPoint("TOPLEFT", f, "TOPLEFT", 54, -10)
     hdr:SetText("|cffffd200AttuneParser|r")
 
     f.subText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    f.subText:SetPoint("TOPLEFT", f, "TOPLEFT", 18, -37)
-    f.subText:SetPoint("TOPRIGHT", f, "TOPRIGHT", -18, -37)
+    f.subText:SetPoint("TOPLEFT", f, "TOPLEFT", 54, -33)
+    f.subText:SetPoint("TOPRIGHT", f, "TOPRIGHT", -18, -33)
     f.subText:SetHeight(16)
     f.subText:SetJustifyH("LEFT")
     if f.subText.SetWordWrap then f.subText:SetWordWrap(false) end
@@ -3207,7 +3403,8 @@ local function CreateMainWindow()
     PS.StyleClose(closeBtn, 24)
     closeBtn:SetScript("OnClick", function() f:Hide() end)
 
-    f.claimBtn = PS.MakeBtn(f, 80, 22, "Вехи", "dark")
+    f.claimBtn = PS.MakeBtn(f, 86, 22, "Вехи", "dark")
+    PS.AttachBtnIcon(f.claimBtn, "ii_perks", "Interface\\Icons\\Achievement_General_StayClassy", 13)
     f.claimBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
     f.claimBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     f.claimBtn:SetScript("OnClick", function(_, mouseBtn)
@@ -3268,7 +3465,8 @@ local function CreateMainWindow()
     end)
     f.claimBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    f.ejBtn = PS.MakeBtn(f, 98, 22, "Путеводитель", "dark")
+    f.ejBtn = PS.MakeBtn(f, 114, 22, "Путеводитель", "dark")
+    PS.AttachBtnIcon(f.ejBtn, "ii_faq", "Interface\\Icons\\INV_Misc_Book_11", 13)
     f.ejBtn:SetPoint("RIGHT", f.claimBtn, "LEFT", -4, 0)
     f.ejBtn:SetScript("OnClick", function()
         if type(AP.ToggleEncounterJournal) == "function" then
@@ -3280,18 +3478,34 @@ local function CreateMainWindow()
     f.ejBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
         GameTooltip:SetText("|cffffd200Путеводитель по приключениям|r")
-        GameTooltip:AddLine("ЛКМ: Открыть или закрыть Путеводитель", 0.9, 0.9, 0.9)
+        GameTooltip:AddLine("ЛКМ: открыть или закрыть список подземелий и боссов.", 0.9, 0.9, 0.9)
         GameTooltip:Show()
     end)
     f.ejBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    f.atlasBtn = PS.MakeBtn(f, 60, 22, "Атлас", "dark")
+    f.atlasBtn = PS.MakeBtn(f, 76, 22, "Атлас", "dark")
+    PS.AttachBtnIcon(f.atlasBtn, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 13)
     f.atlasBtn:SetPoint("RIGHT", f.ejBtn, "LEFT", -4, 0)
     f.atlasBtn:SetScript("OnClick", function() AP:OpenAtlas() end)
+    f.atlasBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+        GameTooltip:SetText("|cffffd200Атлас Поглощения|r")
+        GameTooltip:AddLine("ЛКМ: открыть встроенный серверный Атлас Поглощения.", 0.9, 0.9, 0.9)
+        GameTooltip:Show()
+    end)
+    f.atlasBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    f.talBtn = PS.MakeBtn(f, 76, 22, "Талориан", "green")
+    f.talBtn = PS.MakeBtn(f, 94, 22, "Талориан", "green")
+    PS.AttachBtnIcon(f.talBtn, "hi_qnav_s", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", 13)
     f.talBtn:SetPoint("RIGHT", f.atlasBtn, "LEFT", -4, 0)
     f.talBtn:SetScript("OnClick", function() AP:OpenTalorianUI() end)
+    f.talBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+        GameTooltip:SetText("|cffffd200Спутник Талориан|r")
+        GameTooltip:AddLine("ЛКМ: открыть окно телепортов и настройки Талориана.", 0.9, 0.9, 0.9)
+        GameTooltip:Show()
+    end)
+    f.talBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     local tabDefs = {
         { key = "top", label = "Топ инстов", w = 108 },
@@ -3405,15 +3619,18 @@ do
         PS.ApplyWindow(wf)
         table.insert(UISpecialFrames, "AP_OnboardingFrame")
 
+        local wEmblem = PS.MakeMedallion(wf, 28, "hi_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", true)
+        wEmblem:SetPoint("TOPLEFT", wf, "TOPLEFT", 14, -12)
+
         local wTitle = wf:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
-        wTitle:SetPoint("TOPLEFT", 16, -14)
-        wTitle:SetText("|cffffd200Добро пожаловать в AttuneParser v" .. tostring(AP.VERSION) .. "|r")
+        wTitle:SetPoint("TOPLEFT", 50, -11)
+        wTitle:SetText("|cffffd200Настройка интерфейса AttuneParser v" .. tostring(AP.VERSION) .. "|r")
 
         local wSub = wf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        wSub:SetPoint("TOPLEFT", 16, -34)
-        wSub:SetPoint("TOPRIGHT", -46, -34)
+        wSub:SetPoint("TOPLEFT", 50, -31)
+        wSub:SetPoint("TOPRIGHT", -46, -31)
         wSub:SetJustifyH("LEFT")
-        wSub:SetText("|cffc8bea8Выберите нужные вкладки, карточки и панели (обновляется сразу). Вернуться можно в Настройках или /ap blocks.|r")
+        wSub:SetText("|cffc8bea8Отметьте нужные вкладки, карточки и подсказки (изменения применяются сразу). Открыть позже: Настройки или /ap blocks.|r")
 
         local wClose = CreateFrame("Button", nil, wf)
         wClose:SetPoint("TOPRIGHT", wf, "TOPRIGHT", -12, -12)
@@ -3517,13 +3734,7 @@ do
                     local on = AP:GetSetting(def.key) == true
                     r.ttl:SetText(on and ("|cffffd200" .. def.title .. "|r") or ("|cff7c8594" .. def.title .. " (скрыт)|r"))
                     r.dsc:SetText(def.desc or "")
-                    if on then
-                        r.mk:SetText("|cff40ff40V|r")
-                        PS.StyleBox(r.chk, 0.80, true)
-                    else
-                        r.mk:SetText("")
-                        PS.StyleBox(r.chk, 0.55, false)
-                    end
+                    PS.StyleCheck(r.chk, r.mk, on)
                     r:Show()
                 else
                     r._def = nil
@@ -3639,10 +3850,17 @@ do
     local function UpdateMinimapBadge()
         if not mmBtn then return end
         local ms = AP:GetMilestonesSummary()
-        if ms and ms.claimable and ms.claimable > 0 then
-            mmBtn.badge:SetText("|cff40ff40+" .. ms.claimable .. "|r")
+        local cnt = (ms and ms.claimable) or 0
+        if cnt > 0 then
+            if mmBtn.badgeWrap then
+                mmBtn.badge:SetText(cnt > 9 and "9+" or ("+" .. cnt))
+                mmBtn.badgeWrap:Show()
+            else
+                mmBtn.badge:SetText("|cff40ff40+" .. cnt .. "|r")
+            end
             mmBtn.badge:Show()
         else
+            if mmBtn.badgeWrap then mmBtn.badgeWrap:Hide() end
             mmBtn.badge:Hide()
         end
     end
@@ -3650,28 +3868,81 @@ do
     local function CreateMinimapButton()
         if mmBtn or not Minimap then return mmBtn end
         local b = CreateFrame("Button", "AttuneParserMinimapButton", Minimap)
-        b:SetSize(32, 32)
+        b:SetSize(34, 34)
         b:SetFrameStrata("MEDIUM")
         b:SetFrameLevel(8)
         b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         b:RegisterForDrag("LeftButton")
         b:SetClampedToScreen(true)
 
-        local icon = b:CreateTexture(nil, "BACKGROUND")
-        icon:SetTexture("Interface\\Icons\\INV_Enchant_EssenceCosmicGreater")
-        icon:SetSize(20, 20)
+        local hasPrimeMM = PS.CheckPrimeTex("slot_back") and PS.CheckPrimeTex("slot_ring")
+        local iconPath = PS.PrimeTex("hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater")
+
+        if hasPrimeMM then
+            local back = b:CreateTexture(nil, "BACKGROUND")
+            back:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\slot_back")
+            back:SetAllPoints(b)
+            b._primeBack = back
+        end
+
+        local icon = b:CreateTexture(nil, "ARTWORK")
+        icon:SetTexture(iconPath)
+        if hasPrimeMM then
+            icon:SetSize(21, 21)
+            if type(iconPath) == "string" and iconPath:find("PrimeHub\\tex\\", 1, true) then
+                icon:SetTexCoord(0, 1, 0, 1)
+            else
+                icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            end
+        else
+            icon:SetSize(20, 20)
+            icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        end
         icon:SetPoint("CENTER", 0, 0)
         b.icon = icon
 
-        local border = b:CreateTexture(nil, "OVERLAY")
-        border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
-        border:SetSize(52, 52)
-        border:SetPoint("TOPLEFT", b, "TOPLEFT", 0, 0)
+        if hasPrimeMM then
+            local ov = CreateFrame("Frame", nil, b)
+            ov:SetAllPoints(b)
+            local ring = ov:CreateTexture(nil, "OVERLAY")
+            ring:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\slot_ring")
+            ring:SetAllPoints(ov)
+            b._primeRing = ring
+            if PS.CheckPrimeTex("glow_round") then
+                local hl = b:CreateTexture(nil, "HIGHLIGHT")
+                hl:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\glow_round")
+                hl:SetBlendMode("ADD")
+                hl:SetSize(44, 44)
+                hl:SetPoint("CENTER", 0, 0)
+                hl:SetAlpha(0.70)
+                b:SetHighlightTexture(hl)
+            end
+        else
+            local border = b:CreateTexture(nil, "OVERLAY")
+            border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+            border:SetSize(52, 52)
+            border:SetPoint("TOPLEFT", b, "TOPLEFT", -1, 1)
+            b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+        end
 
-        b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+        local badgeWrap = CreateFrame("Frame", nil, b)
+        badgeWrap:SetSize(18, 18)
+        badgeWrap:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 3, -3)
+        badgeWrap:SetFrameLevel((b.GetFrameLevel and b:GetFrameLevel() or 8) + 4)
+        if PS.CheckPrimeTex("badge") then
+            local bt = badgeWrap:CreateTexture(nil, "BACKGROUND")
+            bt:SetTexture("Interface\\AddOns\\PrimeHub\\tex\\badge")
+            bt:SetAllPoints(badgeWrap)
+        else
+            PS.StyleBox(badgeWrap, 0.92, false)
+            badgeWrap:SetBackdropColor(0.65, 0.10, 0.10, 0.96)
+            badgeWrap:SetBackdropBorderColor(0.95, 0.78, 0.28, 1)
+        end
+        badgeWrap:Hide()
+        b.badgeWrap = badgeWrap
 
-        b.badge = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        b.badge:SetPoint("BOTTOM", b, "BOTTOM", 0, -2)
+        b.badge = badgeWrap:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        b.badge:SetPoint("CENTER", badgeWrap, "CENTER", 0, 0)
         b.badge:Hide()
 
         b:SetScript("OnDragStart", function(self)
@@ -3710,17 +3981,17 @@ do
 
         b:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-            GameTooltip:SetText("|cffffd200AttuneParser|r v" .. tostring(AP.VERSION))
+            GameTooltip:SetText("|cffffd200AttuneParser|r |cff94a3b8v" .. tostring(AP.VERSION) .. "|r")
             local cat = AP:GetAccountCatalogSummary()
             local ms = AP:GetMilestonesSummary()
             local gift = AP:GetActiveDailyGift(false)
-            GameTooltip:AddLine(string.format("Каталог: %d/%d (%d%%) | Вехи: %d",
-                cat.doneBase or 0, cat.totalBase or 0, cat.pctBase or 0, ms.done or 0), 0.9, 0.9, 0.9)
+            GameTooltip:AddLine(string.format("Освоено в коллекции: |cffffffff%d / %d|r (%d%%) | Вехи: %d",
+                cat.doneBase or 0, cat.totalBase or 0, cat.pctBase or 0, ms.done or 0), 0.92, 0.94, 0.97)
             if (ms.claimable or 0) > 0 then
-                GameTooltip:AddLine("Доступно наград за вехи: |cff40ff40" .. ms.claimable .. "|r", 1, 1, 1)
+                GameTooltip:AddLine("Ждут награды за вехи: |cff40ff40+" .. ms.claimable .. "|r (кнопка «Вехи» внутри)", 1, 1, 1)
             end
             if gift.active then
-                GameTooltip:AddLine("Дар недели: |cffa855f7" .. (gift.name or "?") .. "|r (" .. (gift.remText or "?") .. ")", 1, 1, 1)
+                GameTooltip:AddLine("Дар дня: |cffa855f7" .. (gift.name or "?") .. "|r (" .. (gift.remText or "?") .. ")", 1, 1, 1)
             end
             local bagsRaw = AP:GetOwnedUpgradeCandidates(nil, true)
             local bagsCount = 0
@@ -3730,7 +4001,7 @@ do
                 if not isMk then bagsCount = bagsCount + 1 end
             end
             if bagsCount > 0 then
-                GameTooltip:AddLine("Вещей к поглощению/ковке: |cff40ff40" .. bagsCount .. "|r", 1, 1, 1)
+                GameTooltip:AddLine("Вещей на поглощение или ковку: |cff40ff40" .. bagsCount .. "|r", 1, 1, 1)
             end
             local talLoaded, talTtpOn, talBridgeOn = false, true, AP:IsTalorianBridgeActive()
             if type(AP.GetTalorianStatus) == "function" then
@@ -3741,9 +4012,9 @@ do
             end
             local mmTalStr = talBridgeOn and "|cff40ff40Подключен|r"
                 or ((talLoaded and not talTtpOn) and "|cffffd200Выключен в /ttp|r" or "|cff94a3b8Автономный режим|r")
-            GameTooltip:AddLine("Талориан: " .. mmTalStr, 0.85, 0.85, 0.85)
+            GameTooltip:AddLine("Спутник Талориан: " .. mmTalStr, 0.85, 0.88, 0.92)
             GameTooltip:AddLine(" ")
-            GameTooltip:AddLine("|cff94a3b8ЛКМ: Открыть/скрыть окно\nПКМ: Настройки\nShift+ЛКМ: Путеводитель по приключениям\nЗажать ЛКМ: Переместить кнопку|r", 1, 1, 1)
+            GameTooltip:AddLine("|cff94a3b8ЛКМ: открыть или закрыть окно\nПКМ: настройки аддона\nShift+ЛКМ: Путеводитель по приключениям\nЗажать ЛКМ: перенести кнопку по кругу|r", 1, 1, 1)
             GameTooltip:Show()
         end)
         b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -3762,15 +4033,16 @@ do
         pcall(ph.Register, ph, {
             id = "attune_parser",
             title = "AttuneParser",
-            icon = "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater",
+            icon = PS.PrimeTex("hi_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater"),
+            iconSmall = PS.PrimeTex("hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater"),
             order = 36,
             status = function()
                 if AP:GetSetting("showPrimeHub") == false then return nil end
                 local cat = AP:GetAccountCatalogSummary()
                 if (cat.totalBase or 0) > 0 then
-                    return string.format("Каталог %d%%", cat.pctBase or 0)
+                    return string.format("Освоено %d%%", cat.pctBase or 0)
                 end
-                return "Топ и анализ"
+                return "Топ и прогресс"
             end,
             badge = function()
                 if AP:GetSetting("showPrimeHub") == false then return nil end

@@ -1032,14 +1032,20 @@ do
         end)
         f.dockBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
+        if PS.MakeMedallion then
+            local ejEmblem = PS.MakeMedallion(f, 22, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
+            ejEmblem:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
+            f._emblem = ejEmblem
+        end
+
         f.hdr = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        f.hdr:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -12)
-        f.hdr:SetSize(180, 16)
+        f.hdr:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 38 or 14, -12)
+        f.hdr:SetSize(156, 16)
         f.hdr:SetJustifyH("LEFT")
         if f.hdr.SetWordWrap then f.hdr:SetWordWrap(false) end
 
         f.sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -31)
+        f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 38 or 14, -31)
         f.sub:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -31)
         f.sub:SetHeight(15)
         f.sub:SetJustifyH("LEFT")
@@ -1149,10 +1155,12 @@ do
         end
 
         f.openApBtn = PS.MakeBtn(f, 138, 24, "AttuneParser", "dark")
+        if PS.AttachBtnIcon then PS.AttachBtnIcon(f.openApBtn, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 13) end
         f.openApBtn:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 10)
         f.openApBtn:SetScript("OnClick", function() AP:OpenUI("top") end)
 
         f.talBtn = PS.MakeBtn(f, 138, 24, "Цель Талориана", "green")
+        if PS.AttachBtnIcon then PS.AttachBtnIcon(f.talBtn, "hi_qnav_s", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", 13) end
         f.talBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 10)
         f.talBtn:SetScript("OnClick", function()
             if f._curZoneId then
@@ -1429,29 +1437,16 @@ do
 
     local function ApplyDefaultAuctionBtnSkin(b)
         b:SetSize(134, 24)
-        local n = b:CreateTexture(nil, "BACKGROUND")
-        n:SetTexture("Interface\\Buttons\\UI-Panel-Button-Up")
-        n:SetTexCoord(0, 0.625, 0, 0.6875)
-        n:SetAllPoints(b)
-        b:SetNormalTexture(n)
-
-        local p = b:CreateTexture(nil, "BACKGROUND")
-        p:SetTexture("Interface\\Buttons\\UI-Panel-Button-Down")
-        p:SetTexCoord(0, 0.625, 0, 0.6875)
-        p:SetAllPoints(b)
-        b:SetPushedTexture(p)
-
-        local h = b:CreateTexture(nil, "HIGHLIGHT")
-        h:SetTexture("Interface\\Buttons\\UI-Panel-Button-Highlight")
-        h:SetTexCoord(0, 0.625, 0, 0.6875)
-        h:SetBlendMode("ADD")
-        h:SetAllPoints(b)
-        b:SetHighlightTexture(h)
+        PS.StyleBtn(b, "gold")
 
         local fs = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        fs:SetPoint("CENTER", 0, 1)
-        fs:SetText("Поглощение")
+        fs:SetPoint("CENTER", 0, 0)
+        fs:SetText("|cffffd200Поглощение|r")
         b.label = fs
+
+        if PS.AttachBtnIcon then
+            PS.AttachBtnIcon(b, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 14)
+        end
     end
 
     local curAucAnchor = nil
@@ -1586,18 +1581,24 @@ do
         end)
         f.dockBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
+        if PS.MakeMedallion then
+            local aEmb = PS.MakeMedallion(f, 22, "hi_attune_s", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
+            aEmb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
+            f._emblem = aEmb
+        end
+
         local hdr = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        hdr:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -12)
-        hdr:SetSize(276, 16)
+        hdr:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 38 or 14, -12)
+        hdr:SetSize(252, 16)
         hdr:SetJustifyH("LEFT")
         if hdr.SetWordWrap then hdr:SetWordWrap(false) end
-        hdr:SetText("|cffffd200AttuneParser - Аукцион Поглощения|r")
+        hdr:SetText("|cffffd200AttuneParser - Подсказки аукциона|r")
 
         f.sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -32)
-        f.sub:SetSize(388, 16)
+        f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 38 or 14, -31)
+        f.sub:SetSize(364, 16)
         f.sub:SetJustifyH("LEFT")
-        f.sub:SetText("Найденные лоты для поглощения и ковки")
+        f.sub:SetText("Лоты для изучения новых вещей и доковки")
 
         local listBox = CreateFrame("Frame", nil, f)
         listBox:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -52)
@@ -4929,7 +4930,9 @@ function AP.BuildServerSyncTab(parent)
         end
         return function(enabled)
             local on = getFn()
-            if on then
+            if PS.StyleCheck then
+                PS.StyleCheck(chk, mk, on)
+            elseif on then
                 mk:SetText("|cff40ff40V|r")
                 PS.StyleBox(chk, 0.75, true)
             else
@@ -4954,19 +4957,19 @@ function AP.BuildServerSyncTab(parent)
         return AP:GetAutoSwapSummary().on == true
     end, function()
         AP:SetAutoAbsorb(not (AP:GetAutoSwapSummary().on == true))
-    end, "Включает или выключает автоматический подбор и надевание вещей для поглощения."))
+    end, "Включает или выключает автоматическое надевание подходящих вещей из сумок для их прокачки."))
 
     AddUpd(MakeCheck(leftCard, 166, -28, 150, "Разрешить BoE", function()
         return AP:GetAutoSwapSummary().boeAllowed == true
     end, function()
         AP:SetAutoAbsorbBoE(not (AP:GetAutoSwapSummary().boeAllowed == true))
-    end, "Разрешает надевать не персональные (BoE) вещи из сумок."))
+    end, "Разрешает автопоглощению надевать не персональные (BoE) вещи, которые можно продать."))
 
-    AddUpd(MakeCheck(leftCard, 10, -48, 300, "Порядок: сначала худшие по качеству/ilvl", function()
+    AddUpd(MakeCheck(leftCard, 10, -48, 300, "Сначала простые вещи (качество/ilvl ниже)", function()
         return AP:GetAutoSwapSummary().orderWorst == true
     end, function()
         AP:SetAutoAbsorbOrder(not (AP:GetAutoSwapSummary().orderWorst == true))
-    end, "Меняет приоритет выбора: от слабых вещей к сильным или наоборот."))
+    end, "От слабых вещей к сильным: помогает быстрее разгрузить сумки и начать с недорогих предметов."))
 
     local grpLbl = leftCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     grpLbl:SetPoint("TOPLEFT", 10, -72)
@@ -5005,13 +5008,13 @@ function AP.BuildServerSyncTab(parent)
         return AP:GetAutoSwapSummary().active == true
     end, function()
         AP:SetAutoSellActive(not (AP:GetAutoSwapSummary().active == true))
-    end), true)
+    end, "При открытии торговца автоматически продает уже полностью освоенные лишние вещи выбранного качества (кроме черного списка)."), true)
 
-    AddUpd(MakeCheck(leftCard, 166, -190, 150, "Запрос при входе", function()
+    AddUpd(MakeCheck(leftCard, 166, -190, 150, "Подтверждать", function()
         return AP:GetAutoSwapSummary().confirm == true
     end, function()
         AP:SetAutoSellConfirm(not (AP:GetAutoSwapSummary().confirm == true))
-    end), true)
+    end, "Показывать диалог подтверждения перед продажей лишних вещей."), true)
 
     local asQualLbl = leftCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     asQualLbl:SetPoint("TOPLEFT", 10, -214)
@@ -5428,7 +5431,7 @@ function AP.BuildServerSyncTab(parent)
             or "|cff94a3b8ВЫКЛ|r"
 
         statusTxt:SetText(string.format(
-            "Банк вещей: |cffffffff%d/%d|r | Автонадевание:%s(%d) | Склад:%s(%d)\nБанк ресурсов: |cffffffff%d/%d|r видов | Пыль: %d Мерц / %d Пыл / %d Астр\nРасщепление: навык |cff38bdf8%d/%d|r (ранг %d) | Осколки: %s\nЭфир сессии: +%d пыли (+%d навык)\nНаграда ключей M+: %s",
+            "Банк вещей: |cffffffff%d / %d|r | Автонадевание: %s (%d) | Склад: %s (%d)\nБанк ресурсов: |cffffffff%d / %d|r | Пыль: %d Мерц. / %d Пыл. / %d Астр.\nРасщепление: навык |cff38bdf8%d / %d|r (ранг %d) | Осколки: %s\nДобыто за сессию: +%d пыли (+%d навык)\nСундук ключей M+: %s",
             ibCnt, SS.ib.cap or 0, ibAutoStr, ibSum.eligibleCount or 0, ibPutStr, ibPutSum.eligibleCount or 0,
             st.rbUsed or 0, st.rbMax or 0, st.rbDustEpic or 0, st.rbDustLeg or 0, st.rbDustTit or 0,
             dsp.skill or 0, dsp.maxSkill or 0, dsp.rank or 0, shardStr,
@@ -5824,7 +5827,7 @@ do
     vpDrv:Hide()
     local vpBar, vpPicker, vpSortMenu = nil, nil, nil
 
-    local DEFAULT_PICK_ICON = "Interface\\Icons\\INV_Hammer_20"
+    local DEFAULT_PICK_ICON = (PS and PS.PrimeTex) and PS.PrimeTex("ii_forge", "Interface\\Icons\\INV_Hammer_20") or "Interface\\Icons\\INV_Hammer_20"
     local TIER_SHORT = {
         [1] = "Эпик (1)",
         [2] = "Легенд. (2)",
@@ -7225,11 +7228,26 @@ do
             if lp and curLk == lp.link then
                 local lpEid = AP.ExtractItemId and AP.ExtractItemId(curLk)
                 local lpForge = ResolveBagForge(lp.bag, lp.slot, lpEid)
-                if vpBar.pickBtn.icon then vpBar.pickBtn.icon:SetTexture(lp.tex or DEFAULT_PICK_ICON) end
+                if vpBar.pickBtn.icon then
+                    local tx = lp.tex or DEFAULT_PICK_ICON
+                    vpBar.pickBtn.icon:SetTexture(tx)
+                    if type(tx) == "string" and tx:find("PrimeHub\\tex\\", 1, true) then
+                        vpBar.pickBtn.icon:SetTexCoord(0, 1, 0, 1)
+                    else
+                        vpBar.pickBtn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                    end
+                end
                 ApplyForgeIconVisual(vpBar.pickBtn.iconBox, vpBar.pickBtn.forgeBadge, nil, lpForge, lp.q, false)
                 if vpBar.pickBtn.label then vpBar.pickBtn.label:SetText(CropText(lp.name or "Выбрано", 15)) end
             else
-                if vpBar.pickBtn.icon then vpBar.pickBtn.icon:SetTexture(DEFAULT_PICK_ICON) end
+                if vpBar.pickBtn.icon then
+                    vpBar.pickBtn.icon:SetTexture(DEFAULT_PICK_ICON)
+                    if type(DEFAULT_PICK_ICON) == "string" and DEFAULT_PICK_ICON:find("PrimeHub\\tex\\", 1, true) then
+                        vpBar.pickBtn.icon:SetTexCoord(0, 1, 0, 1)
+                    else
+                        vpBar.pickBtn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                    end
+                end
                 ApplyForgeIconVisual(vpBar.pickBtn.iconBox, vpBar.pickBtn.forgeBadge, nil, 0, nil, false)
                 if vpBar.pickBtn.label then vpBar.pickBtn.label:SetText("Выбрать вещь") end
             end
@@ -7241,18 +7259,30 @@ do
         if vpSortMenu and vpSortMenu:IsShown() and vpSortMenu.UpdateActive then vpSortMenu.UpdateActive() end
         if vpBar.incBkChk then
             local bkOn = (AP:GetSetting("valdrisIncludeBank") ~= false)
-            vpBar.incBkChk._mk:SetText(bkOn and "|cff40ff40V|r" or "")
-            PS.StyleBox(vpBar.incBkChk._box, bkOn and 0.75 or 0.55, bkOn)
+            if PS and PS.StyleCheck then
+                PS.StyleCheck(vpBar.incBkChk._box, vpBar.incBkChk._mk, bkOn)
+            else
+                vpBar.incBkChk._mk:SetText(bkOn and "|cff40ff40V|r" or "")
+                PS.StyleBox(vpBar.incBkChk._box, bkOn and 0.75 or 0.55, bkOn)
+            end
         end
         if vpBar.incEqChk then
             local eqOn = (AP:GetSetting("valdrisIncludeEquipped") == true)
-            vpBar.incEqChk._mk:SetText(eqOn and "|cff40ff40V|r" or "")
-            PS.StyleBox(vpBar.incEqChk._box, eqOn and 0.75 or 0.55, eqOn)
+            if PS and PS.StyleCheck then
+                PS.StyleCheck(vpBar.incEqChk._box, vpBar.incEqChk._mk, eqOn)
+            else
+                vpBar.incEqChk._mk:SetText(eqOn and "|cff40ff40V|r" or "")
+                PS.StyleBox(vpBar.incEqChk._box, eqOn and 0.75 or 0.55, eqOn)
+            end
         end
         if vpBar.autoChk then
             local on = (AP:GetSetting("valdrisAutoOpen") == true)
-            vpBar.autoChk._mk:SetText(on and "|cff40ff40V|r" or "")
-            PS.StyleBox(vpBar.autoChk._box, on and 0.75 or 0.55, on)
+            if PS and PS.StyleCheck then
+                PS.StyleCheck(vpBar.autoChk._box, vpBar.autoChk._mk, on)
+            else
+                vpBar.autoChk._mk:SetText(on and "|cff40ff40V|r" or "")
+                PS.StyleBox(vpBar.autoChk._box, on and 0.75 or 0.55, on)
+            end
         end
         if vpBar.goBtn and vpBar.goBtn.label then
             if vp.running then
@@ -7975,8 +8005,14 @@ do
         pf:Hide()
         PS.StyleBox(pf, 0.96, true)
 
+        if PS and PS.MakeMedallion then
+            local vpEmb = PS.MakeMedallion(pf, 20, "ii_forge", DEFAULT_PICK_ICON, false)
+            vpEmb:SetPoint("TOPLEFT", 10, -7)
+            pf._emblem = vpEmb
+        end
+
         local title = pf:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        title:SetPoint("TOPLEFT", 10, -8)
+        title:SetPoint("TOPLEFT", (PS and PS.MakeMedallion) and 35 or 10, -8)
         title:SetText("|cffffd200Выбор предмета для улучшения|r")
 
         local closeBtn = CreateFrame("Button", nil, pf)
@@ -8281,7 +8317,11 @@ do
         pIc:SetPoint("TOPLEFT", 1, -1)
         pIc:SetPoint("BOTTOMRIGHT", -1, 1)
         pIc:SetTexture(DEFAULT_PICK_ICON)
-        pIc:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        if type(DEFAULT_PICK_ICON) == "string" and DEFAULT_PICK_ICON:find("PrimeHub\\tex\\", 1, true) then
+            pIc:SetTexCoord(0, 1, 0, 1)
+        else
+            pIc:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        end
         pickBtn.icon = pIc
         local pOv = CreateFrame("Frame", nil, pBox)
         pOv:SetAllPoints(pBox)

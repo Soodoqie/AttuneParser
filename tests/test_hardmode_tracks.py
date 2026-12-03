@@ -3544,6 +3544,67 @@ def run_real_full_integrated_tests():
         "24.9: QNCWrapper re-entry with nil fallback must preserve inner handler! calls=" .. tostring(innerCalls24))
     _G.IsMacClient = _oMac23
 
+    -- 25.x: WoW-Prime (PrimeHub) medallion chrome, minimap buttons, iconSmall registration & tooltip checks
+    local PS_AP = AttuneParser.Skin
+    local PS_TP = TalorianTP.Skin
+    assert(PS_AP and PS_AP.CheckPrimeTex and PS_AP.PrimeTex and PS_AP.MakeMedallion and PS_AP.AttachBtnIcon and PS_AP.StyleCheck,
+        "25.1: AttuneParser.Skin must expose WoW-Prime UI helpers!")
+    assert(PS_TP and PS_TP.CheckPrimeTex and PS_TP.PrimeTex and PS_TP.MakeMedallion and PS_TP.AttachBtnIcon and PS_TP.StyleCheck,
+        "25.1: TalorianTP.Skin must expose WoW-Prime UI helpers!")
+    -- Standalone fallback check (without PrimeHub tex)
+    assert(PS_AP.PrimeTex("hi_attune", "FALLBACK") == "FALLBACK", "25.1: Without PrimeHub textures, PrimeTex must return fallback!")
+    assert(PS_TP.PrimeTex("hi_qnav", "FALLBACK_T") == "FALLBACK_T", "25.1: Without PrimeHub textures, Talorian PrimeTex must return fallback!")
+
+    -- Simulated PrimeHub registration capture for both addons
+    local _origPH25 = _G.PrimeHub
+    local phRegs = {}
+    _G.PrimeHub = {
+        Register = function(_, def)
+            phRegs[def.id] = def
+        end,
+    }
+    AttuneParser._primeHubReg = nil
+    _G._talorianPrimeHubReg = nil
+    _G._FireEvent("ADDON_LOADED", "PrimeHub")
+    assert(phRegs.attune_parser and phRegs.attune_parser.icon and phRegs.attune_parser.iconSmall,
+        "25.2: AttuneParser must register PrimeHub tile with both icon and iconSmall!")
+    assert(phRegs.talorian_tp and phRegs.talorian_tp.icon and phRegs.talorian_tp.iconSmall,
+        "25.2: TalorianTP must register PrimeHub tile with both icon and iconSmall!")
+    local apSt25 = phRegs.attune_parser.status()
+    assert(type(apSt25) == "string" and (apSt25:find("Освоено", 1, true) or apSt25:find("Топ", 1, true)),
+        "25.2: AttuneParser PrimeHub status must be readable Russian! got=" .. tostring(apSt25))
+    TalorianTP_DB.enabled = true
+    TalorianTP_DB.mode = "teleport"
+    TalorianTP_DB.targetRaid = "Цитадель Ледяной Короны"
+    local tpSt25 = phRegs.talorian_tp.status()
+    assert(type(tpSt25) == "string" and tpSt25:find("ТП:", 1, true),
+        "25.2: TalorianTP PrimeHub status must show active teleport target! got=" .. tostring(tpSt25))
+    TalorianTP_DB.mode = "buffer"
+    assert(phRegs.talorian_tp.status() == "Баффер", "25.2: TalorianTP PrimeHub status must show active mode Баффер!")
+    TalorianTP_DB.enabled = false
+    assert(phRegs.talorian_tp.status() == "Выключен", "25.2: TalorianTP PrimeHub status must show Выключен when disabled!")
+    TalorianTP_DB.enabled = true
+    TalorianTP_DB.mode = "teleport"
+
+    -- Minimap buttons, emblems, and tooltips execute cleanly without errors
+    local apMM = _G.AttuneParserMinimapButton
+    local tpMM = _G.TalorianMinimapButton
+    assert(apMM and apMM.badgeWrap and apMM.icon and apMM._scripts.OnEnter, "25.3: AttuneParserMinimapButton must have Prime badgeWrap & icon!")
+    assert(tpMM and tpMM.icon and tpMM.UpdateVisualState and tpMM._scripts.OnEnter, "25.3: TalorianMinimapButton must have UpdateVisualState & icon!")
+    local okTT1 = pcall(apMM._scripts.OnEnter, apMM)
+    local okTT2 = pcall(tpMM._scripts.OnEnter, tpMM)
+    assert(okTT1 and okTT2, "25.3: Minimap button tooltips must render cleanly!")
+    tpMM:UpdateVisualState()
+
+    AttuneParser:OpenUI("top")
+    assert(_G.AttuneParserFrame and _G.AttuneParserFrame.emblem, "25.4: AttuneParserFrame must attach WoW-Prime emblem!")
+    _G.AttuneParserFrame:Hide()
+    TalorianTP:OpenUI(1)
+    assert(_G.TalorianMainFrame and _G.TalorianMainFrame.emblem, "25.4: TalorianMainFrame must attach WoW-Prime emblem!")
+    _G.TalorianMainFrame:Hide()
+
+    _G.PrimeHub = _origPH25
+
     return "FULL_INTEGRATED_PASSED"
     ''')
     print("FULL INTEGRATED RESULT:", res4)
