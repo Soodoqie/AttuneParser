@@ -2173,7 +2173,7 @@ local SS = {
     wh = { bk = {}, pl = {}, ib = {}, ibg = {}, loaded = false },
     rb = { contents = {}, used = 0, max = 0, loaded = false },
     dsp = { skill = 0, maxSkill = 0, rank = 0, alertOn = true, shards = {}, sessionDust = 0, sessionGained = 0 },
-    wb = { cd = {}, names = {}, srvNow = nil, locSnap = nil, loaded = false, lastReq = 0 },
+    wb = { cd = {}, names = {}, icons = {}, idx = {}, desc = {}, srvNow = nil, locSnap = nil, loaded = false, lastReq = 0, wvReqAt = 0 },
     vault = { state = 0, quick = 0, curBest = 0, curMap = "", curStage = 0, curIlvl = 0, best = 0, mapName = "", stage = 0, ilvl = 0, claimed = 0, resetIn = 0, resetAt = 0, opts = {}, pending = nil, loaded = false },
     ibEq = { pending = false, scheduledAt = 0, inFlightGuid = nil, inFlightAt = 0, inFlightSlot = nil, inFlightSlotId = nil, prevForgeEquip = nil, prevIBWorn = nil, lastSwapAt = 0, lastTryAt = 0, graceUntil = 0, failUntil = {}, bagFailUntil = {}, lastError = nil, lastEquipped = nil, countSession = 0, warmRetries = 0, combatWaitRegen = false, ibCombatBlocked = false, bagNonWeaponCombatBlocked = false, bagAllCombatBlocked = false, lastBagSwapAt = 0, lastBagSwapGrp = nil, lastBagSwapKey = nil, lastBagSwapSlotId = nil, prevBagForgeEquip = nil, prevBagIBWorn = nil, combatNotified = false },
     ibPut = { pending = false, scheduledAt = 0, inFlightBag = nil, inFlightSlot = nil, inFlightKey = nil, inFlightAt = 0, lastTryAt = 0, manualPauseUntil = 0, fullUntil = 0, failUntil = {}, lastError = nil, lastPutName = nil, countSession = 0, warmRetries = 0 },
@@ -2444,20 +2444,40 @@ local function HandleServerAddon(prefix, msg)
         end
         SS.wb.loaded = true
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
+    elseif prefix == "ASMSG_WV2_WEEK" then
+        local a = { strsplit("\t", msg) }
+        local srvNow = tonumber(a[3])
+        if srvNow and srvNow > 0 then
+            SS.wb.srvNow = srvNow
+            SS.wb.locSnap = GetTime()
+        end
     elseif prefix == "ASMSG_WV2_WBOSS" then
         local a = { strsplit("\t", msg) }
+        local wIdx = tonumber(a[2])
         local entry = tonumber(a[4])
-        if entry and a[8] and a[8] ~= "" then
-            SS.wb.names[entry] = a[8]
-            if entry >= 90060 and entry <= 90099 then
-                local realE = 910059 + (entry - 90059)
-                if not SS.wb.names[realE] then SS.wb.names[realE] = a[8] end
-            elseif entry >= 910060 and entry <= 910099 then
-                local offE = 90059 + (entry - 910059)
-                if not SS.wb.names[offE] then SS.wb.names[offE] = a[8] end
+        local readyU = tonumber(a[6])
+        local iconPath = (a[7] and a[7] ~= "" and a[7] ~= "0") and a[7] or nil
+        if entry then
+            if wIdx and wIdx > 0 then SS.wb.idx[entry] = wIdx end
+            if iconPath then SS.wb.icons[entry] = iconPath end
+            if readyU and readyU > 0 then SS.wb.cd[entry] = readyU end
+            if a[8] and a[8] ~= "" then
+                SS.wb.names[entry] = a[8]
+                if entry >= 90060 and entry <= 90099 then
+                    local realE = 910059 + (entry - 90059)
+                    if not SS.wb.names[realE] then SS.wb.names[realE] = a[8] end
+                    if iconPath and not SS.wb.icons[realE] then SS.wb.icons[realE] = iconPath end
+                elseif entry >= 910060 and entry <= 910099 then
+                    local offE = 90059 + (entry - 910059)
+                    if not SS.wb.names[offE] then SS.wb.names[offE] = a[8] end
+                    if iconPath and not SS.wb.icons[offE] then SS.wb.icons[offE] = iconPath end
+                end
             end
             AP:Fire("SERVER_SYNC_UPDATED", prefix)
         end
+    elseif prefix == "ASMSG_WV2_INFO_END" then
+        SS.wb.loaded = true
+        AP:Fire("SERVER_SYNC_UPDATED", prefix)
     elseif prefix == "ASMSG_MPLUS_M_VAULT" then
         SS.vault.quick = tonumber(msg) or 0
         SS.vault.loaded = true
@@ -2515,12 +2535,21 @@ evFrame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
     elseif event == "PLAYER_LOGIN" then
         LoadRBCacheFromDB()
         if type(SS.tryHookValdris) == "function" then SS.tryHookValdris() end
+        local wt = rawget(_G, "WaveTrial")
+        if wt and type(wt.On) == "function" and not SS.wb.wtHooked then
+            SS.wb.wtHooked = true
+            pcall(wt.On, "BOSSES", function()
+                SS.wb.loaded = true
+                AP:Fire("SERVER_SYNC_UPDATED", "WAVETRIAL_BOSSES")
+            end)
+        end
     elseif event == "CHAT_MSG_ADDON" then
         if type(a1) == "string" and IsServerAddonMsg(a3, a4) then
             local p4 = a1:sub(1, 9)
             local p2 = a1:sub(1, 10)
             if p4 == "ASMSG_IB_" or p4 == "ASMSG_WH_" or p4 == "ASMSG_RB_"
                or p2 == "ASMSG_DSP_" or a1 == "ASMSG_WB_CD" or a1 == "ASMSG_WV2_WBOSS"
+               or a1 == "ASMSG_WV2_WEEK" or a1 == "ASMSG_WV2_INFO_END"
                or a1:sub(1, 17) == "ASMSG_MPLUS_VAULT" or a1 == "ASMSG_MPLUS_M_VAULT" then
                 HandleServerAddon(a1, a2)
             elseif a1:sub(1, 12) == "ASMSG_IPROG_" and type(SS.onIProgMsg) == "function" then
@@ -2539,9 +2568,17 @@ function AP:RequestWhereItemsSync()
     return SendAddonWhisp("ACMSG_WH_SYNC", "")
 end
 
-function AP:RequestWorldBossCD()
+function AP:RequestWorldBossCD(force)
     local now = GetTime()
-    if (now - (SS.wb.lastReq or 0)) < 2 then return false end
+    local wt = rawget(_G, "WaveTrial")
+    if wt and wt.enabled and type(wt.RequestBosses) == "function" then
+        local needWv = force or not (wt.D and wt.D.bosses and wt.D.bosses.list and #wt.D.bosses.list > 0)
+        if needWv and (now - (SS.wb.wvReqAt or 0)) >= 4 then
+            SS.wb.wvReqAt = now
+            pcall(wt.RequestBosses)
+        end
+    end
+    if not force and (now - (SS.wb.lastReq or 0)) < 2 then return false end
     SS.wb.lastReq = now
     return SendSrv("ACMSG_WB_CD")
 end
@@ -2698,131 +2735,347 @@ local function GetWorldBossBuiltinName(entry)
     return idx and WB_NAMES_40[idx] or nil
 end
 
-local function ProbeWorldBossTooltipName(entry)
-    if not entry or entry <= 0 then return nil end
-    if type(InCombatLockdown) == "function" and InCombatLockdown() then return nil end
-    local tip = rawget(_G, "AttuneParserScanTip")
-    if not tip or type(tip.SetHyperlink) ~= "function" then return nil end
-    if type(tip.SetOwner) == "function" and UIParent then
-        tip:SetOwner(UIParent, "ANCHOR_NONE")
-    end
-    if type(tip.ClearLines) == "function" then tip:ClearLines() end
-    local ok = pcall(tip.SetHyperlink, tip, "unit:Creature-0-0-0-0-" .. entry .. "-0")
-    local txt = nil
-    if ok then
-        local fs = rawget(_G, "AttuneParserScanTipTextLeft1")
-        txt = fs and type(fs.GetText) == "function" and fs:GetText() or nil
-    end
-    if type(tip.Hide) == "function" then tip:Hide() end
-    if type(txt) == "string" and txt ~= "" and txt ~= tostring(entry) and not txt:find("^Неизвестно") then
-        SS.wb.names[entry] = txt
-        return txt
-    end
-    return nil
-end
-
-local function ResolveWorldBossName(entry)
-    entry = tonumber(entry) or 0
-    if SS.wb.names[entry] then return SS.wb.names[entry] end
-    local idx = GetWorldBossIndex(entry)
-    if idx then
-        local cached = SS.wb.names[910059 + idx] or SS.wb.names[90059 + idx] or SS.wb.names[910999 + idx]
-        if cached then return cached end
-    end
-    if entry == 909999 then return "Марафон мировых боссов (откат)" end
-    if entry == 909998 then return "Марафон: завершен" end
-    if entry == 909997 then return "Марафон: провален" end
-    local wt = rawget(_G, "WaveTrial")
-    local byE = wt and wt.data and wt.data.bosses and wt.data.bosses.byEntry
-    if byE then
-        local bObj = byE[entry] or (idx and (byE[910059 + idx] or byE[90059 + idx] or byE[910999 + idx]))
-        if bObj and bObj.name and bObj.name ~= "" then
-            SS.wb.names[entry] = bObj.name
-            return bObj.name
+do
+    local function ProbeWorldBossTooltipName(entry)
+        if not entry or entry <= 0 then return nil end
+        if type(InCombatLockdown) == "function" and InCombatLockdown() then return nil end
+        local tip = rawget(_G, "AttuneParserScanTip")
+        if not tip or type(tip.SetHyperlink) ~= "function" then return nil end
+        if type(tip.SetOwner) == "function" and UIParent then
+            tip:SetOwner(UIParent, "ANCHOR_NONE")
         end
+        if type(tip.ClearLines) == "function" then tip:ClearLines() end
+        local ok = pcall(tip.SetHyperlink, tip, "unit:Creature-0-0-0-0-" .. entry .. "-0")
+        local txt = nil
+        if ok then
+            local fs = rawget(_G, "AttuneParserScanTipTextLeft1")
+            txt = fs and type(fs.GetText) == "function" and fs:GetText() or nil
+        end
+        if type(tip.Hide) == "function" then tip:Hide() end
+        if type(txt) == "string" and txt ~= "" and txt ~= tostring(entry) and not txt:find("^Неизвестно") then
+            SS.wb.names[entry] = txt
+            return txt
+        end
+        return nil
     end
-    local je = rawget(_G, "JOURNALENCOUNTER")
-    if type(je) == "table" then
-        local enc1 = entry + 80040
-        local encIdx = idx and (170099 + idx) or nil
-        for cid = 990001, 990004 do
-            local catList = je[cid]
-            if type(catList) == "table" then
-                for _, row in ipairs(catList) do
-                    if type(row) == "table" and (row[1] == enc1 or (encIdx and row[1] == encIdx) or row[1] == entry) and row[2] and row[2] ~= "" then
-                        SS.wb.names[entry] = row[2]
-                        return row[2]
+
+    local WB_L_PORTRAITS = {
+        [1]  = "Interface\\EncounterJournal\\ui-ej-boss-smashspite the hateful",
+        [2]  = "Interface\\EncounterJournal\\ui-ej-boss-rokmora",
+        [3]  = "Interface\\EncounterJournal\\ui-ej-boss-fenryr",
+        [4]  = "Interface\\EncounterJournal\\ui-ej-boss-ularogg cragshaper",
+        [5]  = "Interface\\EncounterJournal\\ui-ej-boss-ana-mouz",
+        [6]  = "Interface\\EncounterJournal\\ui-ej-boss-the amalgam of souls",
+        [7]  = "Interface\\EncounterJournal\\ui-ej-boss-corstilax",
+        [8]  = "Interface\\EncounterJournal\\ui-ej-boss-hyrja",
+        [9]  = "Interface\\EncounterJournal\\ui-ej-boss-glazer",
+        [10] = "Interface\\EncounterJournal\\ui-ej-boss-god-king skovald",
+        [11] = "Interface\\EncounterJournal\\ui-ej-boss-naltira",
+        [12] = "Interface\\EncounterJournal\\ui-ej-boss-oakheart",
+        [13] = "Interface\\EncounterJournal\\ui-ej-boss-dresaron",
+        [14] = "Interface\\EncounterJournal\\ui-ej-boss-shade of xavius",
+        [15] = "Interface\\EncounterJournal\\ui-ej-boss-harbaron",
+        [16] = "Interface\\EncounterJournal\\ui-ej-boss-helya",
+        [17] = "Interface\\EncounterJournal\\ui-ej-boss-ursoc",
+        [18] = "Interface\\EncounterJournal\\ui-ej-boss-skorpyron",
+        [19] = "Interface\\EncounterJournal\\ui-ej-boss-tichondrius",
+        [20] = "Interface\\EncounterJournal\\ui-ej-boss-grand magistrix elisande",
+        [21] = "Interface\\EncounterJournal\\ui-ej-boss-guldan",
+        [22] = "Interface\\EncounterJournal\\ui-ej-boss-goroth",
+        [23] = "Interface\\EncounterJournal\\ui-ej-boss-nagabrute",
+        [24] = "Interface\\EncounterJournal\\ui-ej-boss-mistresssasszine",
+        [25] = "Interface\\EncounterJournal\\ui-ej-boss-inquisition",
+        [26] = "Interface\\EncounterJournal\\ui-ej-boss-feltitan",
+        [27] = "Interface\\WaveR2\\Portraits\\ui-ej-boss-garothiworldbreaker",
+        [28] = "Interface\\WaveR2\\Portraits\\ui-ej-boss-aggramar",
+        [29] = "Interface\\EncounterJournal\\ui-ej-boss-kiljaeden",
+        [30] = "Interface\\WaveR2\\Portraits\\ui-ej-boss-argustheunmaker",
+        [31] = "Interface\\WaveR2\\Portraits\\ui-ej-boss-varimathras",
+        [32] = "Interface\\WaveR2\\Portraits\\ui-ej-boss-lura",
+        [33] = "Interface\\WaveR2\\Portraits\\ui-ej-boss-pitlordvilemus",
+        [34] = "Interface\\WaveR2\\Portraits\\ui-ej-boss-mistressalluradel",
+        [35] = "Interface\\WaveR2\\Portraits\\ui-ej-boss-inquisitormeto",
+        [36] = "Interface\\WaveR2\\Portraits\\ui-ej-boss-viceroynezhar",
+        [37] = "Interface\\WaveR2\\Portraits\\ui-ej-boss-portalkeeperhasabel",
+        [38] = "Interface\\EncounterJournal\\ui-ej-boss-vizaduum the watcher",
+        [39] = "Interface\\EncounterJournal\\ui-ej-boss-guarm",
+        [40] = "Interface\\EncounterJournal\\ui-ej-boss-odyn",
+    }
+    local WB_OLD_PORTRAITS = {
+        [1]  = "Ancient Stone Keeper", [2]  = "Sartharion", [3]  = "Fenrus-the-Devourer",
+        [4]  = "Ignis the Furnace Master", [5]  = "Baroness Anastari", [6]  = "Archaedas",
+        [7]  = "Thorim", [8]  = "Ingvar the Plunderer", [9]  = "Ras Frostwhisper",
+        [10] = "KelThuzad", [11] = "Sapphiron", [12] = "Baron Geddon",
+        [13] = "Gortok Palehoof", [14] = "Twin Valkyr", [15] = "Lord Marrowgar",
+        [16] = "Falric", [17] = "Magmadar", [18] = "Maexxna",
+        [19] = "Grandmaster Vorpil", [20] = "Gothik the Harvester", [21] = "Ichoron",
+        [22] = "Garr", [23] = "Cyanigosa", [24] = "Lord Jaraxxus",
+        [25] = "Razorscale", [26] = "Deathbringer Saurfang", [27] = "Gurtogg Bloodboil",
+        [28] = "Magtheridon", [29] = "King Dred", [30] = "Supremus",
+        [31] = "MalGanis", [32] = "Anubesset", [33] = "Anubarak",
+        [34] = "Emalon the Storm Watcher", [35] = "Herald Volazj", [36] = "Ormorok the Tree Shaper",
+        [37] = "CThun", [38] = "Morogrim Tidewalker", [39] = "Freya",
+        [40] = "Yogg Saron",
+    }
+
+    function AP:GetWorldBossPortrait(entry, iconHint)
+        if type(iconHint) == "string" and iconHint ~= "" and iconHint ~= "0" then
+            return iconHint
+        end
+        entry = tonumber(entry) or 0
+        if entry >= 909997 and entry <= 909999 then
+            return "Interface\\Icons\\INV_Misc_Bone_Skull_01"
+        end
+        if SS.wb.icons[entry] then return SS.wb.icons[entry] end
+        local idx = GetWorldBossIndex(entry)
+        if idx then
+            local cachedIc = SS.wb.icons[911000 + (idx - 1)] or SS.wb.icons[910059 + idx] or SS.wb.icons[90059 + idx]
+            if cachedIc then return cachedIc end
+            if WB_L_PORTRAITS[idx] then return WB_L_PORTRAITS[idx] end
+            if WB_OLD_PORTRAITS[idx] then return "Interface\\EncounterJournal\\UI-EJ-BOSS-" .. WB_OLD_PORTRAITS[idx] end
+        end
+        return "Interface\\EncounterJournal\\UI-EJ-BOSS-Default"
+    end
+
+    function AP:SetWorldBossPortrait(tex, entry, iconHint)
+        if not tex or type(tex.SetTexture) ~= "function" then return nil end
+        entry = tonumber(entry) or 0
+        if entry >= 909997 and entry <= 909999 then
+            local sk = "Interface\\Icons\\INV_Misc_Bone_Skull_01"
+            tex:SetTexture(sk)
+            if tex.SetTexCoord then tex:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+            return sk
+        end
+        local wt = rawget(_G, "WaveTrial")
+        if wt and type(wt.SetPortrait) == "function" then
+            local okW, resW = pcall(wt.SetPortrait, tex, iconHint, entry)
+            if okW and type(resW) == "string" and resW ~= "" then
+                if tex.SetTexCoord then
+                    if resW:find("Icons\\", 1, true) then tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                    else tex:SetTexCoord(0.02, 0.98, 0.04, 0.96) end
+                end
+                return resW
+            end
+        end
+        local idx = GetWorldBossIndex(entry)
+        local tries = {
+            (type(iconHint) == "string" and iconHint ~= "" and iconHint ~= "0") and iconHint or nil,
+            SS.wb.icons[entry],
+            idx and (SS.wb.icons[911000 + (idx - 1)] or SS.wb.icons[910059 + idx] or SS.wb.icons[90059 + idx]) or nil,
+            idx and WB_L_PORTRAITS[idx] or nil,
+            (entry > 0) and ("Interface\\WaveR2\\Boss\\wb_" .. entry) or nil,
+            (idx and WB_OLD_PORTRAITS[idx]) and ("Interface\\EncounterJournal\\UI-EJ-BOSS-" .. WB_OLD_PORTRAITS[idx]) or nil,
+            "Interface\\EncounterJournal\\UI-EJ-BOSS-Default",
+            "Interface\\Icons\\Achievement_Boss_LichKing",
+        }
+        local firstTry = nil
+        for i = 1, 8 do
+            local p = tries[i]
+            if p and p ~= "" then
+                if not firstTry then firstTry = p end
+                if tex:SetTexture(p) then
+                    if tex.SetTexCoord then
+                        if p:find("Icons\\", 1, true) then tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                        else tex:SetTexCoord(0.02, 0.98, 0.04, 0.96) end
                     end
+                    return p
                 end
             end
         end
+        if firstTry then
+            tex:SetTexture(firstTry)
+            if tex.SetTexCoord then
+                if firstTry:find("Icons\\", 1, true) then tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                else tex:SetTexCoord(0.02, 0.98, 0.04, 0.96) end
+            end
+        end
+        return firstTry
     end
-    local builtin = idx and WB_NAMES_40[idx] or nil
-    if builtin then
-        SS.wb.names[entry] = builtin
-        return builtin
-    end
-    local cre = AP.Data and AP.Data.Creatures
-    if cre and cre[entry] then
-        local raw = tostring(cre[entry])
-        return raw:match("^([^|]+)") or raw
-    end
-    local probed = ProbeWorldBossTooltipName(entry)
-    if probed then return probed end
-    return "Мировой босс #" .. tostring(entry)
-end
 
-function AP:GetWorldBossName(entry)
-    return ResolveWorldBossName(entry)
-end
-
-function AP:GetWorldBossList()
-    local nowOffset = 0
-    if SS.wb.srvNow and SS.wb.locSnap then
-        nowOffset = SS.wb.srvNow + (GetTime() - SS.wb.locSnap)
-    end
-    local seen, out = {}, {}
-    for e in pairs(SS.wb.cd) do seen[e] = true end
-    local je = rawget(_G, "JOURNALENCOUNTER")
-    if type(je) == "table" then
-        for cid = 990001, 990004 do
-            for _, row in ipairs(je[cid] or {}) do
-                if type(row) == "table" and row[1] then
-                    local entry = row[1] - 80040
-                    local idx = GetWorldBossIndex(entry)
-                    if row[2] and row[2] ~= "" then
-                        SS.wb.names[entry] = row[2]
-                        if idx then
-                            local realE = 910059 + idx
-                            SS.wb.names[realE] = SS.wb.names[realE] or row[2]
+    local function ResolveWorldBossName(entry)
+        entry = tonumber(entry) or 0
+        if SS.wb.names[entry] then return SS.wb.names[entry] end
+        local idx = GetWorldBossIndex(entry)
+        if idx then
+            local cached = SS.wb.names[911000 + (idx - 1)] or SS.wb.names[910059 + idx] or SS.wb.names[90059 + idx] or SS.wb.names[910999 + idx]
+            if cached then return cached end
+        end
+        if entry == 909999 then return "Марафон мировых боссов (откат)" end
+        if entry == 909998 then return "Марафон: завершен" end
+        if entry == 909997 then return "Марафон: провален" end
+        local wt = rawget(_G, "WaveTrial")
+        local byE = wt and wt.D and wt.D.bosses and wt.D.bosses.byEntry
+        if not byE then byE = wt and wt.data and wt.data.bosses and wt.data.bosses.byEntry end
+        if byE then
+            local bObj = byE[entry] or (idx and (byE[911000 + (idx - 1)] or byE[910059 + idx] or byE[90059 + idx] or byE[910999 + idx]))
+            if bObj and bObj.name and bObj.name ~= "" then
+                SS.wb.names[entry] = bObj.name
+                return bObj.name
+            end
+        end
+        local je = rawget(_G, "JOURNALENCOUNTER")
+        if type(je) == "table" then
+            local enc1 = entry + 80040
+            local encIdx = idx and (170099 + idx) or nil
+            for cid = 990001, 990004 do
+                local catList = je[cid]
+                if type(catList) == "table" then
+                    for _, row in ipairs(catList) do
+                        if type(row) == "table" and (row[1] == enc1 or (encIdx and row[1] == encIdx) or row[1] == entry) and row[2] and row[2] ~= "" then
+                            SS.wb.names[entry] = row[2]
+                            return row[2]
                         end
                     end
-                    if not (idx and (seen[910059 + idx] or seen[910999 + idx])) then
-                        seen[entry] = true
+                end
+            end
+        end
+        local builtin = idx and WB_NAMES_40[idx] or nil
+        if builtin then
+            SS.wb.names[entry] = builtin
+            return builtin
+        end
+        local cre = AP.Data and AP.Data.Creatures
+        if cre and cre[entry] then
+            local raw = tostring(cre[entry])
+            return raw:match("^([^|]+)") or raw
+        end
+        local probed = ProbeWorldBossTooltipName(entry)
+        if probed then return probed end
+        return "Мировой босс #" .. tostring(entry)
+    end
+
+    function AP:GetWorldBossName(entry)
+        return ResolveWorldBossName(entry)
+    end
+
+    function AP:GetWorldBossList(opts)
+        local includeAll = (type(opts) == "table" and opts.includeAll == true) or (opts == true)
+        local nowLoc = GetTime()
+        local nowOffset = 0
+        if SS.wb.srvNow and SS.wb.locSnap then
+            nowOffset = SS.wb.srvNow + (nowLoc - SS.wb.locSnap)
+        end
+
+        local seen, byIdx, out = {}, {}, {}
+        local function AddBoss(entry, recMeta)
+            if not entry then return end
+            local idx = (recMeta and recMeta.idx) or SS.wb.idx[entry] or GetWorldBossIndex(entry)
+            local existing = (idx and byIdx[idx]) or seen[entry]
+            local readyUnix = SS.wb.cd[entry] or (recMeta and recMeta.readyUnix) or 0
+            local rem = 0
+            if recMeta and recMeta.readyAt and recMeta.readyAt > nowLoc then
+                rem = recMeta.readyAt - nowLoc
+            elseif nowOffset > 0 and readyUnix > nowOffset then
+                rem = readyUnix - nowOffset
+            elseif recMeta and recMeta.remSec and recMeta.remSec > 0 then
+                rem = recMeta.remSec
+            end
+
+            if recMeta then
+                if recMeta.name and recMeta.name ~= "" then SS.wb.names[entry] = recMeta.name end
+                if recMeta.icon and recMeta.icon ~= "" and recMeta.icon ~= "0" then SS.wb.icons[entry] = recMeta.icon end
+                if idx then SS.wb.idx[entry] = idx end
+                if recMeta.desc and recMeta.desc ~= "" then SS.wb.desc[entry] = recMeta.desc end
+            end
+
+            local iconHint = (recMeta and recMeta.icon) or SS.wb.icons[entry]
+            local descTxt = (recMeta and recMeta.desc) or SS.wb.desc[entry]
+            if existing then
+                if rem > existing.remSec then
+                    existing.remSec = math_floor(rem)
+                    existing.ready = (rem <= 0)
+                    existing.remText = (rem > 0) and FormatDuration(rem) or "Готов"
+                end
+                if iconHint and iconHint ~= "" and iconHint ~= "0" then existing.icon = iconHint end
+                if descTxt and descTxt ~= "" then existing.desc = descTxt end
+                if recMeta and recMeta.name and recMeta.name ~= "" then existing.name = recMeta.name end
+                seen[entry] = existing
+                return
+            end
+
+            local row = {
+                entry = entry,
+                idx = idx,
+                name = ResolveWorldBossName(entry),
+                icon = iconHint,
+                portrait = AP:GetWorldBossPortrait(entry, iconHint),
+                desc = descTxt,
+                ready = (rem <= 0),
+                remSec = math_floor(rem),
+                remText = (rem > 0) and FormatDuration(rem) or "Готов",
+                isMarathon = (entry >= 909997 and entry <= 909999),
+            }
+            seen[entry] = row
+            if idx and not row.isMarathon then byIdx[idx] = row end
+            out[#out + 1] = row
+        end
+
+        -- 1. Живой список из WaveTrial (Custom_WaveTrial R2), если уже загружен
+        local wt = rawget(_G, "WaveTrial")
+        local wtBs = wt and ((wt.D and wt.D.bosses) or (wt.data and wt.data.bosses)) or nil
+        if wtBs and type(wtBs.list) == "table" then
+            for i, b in ipairs(wtBs.list) do
+                if type(b) == "table" and b.entry then
+                    AddBoss(b.entry, {
+                        idx = b.idx or i,
+                        name = b.name,
+                        icon = b.icon,
+                        desc = b.desc,
+                        readyAt = b.readyAt,
+                        readyUnix = b.readyUnix,
+                    })
+                end
+            end
+            if wtBs.marathonReadyAt and wtBs.marathonReadyAt > nowLoc then
+                AddBoss(909999, { readyAt = wtBs.marathonReadyAt })
+            end
+        end
+
+        -- 2. Активные откаты и данные ASMSG_WB_CD / ASMSG_WV2_WBOSS
+        for e in pairs(SS.wb.cd) do
+            AddBoss(e)
+        end
+
+        -- 3. Легаси-источник JOURNALENCOUNTER (если остался на клиенте)
+        local je = rawget(_G, "JOURNALENCOUNTER")
+        if type(je) == "table" then
+            for cid = 990001, 990004 do
+                for _, row in ipairs(je[cid] or {}) do
+                    if type(row) == "table" and row[1] then
+                        local entry = row[1] - 80040
+                        local idx = GetWorldBossIndex(entry)
+                        if row[2] and row[2] ~= "" then
+                            SS.wb.names[entry] = row[2]
+                            if idx then
+                                local realE = 910059 + idx
+                                SS.wb.names[realE] = SS.wb.names[realE] or row[2]
+                            end
+                        end
+                        AddBoss(entry)
                     end
                 end
             end
         end
+
+        -- 4. Базовый пул 40 мировых боссов для вкладки "События и Боссы" (чтобы список не пустел, когда 40/40 готовы)
+        if includeAll then
+            for i = 1, 40 do
+                if not byIdx[i] then
+                    AddBoss(911000 + (i - 1), { idx = i, name = WB_NAMES_40[i] })
+                end
+            end
+        end
+
+        table.sort(out, function(a, b)
+            if a.isMarathon ~= b.isMarathon then return a.isMarathon end
+            if a.ready ~= b.ready then return not a.ready end
+            if not a.ready and a.remSec ~= b.remSec then return a.remSec < b.remSec end
+            local ia, ib = a.idx or 9999, b.idx or 9999
+            if ia ~= ib then return ia < ib end
+            return a.entry < b.entry
+        end)
+        return out
     end
-    for entry in pairs(seen) do
-        local readyAt = SS.wb.cd[entry] or 0
-        local rem = (nowOffset > 0 and readyAt > nowOffset) and (readyAt - nowOffset) or 0
-        out[#out + 1] = {
-            entry = entry,
-            name = ResolveWorldBossName(entry),
-            ready = (rem <= 0),
-            remSec = math_floor(rem),
-            remText = (rem > 0) and FormatDuration(rem) or "Готов",
-            isMarathon = (entry >= 909997 and entry <= 909999),
-        }
-    end
-    table.sort(out, function(a, b)
-        if a.isMarathon ~= b.isMarathon then return a.isMarathon end
-        if a.ready ~= b.ready then return a.ready end
-        if a.remSec ~= b.remSec then return a.remSec < b.remSec end
-        return a.entry < b.entry
-    end)
-    return out
 end
 
 -- AutoAbsorb & AutoSell direct server setters
@@ -5313,7 +5566,7 @@ function AP.BuildServerSyncTab(parent)
     local wbSyncBtn = PS.MakeBtn(rightCard, 98, 22, "Таймеры боссов", "dark")
     wbSyncBtn:SetPoint("LEFT", ibSplitBtn, "RIGHT", 3, 0)
     wbSyncBtn:SetScript("OnClick", function()
-        AP:RequestWorldBossCD()
+        AP:RequestWorldBossCD(true)
         AP:RequestWhereItemsSync()
         AP.After(0.35, function() box.RefreshData() end, "ap_wb_ref")
     end)
@@ -5324,7 +5577,7 @@ function AP.BuildServerSyncTab(parent)
 
     local wbListBox = CreateFrame("Frame", nil, rightCard)
     wbListBox:SetPoint("TOPLEFT", 10, -214)
-    wbListBox:SetSize(348, 188)
+    wbListBox:SetSize(348, 204)
     PS.StyleBox(wbListBox, 0.36, false)
 
     local srvEmptyTxt = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -5403,49 +5656,156 @@ function AP.BuildServerSyncTab(parent)
     end
 
     box.wbRows = {}
-    local WB_VIS = 9
-    local WB_H = 20
-    local sf = PS.AttachScroll(wbListBox, WB_VIS * WB_H, WB_H, WB_VIS, function()
-        local off = wbListBox.sf.offset or 0
+    local WB_VIS = 6
+    local WB_H = 32
+    local function RenderWBRows()
+        local off = (wbListBox.sf and wbListBox.sf.offset) or 0
         local list = box.wbData or {}
         for i = 1, WB_VIS do
             local r = box.wbRows[i]
             local b = list[off + i]
             if not b then
+                r._boss = nil
                 r:Hide()
             else
+                r._boss = b
                 r:Show()
-                r.nm:SetText(b.name)
+                if r.por then
+                    AP:SetWorldBossPortrait(r.por, b.entry, b.icon)
+                    if r.por.SetDesaturated then r.por:SetDesaturated(not b.ready) end
+                end
+                if r.porFrame and r.porFrame.SetBackdropBorderColor then
+                    if b.ready then
+                        r.porFrame:SetBackdropBorderColor(0.72, 0.58, 0.26, 0.55)
+                    else
+                        r.porFrame:SetBackdropBorderColor(0.36, 0.36, 0.40, 0.32)
+                    end
+                end
+                local nPrefix = b.idx and ("|cff94a3b8" .. tostring(b.idx) .. ".|r ") or ""
                 if b.ready then
+                    r.nm:SetText(nPrefix .. "|cffffdf85" .. tostring(b.name or "?") .. "|r")
                     r.cd:SetText("|cff40ff40Готов|r")
                 else
-                    r.cd:SetText("|cffff8040" .. b.remText .. "|r")
+                    r.nm:SetText(nPrefix .. "|cff94a3b8" .. tostring(b.name or "?") .. "|r")
+                    r.cd:SetText("|cffff9040" .. tostring(b.remText or "") .. "|r")
                 end
             end
         end
-    end)
+    end
+    box.RenderWBRows = RenderWBRows
+
+    local sf = PS.AttachScroll(wbListBox, WB_VIS * WB_H, WB_H, WB_VIS, RenderWBRows)
     wbListBox.sf = sf
     sf:SetPoint("TOPLEFT", wbListBox, "TOPLEFT", 4, -4)
     sf:SetPoint("BOTTOMRIGHT", wbListBox, "BOTTOMRIGHT", -4, 4)
+    if wbListBox.EnableMouseWheel then
+        wbListBox:EnableMouseWheel(true)
+        wbListBox:SetScript("OnMouseWheel", function(_, d) if sf._OnWheel then sf:_OnWheel(d) end end)
+    end
 
     for i = 1, WB_VIS do
-        local r = CreateFrame("Frame", nil, sf)
-        r:SetHeight(WB_H - 1)
+        local r = CreateFrame("Button", nil, sf)
+        r:SetHeight(WB_H - 2)
         r:SetPoint("TOPLEFT", sf, "TOPLEFT", 0, -(i - 1) * WB_H)
         r:SetPoint("TOPRIGHT", sf, "TOPRIGHT", -16, -(i - 1) * WB_H)
-        r.nm = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        r.nm:SetPoint("LEFT", 4, 0)
+        PS.StyleScrollRow(r, i % 2 == 1)
+
+        local pf = CreateFrame("Frame", nil, r)
+        pf:SetSize(52, 26)
+        pf:SetPoint("LEFT", r, "LEFT", 4, 0)
+        pf:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        pf:SetBackdropColor(0.04, 0.045, 0.06, 0.90)
+        pf:SetBackdropBorderColor(0.68, 0.56, 0.28, 0.45)
+        r.porFrame = pf
+
+        r.por = pf:CreateTexture(nil, "ARTWORK")
+        r.por:SetPoint("TOPLEFT", pf, "TOPLEFT", 1, -1)
+        r.por:SetPoint("BOTTOMRIGHT", pf, "BOTTOMRIGHT", -1, 1)
+
         r.cd = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        r.cd:SetPoint("RIGHT", -4, 0)
-        r.cd:SetSize(74, 14)
+        r.cd:SetPoint("RIGHT", r, "RIGHT", -6, 0)
+        r.cd:SetSize(66, 16)
         r.cd:SetJustifyH("RIGHT")
+
+        r.nm = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r.nm:SetPoint("LEFT", pf, "RIGHT", 7, 0)
         r.nm:SetPoint("RIGHT", r.cd, "LEFT", -6, 0)
-        r.nm:SetHeight(14)
+        r.nm:SetHeight(18)
         r.nm:SetJustifyH("LEFT")
         if r.nm.SetWordWrap then r.nm:SetWordWrap(false) end
+
+        r:SetScript("OnEnter", function(self)
+            local b = self._boss
+            if not b then return end
+            PS.AnchorSideTooltip(GameTooltip, self, _G.AttuneParserFrame)
+            local idxTag = b.idx and (" |cff94a3b8(#" .. b.idx .. ")|r") or ""
+            GameTooltip:SetText("|cffffd200" .. tostring(b.name or "?") .. "|r" .. idxTag)
+            if b.ready then
+                GameTooltip:AddLine("Статус: |cff40ff40Готов к вызову|r", 1, 1, 1)
+            else
+                GameTooltip:AddLine("Откат: |cffff9040" .. tostring(b.remText or "?") .. "|r (8 ч. на весь аккаунт)", 1, 1, 1)
+            end
+            if b.desc and b.desc ~= "" then
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine(b.desc, 0.86, 0.88, 0.92, true)
+            end
+            GameTooltip:AddLine(" ")
+            local hasWt = (rawget(_G, "WaveTrial") ~= nil) or (rawget(_G, "PrimeWaves") ~= nil)
+            GameTooltip:AddLine(hasWt and "|cff94a3b8ЛКМ: открыть «Испытание волн» (Мировые боссы)|r" or "|cff94a3b8ЛКМ: обновить таймеры с сервера|r", 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        r:SetScript("OnClick", function(self)
+            local b = self._boss
+            local wt = rawget(_G, "WaveTrial")
+            if wt and type(wt.Open) == "function" then
+                pcall(wt.Open, 2)
+                if b and b.idx and wt.UI and type(wt.UI.SelectBoss) == "function" then
+                    pcall(wt.UI.SelectBoss, b.idx)
+                end
+            elseif wt and type(wt.Toggle) == "function" then
+                pcall(wt.Toggle)
+            elseif rawget(_G, "PrimeWaves") and type(_G.PrimeWaves.Open) == "function" then
+                pcall(_G.PrimeWaves.Open, 3)
+            else
+                AP:RequestWorldBossCD(true)
+            end
+        end)
+
         r:Hide()
         box.wbRows[i] = r
     end
+
+    local function RefreshWBBosses()
+        box.wbData = AP:GetWorldBossList({ includeAll = true })
+        local rdyCnt, totCnt = 0, 0
+        for _, b in ipairs(box.wbData) do
+            if not b.isMarathon then
+                totCnt = totCnt + 1
+                if b.ready then rdyCnt = rdyCnt + 1 end
+            end
+        end
+        if totCnt > 0 then
+            local col = (rdyCnt == totCnt) and "|cff40ff40" or "|cffffd200"
+            wbHdr:SetText(string.format("|cffffd200Мировые боссы и таймеры|r %s(готовы: %d из %d)|r", col, rdyCnt, totCnt))
+        else
+            wbHdr:SetText("|cffffd200Мировые боссы и таймеры|r")
+        end
+        wbListBox.sf:SetTotal(#box.wbData, true)
+    end
+
+    box:SetScript("OnShow", function()
+        AP:RequestWorldBossCD(false)
+        if box.RefreshData then box.RefreshData() end
+    end)
+    local wbAcc = 0
+    box:SetScript("OnUpdate", function(_, el)
+        wbAcc = wbAcc + (el or 0)
+        if wbAcc < 1.0 then return end
+        wbAcc = 0
+        if not wbListBox:IsShown() then return end
+        RefreshWBBosses()
+    end)
 
     function box.RefreshData()
         if box.RelayoutColumns then box.RelayoutColumns() end
@@ -5514,8 +5874,7 @@ function AP.BuildServerSyncTab(parent)
             ibSplitBtn.label:SetText("Разбор (" .. sc .. ")")
         end
 
-        box.wbData = AP:GetWorldBossList()
-        wbListBox.sf:SetTotal(#box.wbData, true)
+        RefreshWBBosses()
     end
 
     return box

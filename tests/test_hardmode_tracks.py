@@ -4070,6 +4070,96 @@ def run_search_and_instance_explorer_tests(include_talorian=True):
     print("SUITE 27 SEARCH & INSTANCE EXPLORER: PASSED (include_talorian=" + str(include_talorian) + ")")
 
 
+def run_world_boss_portraits_and_timers_tests():
+    """Suite 28: Verify World Boss timers never vanish when 40/40 are ready, deduplicate aliases, and render EJ portraits."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    lua.execute(r'''
+    _G._PH_REG = {}
+    _G.PrimeHub = {
+        Register = function(_, def) if type(def) == "table" and def.id then _G._PH_REG[def.id] = def end end,
+        SetStatus = function() end,
+    }
+    _G.JOURNALENCOUNTER = nil
+    _G._WT_OPENED_TAB = nil
+    _G._WT_SELECTED = nil
+    _G.WaveTrial = {
+        enabled = true,
+        D = {},
+        UI = { SelectBoss = function(idx) _G._WT_SELECTED = idx end },
+        Open = function(tab) _G._WT_OPENED_TAB = tab end,
+        RequestBosses = function() _G._WT_REQ_COUNT = (_G._WT_REQ_COUNT or 0) + 1 end,
+    }
+    ''')
+    for rel in [
+        r"AttuneParser\AttuneParser_Data.lua",
+        r"AttuneParser\AttuneParser_Data2.lua",
+        r"AttuneParser\AttuneParser.lua",
+        r"AttuneParser\AttuneParser_UI.lua",
+        r"AttuneParser\AttuneParser_Integrations.lua",
+    ]:
+        p = resolve_addon_path(rel)
+        with open(p, "r", encoding="utf-8") as fh:
+            lua.execute(fh.read())
+
+    lua.execute(r'''
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    _G._FireEvent("PLAYER_LOGIN")
+
+    -- Case 1: Fresh repack state (NO JOURNALENCOUNTER, NO active cooldowns -> 40/40 ready)
+    AttuneParser:OpenUI("server")
+    local srvPanel = _G.AttuneParserFrame.tabPanels.server
+    assert(srvPanel and srvPanel:IsShown(), "28.1: Server tab must open!")
+    assert(srvPanel.wbData and #srvPanel.wbData == 40,
+        "28.1b: With 0 active cooldowns and no JOURNALENCOUNTER, Tab 6 must still show all 40 bosses! got=" .. tostring(srvPanel.wbData and #srvPanel.wbData))
+    local r1 = srvPanel.wbRows[1]
+    assert(r1 and r1:IsShown() and r1.porFrame and r1.por and r1.por._tex,
+        "28.1c: First boss row must display portrait texture!")
+    assert(r1.por._tex:lower():find("smashspite", 1, true),
+        "28.1d: Boss #1 portrait must resolve to ui-ej-boss-smashspite! got=" .. tostring(r1.por._tex))
+    assert(r1.nm:GetText():find("Хмуродроб Лютый", 1, true) and r1.cd:GetText():find("Готов", 1, true),
+        "28.1e: Boss #1 must show Хмуродроб Лютый + Готов!")
+
+    -- Case 2: Active cooldowns via ASMSG_WB_CD must sort cooldowns on top AND deduplicate against 40 builtin bosses
+    _G._TIME = 1000
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WB_CD", "1000\t1\t910060:1120;909999:1060", "UNKNOWN", "TestHero")
+    _G._TIME = 1000.2
+    for _, f in ipairs(_G._FRAMES) do
+        if f._scripts and f._scripts.OnUpdate then f._scripts.OnUpdate(f, 0.2) end
+    end
+    assert(#srvPanel.wbData == 41,
+        "28.2: 1 boss cooldown + 1 marathon + 39 ready builtin bosses = 41 rows (no duplicate #1)! got=" .. tostring(#srvPanel.wbData))
+    assert(srvPanel.wbData[1].isMarathon == true, "28.2b: Marathon timer sorts first!")
+    assert(srvPanel.wbData[2].idx == 1 and not srvPanel.wbData[2].ready,
+        "28.2c: Active boss cooldown sorts before ready bosses!")
+
+    -- Case 3: New WaveTrial R2 protocol (ASMSG_WV2_WEEK + ASMSG_WV2_WBOSS + ASMSG_WV2_INFO_END) updates custom portrait + CD
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WV2_WEEK", "1\t202649\t1000\t5000\t4000", "UNKNOWN", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WV2_WBOSS", "1\t2\t0\t911001\t555\t1300\tInterface\\WaveR2\\Portraits\\rokmora_custom\tРокмора Серверная", "UNKNOWN", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WV2_INFO_END", "1", "UNKNOWN", "TestHero")
+    _G._TIME = 1000.4
+    for _, f in ipairs(_G._FRAMES) do
+        if f._scripts and f._scripts.OnUpdate then f._scripts.OnUpdate(f, 0.2) end
+    end
+    local foundRokmora = nil
+    for _, b in ipairs(srvPanel.wbData) do
+        if b.idx == 2 then foundRokmora = b; break end
+    end
+    assert(foundRokmora and foundRokmora.name == "Рокмора Серверная" and not foundRokmora.ready,
+        "28.3: ASMSG_WV2_WBOSS must update boss #2 name and readyUnix cooldown!")
+    assert(foundRokmora.portrait == "Interface\\WaveR2\\Portraits\\rokmora_custom",
+        "28.3b: Server icon from ASMSG_WV2_WBOSS must take priority! got=" .. tostring(foundRokmora.portrait))
+
+    -- Case 4: Row OnEnter tooltip & OnClick WaveTrial navigation work cleanly
+    local okTT = pcall(srvPanel.wbRows[2]._scripts.OnEnter, srvPanel.wbRows[2])
+    assert(okTT, "28.4: Hovering boss row tooltip must execute cleanly!")
+    srvPanel.wbRows[2]._scripts.OnClick(srvPanel.wbRows[2], "LeftButton")
+    assert(_G._WT_OPENED_TAB == 2 and _G._WT_SELECTED ~= nil,
+        "28.4b: Clicking boss row must open WaveTrial boss tab & select clicked boss!")
+    ''')
+    print("SUITE 28 WORLD BOSS PORTRAITS & TIMERS: PASSED")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
@@ -4081,6 +4171,7 @@ if __name__ == "__main__":
         run_real_full_integrated_tests()
         run_ui_overhaul_tests(include_talorian=True)
         run_search_and_instance_explorer_tests(include_talorian=True)
+        run_world_boss_portraits_and_timers_tests()
     else:
         print("TalorianTP not found at", TALORIAN_DIR, "-> running standalone AttuneParser suites only")
         check_lua51_scopes(include_talorian=False)
@@ -4088,3 +4179,4 @@ if __name__ == "__main__":
         run_real_attune_parser_core_tests()
         run_ui_overhaul_tests(include_talorian=False)
         run_search_and_instance_explorer_tests(include_talorian=False)
+        run_world_boss_portraits_and_timers_tests()
