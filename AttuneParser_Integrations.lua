@@ -8126,11 +8126,19 @@ do
         srchBg:SetPoint("RIGHT", pf, "RIGHT", -10, 0)
         srchBg:SetHeight(20)
         PS.StyleBox(srchBg, 0.75, false)
+        if srchBg.EnableMouse then srchBg:EnableMouse(true) end
         local srch = CreateFrame("EditBox", nil, srchBg)
-        srch:SetPoint("TOPLEFT", 5, -2)
-        srch:SetPoint("BOTTOMRIGHT", -5, 2)
-        srch:SetAutoFocus(false)
-        srch:SetFontObject(GameFontHighlightSmall)
+        srch:SetAllPoints(srchBg)
+        if srch.SetTextInsets then srch:SetTextInsets(6, 6, 0, 0) end
+        if srch.EnableMouse then srch:EnableMouse(true) end
+        if srch.SetAutoFocus then srch:SetAutoFocus(false) end
+        if srch.SetFontObject and GameFontHighlightSmall then srch:SetFontObject(GameFontHighlightSmall) end
+        if srch.SetTextColor then srch:SetTextColor(0.95, 0.96, 0.98, 1) end
+        if srch.SetFrameLevel and srchBg.GetFrameLevel then
+            srch:SetFrameLevel((srchBg:GetFrameLevel() or 1) + 2)
+        end
+        srchBg:SetScript("OnMouseDown", function() if srch.SetFocus then srch:SetFocus() end end)
+        srch:SetScript("OnMouseDown", function(self) if self.SetFocus then self:SetFocus() end end)
         srch:SetScript("OnEscapePressed", function(self) self:ClearFocus(); pf:Hide() end)
         srch:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
         srch:SetScript("OnTextChanged", function()

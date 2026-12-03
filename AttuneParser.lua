@@ -9,7 +9,7 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.3.9"
+AP.VERSION = "1.3.10"
 AP.Data = AP.Data or {}
 
 -- User-confirmed server tier defaults (replaced live when ASMSG_ATTUNE_TIERS arrives)
@@ -365,8 +365,13 @@ do
 
         function AP.Norm(s)
             if type(s) ~= "string" then return "" end
-            s = s:lower()
+            s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "")
             s = s:gsub("[%z\1-\127\194-\244][\128-\191]*", function(ch)
+                if #ch == 1 then
+                    local b = ch:byte(1)
+                    if b and b >= 65 and b <= 90 then return string.char(b + 32) end
+                    return ch
+                end
                 return CYR_LOWER[ch] or ch
             end)
             s = s:gsub("[\"«»'`.,:;!?%(%)%[%]]+", " ")

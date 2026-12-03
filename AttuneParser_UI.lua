@@ -479,6 +479,41 @@ do
             PS.StyleBox(wrap, 0.72, false)
         end
     end
+    function PS.WireEditBox(eb, wrap)
+        if not eb then return end
+        local targetWrap = wrap or eb
+        if eb.EnableMouse then eb:EnableMouse(true) end
+        if eb.SetAutoFocus then eb:SetAutoFocus(false) end
+        if eb.SetFontObject and GameFontHighlightSmall then eb:SetFontObject(GameFontHighlightSmall) end
+        if eb.SetTextColor then eb:SetTextColor(0.95, 0.96, 0.98, 1) end
+        if wrap and wrap ~= eb and wrap.EnableMouse then
+            wrap:EnableMouse(true)
+            wrap:SetScript("OnMouseDown", function()
+                if eb.SetFocus then eb:SetFocus() end
+            end)
+        end
+        if eb.SetScript then
+            eb:SetScript("OnMouseDown", function(self)
+                if self.SetFocus then self:SetFocus() end
+            end)
+        end
+        if targetWrap and not targetWrap._psFocusRing then
+            local fr = CreateFrame("Frame", nil, targetWrap)
+            fr:SetAllPoints(targetWrap)
+            fr:SetBackdrop({ edgeFile = WHITE, edgeSize = 1 })
+            fr:SetBackdropBorderColor(0.94, 0.78, 0.34, 0.72)
+            fr:Hide()
+            targetWrap._psFocusRing = fr
+        end
+        if eb.HookScript then
+            eb:HookScript("OnEditFocusGained", function()
+                if targetWrap and targetWrap._psFocusRing then targetWrap._psFocusRing:Show() end
+            end)
+            eb:HookScript("OnEditFocusLost", function()
+                if targetWrap and targetWrap._psFocusRing then targetWrap._psFocusRing:Hide() end
+            end)
+        end
+    end
     function PS.AnchorSideTooltip(tt, row, winFrame)
         if not tt or not row then return end
         local wf = winFrame
@@ -1267,7 +1302,7 @@ local function CreateTopRow(sf, i)
     r.tpBtn = PS.MakeBtn(r, 34, 22, "ТП", "green")
     r.tpBtn:SetPoint("RIGHT", r, "RIGHT", -5, 0)
 
-    r.ejBtn = PS.MakeBtn(r, 46, 22, "Гид", "dark")
+    r.ejBtn = PS.MakeBtn(r, 50, 22, "Вещи", "dark")
     r.ejBtn:SetPoint("RIGHT", r.tpBtn, "LEFT", -4, 0)
 
     r.statTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1277,6 +1312,72 @@ local function CreateTopRow(sf, i)
     if r.statTxt.SetWordWrap then r.statTxt:SetWordWrap(false) end
 
     return r
+end
+
+local TOP_DIFF_BITS = { [1] = 1, [2] = 2, [3] = 4, [4] = 8 }
+local function FindZoneMatchingItems(zoneId, qNorm, diffF, scope)
+    if not zoneId or not qNorm or qNorm == "" then return nil end
+    local topId = (AP.Data and AP.Data.TopMap and AP.Data.TopMap[zoneId]) or zoneId
+    local zMeta = (AP.Data and AP.Data.Zones and AP.Data.Zones[topId]) or {}
+    local maxDiffs = (type(AP.GetZoneMaxDiffs) == "function") and AP:GetZoneMaxDiffs(topId, zMeta.isRaid, zMeta.exp) or 1
+    local needBit = (diffF and diffF > 0 and maxDiffs > 1) and TOP_DIFF_BITS[diffF] or nil
+
+    local srvItems = AP.serverZoneItems and AP.serverZoneItems[topId]
+    local staticList = AP.Data and AP.Data.ZoneItems and AP.Data.ZoneItems[topId]
+    local seen = {}
+    local count, firstId, firstName = 0, nil, nil
+
+    local function checkItem(eid)
+        if not eid or seen[eid] then return end
+        seen[eid] = true
+        local usable, accOk = AP:CanHeroAbsorb(eid)
+        local allowed = (scope == "account") and accOk or usable
+        if not allowed then return end
+        local rec = AP.ParseItemRecord(eid)
+        local srv = srvItems and srvItems[eid]
+        if needBit then
+            local dMask = (srv and srv.modeMask and srv.modeMask > 0) and srv.modeMask or rec.diffMask
+            if (not dMask or dMask == 0) and zMeta.exp and zMeta.exp > 0 and rec.ilvl and rec.ilvl > 0 and type(AP.InferRuntimeDiffMask) == "function" then
+                dMask = AP:InferRuntimeDiffMask(topId, eid, rec.ilvl, zMeta.isRaid, zMeta.exp)
+            end
+            if maxDiffs == 2 and dMask and dMask >= 4 then
+                local clamped = 0
+                if bit and bit.band then
+                    if bit.band(dMask, 1) ~= 0 or bit.band(dMask, 4) ~= 0 then clamped = clamped + 1 end
+                    if bit.band(dMask, 2) ~= 0 or bit.band(dMask, 8) ~= 0 then clamped = clamped + 2 end
+                else
+                    clamped = (dMask >= 8) and 2 or 1
+                end
+                dMask = clamped
+            end
+            if dMask and dMask > 0 then
+                local hit = (bit and bit.band) and (bit.band(dMask, needBit) ~= 0) or (math.floor(dMask / needBit) % 2 == 1)
+                if not hit then return end
+            end
+        end
+        local nm = rec.name
+        if (not nm or nm == "") and type(GetItemInfo) == "function" then
+            nm = GetItemInfo(eid)
+        end
+        if nm and nm ~= "" and AP.Norm(nm):find(qNorm, 1, true) then
+            count = count + 1
+            if not firstId then
+                firstId = eid
+                firstName = nm
+            end
+        end
+    end
+
+    if staticList then
+        for _, eid in ipairs(staticList) do checkItem(eid) end
+    end
+    if srvItems then
+        for eid in pairs(srvItems) do checkItem(eid) end
+    end
+    if count > 0 then
+        return { count = count, firstId = firstId, firstName = firstName }
+    end
+    return nil
 end
 
 local function RenderTopRow(r, rankIdx, d, topMode, diffF, talActive)
@@ -1306,7 +1407,10 @@ local function RenderTopRow(r, rankIdx, d, topMode, diffF, talActive)
         local cdTag = z.isLocked and " |cffff5050[КД]|r" or ""
         local ownTag = (d.ownedCount and d.ownedCount > 0) and (" |cff40ff40[Есть: " .. d.ownedCount .. "]|r") or ""
         r.nameTxt:SetText(nameCol .. (z.zoneName or "?") .. "|r" .. cdTag .. ownTag)
-        r.subTxt:SetText(FormatZoneSubline(z, diffF))
+        local matchSuffix = (d.matchCount and d.matchCount > 0)
+            and string.format(" | |cff38bdf8Совп: %d (%s)|r", d.matchCount, tostring(d.matchItemName or "?"))
+            or ""
+        r.subTxt:SetText(FormatZoneSubline(z, diffF) .. matchSuffix)
 
         if topMode == "forge" or topMode == "wednesday" then
             local fb = z.forgeByTier or {}
@@ -1592,13 +1696,15 @@ local function BuildTopTab(parent)
     searchWrap:SetHeight(20)
     PS.StyleInput(searchWrap)
 
-    local searchEdit = CreateFrame("EditBox", nil, searchWrap)
-    searchEdit:SetPoint("TOPLEFT", searchWrap, "TOPLEFT", 8, -2)
-    searchEdit:SetPoint("BOTTOMRIGHT", searchWrap, "BOTTOMRIGHT", -20, 2)
-    searchEdit:SetFontObject(GameFontHighlightSmall)
+    local searchEdit = CreateFrame("EditBox", "AttuneParserTopSearchBox", searchWrap)
+    searchEdit:SetAllPoints(searchWrap)
+    if searchEdit.SetTextInsets then searchEdit:SetTextInsets(8, 22, 0, 0) end
+    PS.WireEditBox(searchEdit, searchWrap)
     PS.ApplyFont(searchEdit, "R", 12)
-    searchEdit:SetAutoFocus(false)
     searchEdit:SetMaxLetters(48)
+    if searchEdit.SetFrameLevel and searchWrap.GetFrameLevel then
+        searchEdit:SetFrameLevel((searchWrap:GetFrameLevel() or 1) + 2)
+    end
 
     local searchPh = searchWrap:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     searchPh:SetPoint("LEFT", searchWrap, "LEFT", 8, 0)
@@ -1607,10 +1713,18 @@ local function BuildTopTab(parent)
 
     local searchClr = PS.MakeBtn(searchWrap, 18, 18, "x", "dark")
     searchClr:SetPoint("RIGHT", searchWrap, "RIGHT", -1, 0)
+    if searchClr.SetFrameLevel and searchEdit.GetFrameLevel then
+        searchClr:SetFrameLevel((searchEdit:GetFrameLevel() or 1) + 2)
+    end
     searchClr:Hide()
     searchClr:SetScript("OnClick", function()
         searchEdit:SetText("")
-        searchEdit:ClearFocus()
+        if searchEdit.ClearFocus then searchEdit:ClearFocus() end
+        if box.searchQuery ~= "" then
+            box.searchQuery = ""
+            searchPh:Show(); searchClr:Hide()
+            if box:IsShown() then box.RefreshData() end
+        end
     end)
 
     searchEdit:SetScript("OnTextChanged", function(self)
@@ -1628,7 +1742,10 @@ local function BuildTopTab(parent)
         end
     end)
     searchEdit:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-    searchEdit:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    searchEdit:SetScript("OnEnterPressed", function(self)
+        self:ClearFocus()
+        if box:IsShown() then box.RefreshData() end
+    end)
 
     resetBtn:SetScript("OnClick", function()
         AP:SetSetting("kindFilter", "All")
@@ -1671,21 +1788,45 @@ local function BuildTopTab(parent)
                 AP:OpenTalorianUI()
             end
         end)
-        r.ejBtn:SetScript("OnClick", function(btn)
+        if r.ejBtn and r.ejBtn.RegisterForClicks then
+            r.ejBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        end
+        r.ejBtn:SetScript("OnClick", function(btn, mouseBtn)
             local d = btn:GetParent()._rowData
             if not d then return end
-            if d.kind == "zone" and type(AP.OpenEncounterJournal) == "function" then
-                AP:OpenEncounterJournal(d.zone.zoneId or d.zone.zoneName)
-            elseif d.kind == "noreq" and d.item and d.item.isInstanceZone and type(AP.OpenEncounterJournal) == "function" then
+            local diffF = tonumber(AP:GetSetting("diffFilter")) or 0
+            if mouseBtn == "RightButton" and type(AP.OpenEncounterJournal) == "function" then
+                if d.kind == "zone" then
+                    AP:OpenEncounterJournal(d.zone.zoneId or d.zone.zoneName)
+                elseif d.kind == "noreq" and d.item and d.item.isInstanceZone then
+                    local tz = d.item.resolvedZone or d.item.primaryZone
+                    if tz and tz > 0 then AP:OpenEncounterJournal(tz, d.item.itemId, d.item.diffMask) end
+                end
+                return
+            end
+            if d.kind == "zone" and type(AP.OpenInstanceItems) == "function" then
+                AP:OpenInstanceItems(d.zone.zoneId or d.zone.zoneName, {
+                    diffId = (diffF > 0) and diffF or nil,
+                    query = d.matchedByItem and d.searchRaw or nil,
+                    itemId = d.matchItemId,
+                    status = d.matchedByItem and "all" or nil,
+                })
+            elseif d.kind == "noreq" and d.item and d.item.isInstanceZone and type(AP.OpenInstanceItems) == "function" then
                 local tz = d.item.resolvedZone or d.item.primaryZone
                 if tz and tz > 0 then
-                    AP:OpenEncounterJournal(tz, d.item.itemId, d.item.diffMask)
+                    AP:OpenInstanceItems(tz, d.item.zoneName, {
+                        itemId = d.item.itemId,
+                        itemName = d.item.name,
+                        status = "all",
+                    })
                 end
             end
         end)
         r.ejBtn:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:SetText("Открыть в Путеводителе")
+            GameTooltip:SetText("|cffffd200Вещи по инстам|r")
+            GameTooltip:AddLine("ЛКМ: открыть список вещей инста (как в Талориане)", 0.9, 0.9, 0.9)
+            GameTooltip:AddLine("ПКМ: Путеводитель по приключениям", 0.65, 0.7, 0.78)
             GameTooltip:Show()
         end)
         r.ejBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1700,14 +1841,24 @@ local function BuildTopTab(parent)
                     return
                 end
                 local tz = it.resolvedZone or it.primaryZone
-                if it.isInstanceZone and tz and tz > 0 and type(AP.OpenEncounterJournal) == "function" then
-                    AP:OpenEncounterJournal(tz, it.itemId, it.diffMask)
+                if it.isInstanceZone and tz and tz > 0 and type(AP.OpenInstanceItems) == "function" then
+                    AP:OpenInstanceItems(tz, it.zoneName, {
+                        itemId = it.itemId,
+                        itemName = it.name,
+                        status = "all",
+                    })
                 end
             elseif d.kind == "zone" then
                 if mouseBtn == "RightButton" and AP:IsTalorianBridgeActive() then
                     AP:SelectZoneInTalorian(d.zone.zoneId, d.zone.zoneName)
-                elseif type(AP.OpenEncounterJournal) == "function" then
-                    AP:OpenEncounterJournal(d.zone.zoneId or d.zone.zoneName)
+                elseif type(AP.OpenInstanceItems) == "function" then
+                    local diffF = tonumber(AP:GetSetting("diffFilter")) or 0
+                    AP:OpenInstanceItems(d.zone.zoneId or d.zone.zoneName, {
+                        diffId = (diffF > 0) and diffF or nil,
+                        query = d.matchedByItem and d.searchRaw or nil,
+                        itemId = d.matchItemId,
+                        status = d.matchedByItem and "all" or nil,
+                    })
                 end
             end
         end)
@@ -1760,8 +1911,13 @@ local function BuildTopTab(parent)
                         GameTooltip:AddLine("  [" .. FormatLocation(oit.where) .. "] " .. ShortItemLink(oit.itemId, oit.name, oit.quality) .. " (+" .. (oit.gainNowStats or 0) .. " стат)", 1, 1, 1)
                     end
                 end
+                if d.matchCount and d.matchCount > 0 then
+                    GameTooltip:AddLine(" ")
+                    GameTooltip:AddLine(string.format("|cff38bdf8Найдено вещей по запросу: %d|r (напр. %s)",
+                        d.matchCount, tostring(d.matchItemName or "?")), 1, 1, 1)
+                end
                 GameTooltip:AddLine(" ")
-                local hint = "|cff94a3b8ЛКМ / Гид: Путеводитель"
+                local hint = "|cff94a3b8ЛКМ / Вещи: список вещей инста"
                 if AP:IsTalorianBridgeActive() then
                     hint = hint .. " | ПКМ / ТП: Выбрать в Талориане"
                 end
@@ -1774,7 +1930,7 @@ local function BuildTopTab(parent)
                     sfx = it.sfx, link = it.link, name = it.name, quality = it.quality,
                     zoneId = tz, diffMask = it.diffMask, maxSources = 6,
                     hint = isInst
-                        and "|cff94a3b8Shift+ЛКМ: ссылка в чат | Ctrl+ЛКМ: примерить | ЛКМ: Открыть в Путеводителе|r"
+                        and "|cff94a3b8Shift+ЛКМ: ссылка в чат | Ctrl+ЛКМ: примерить | ЛКМ: Вещи инста|r"
                         or "|cff94a3b8Shift+ЛКМ: ссылка в чат | Ctrl+ЛКМ: примерить|r",
                 })
             end
@@ -1971,20 +2127,35 @@ local function BuildTopTab(parent)
                 if diffF > 0 and z.maxDiffs and diffF > z.maxDiffs then
                     pass = false
                 end
+                local matchedByItem, matchCount, matchItemName, matchItemId = false, 0, nil, nil
                 if pass and searchQ and searchQ ~= "" then
-                    if not AP.Norm(z.zoneName or ""):find(searchQ, 1, true) then
+                    local zHit = AP.Norm(z.zoneName or ""):find(searchQ, 1, true) ~= nil
+                    local mInfo = FindZoneMatchingItems(z.zoneId, searchQ, diffF, scope)
+                    if mInfo and (mInfo.count or 0) > 0 then
+                        matchCount = mInfo.count
+                        matchItemName = mInfo.firstName
+                        matchItemId = mInfo.firstId
+                        if not zHit then
+                            matchedByItem = true
+                        end
+                    elseif not zHit then
                         pass = false
                     end
                 end
                 if pass then
                     local ol = ownedByZone[z.zoneId]
-                    table.insert(rows, { kind = "zone", zone = z, ownedList = ol, ownedCount = ol and #ol or 0 })
+                    table.insert(rows, {
+                        kind = "zone", zone = z, ownedList = ol, ownedCount = ol and #ol or 0,
+                        matchedByItem = matchedByItem, matchCount = matchCount,
+                        matchItemName = matchItemName, matchItemId = matchItemId,
+                        searchRaw = box.searchQuery,
+                    })
                 end
             end
             local lockedCnt = 0
             for _, r in ipairs(rows) do if r.zone.isLocked then lockedCnt = lockedCnt + 1 end end
             local diffNote = (diffF > 0) and (" | Слож.: " .. FormatTopDiffLabel(diffF, kindF)) or ""
-            statusFoot:SetText(string.format("|cffb0a080Найдено инстов: %d|r (с КД: %d)%s | ЛКМ: Путеводитель%s",
+            statusFoot:SetText(string.format("|cffb0a080Найдено инстов: %d|r (с КД: %d)%s | ЛКМ: Вещи инста%s",
                 #rows, lockedCnt, diffNote, AP:IsTalorianBridgeActive() and ", ПКМ/ТП: Талориан" or ""))
         end
 
@@ -2847,8 +3018,12 @@ local function BuildBagsTab(parent)
             end
             if (IsShiftKeyDown() or (IsModifiedClick and IsModifiedClick("CHATLINK"))) and it.itemId then
                 AP:InsertItemLink(it.itemId, it.link or it.sfx, it.name, it.quality)
-            elseif it.primaryZone and it.primaryZone > 0 and AP:IsZoneInstance(it.primaryZone) and type(AP.OpenEncounterJournal) == "function" then
-                AP:OpenEncounterJournal(it.primaryZone, it.itemId, it.diffMask)
+            elseif it.primaryZone and it.primaryZone > 0 and AP:IsZoneInstance(it.primaryZone) and type(AP.OpenInstanceItems) == "function" then
+                AP:OpenInstanceItems(it.primaryZone, it.zoneName, {
+                    itemId = it.itemId,
+                    itemName = it.name,
+                    status = "all",
+                })
             end
         end)
 
@@ -2873,7 +3048,7 @@ local function BuildBagsTab(parent)
                 zoneId = it.primaryZone,
                 extraLine = exLine,
                 hint = isInst
-                    and ("|cff94a3b8ЛКМ: Путеводитель | Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить" .. petHint .. blHint .. "|r")
+                    and ("|cff94a3b8ЛКМ: Вещи инста | Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить" .. petHint .. blHint .. "|r")
                     or ("|cff94a3b8Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить" .. petHint .. blHint .. "|r"),
             })
             GameTooltip:Show()
@@ -3710,6 +3885,669 @@ local function RaiseFrameFront(fr)
 end
 AP.RaiseFrameFront = RaiseFrameFront
 
+---------------------------------------------------------------------------
+-- Автономное окно "Вещи по инстам" (если TalorianTP не загружен)
+-- Если TalorianTP загружен, AP:OpenInstanceItems открывает TalorianAnalysisFrame.
+---------------------------------------------------------------------------
+do
+    local instFrame = nil
+    local st = {
+        status = "need",
+        query = "",
+        selZoneId = nil,
+        selZoneName = nil,
+        targetItemId = nil,
+        hlItemId = nil,
+        scrollToSel = false,
+        preserveSel = false,
+        zones = {},
+        items = {},
+        selZoneRec = nil,
+    }
+    local INST_VIS_Z = 11
+    local INST_ROW_Z = 34
+    local INST_VIS_I = 10
+    local INST_ROW_I = 34
+    local INST_STATUS_BTNS = {
+        { id = "need",  label = "Нужные",     w = 64 },
+        { id = "new",   label = "Новые",      w = 60 },
+        { id = "forge", label = "Ковка",      w = 58 },
+        { id = "done",  label = "Готово 90%", w = 84 },
+        { id = "all",   label = "Все",        w = 48 },
+    }
+    local QUAL_COL = {
+        [0] = "|cff9d9d9d", [1] = "|cffffffff", [2] = "|cff1eff00",
+        [3] = "|cff0070dd", [4] = "|cffa335ee", [5] = "|cffff8000", [6] = "|cffe6cc80",
+    }
+
+    local function ExtractSrcLine(eid)
+        if type(AP.GetItemSources) ~= "function" then return nil end
+        local ok, src = pcall(AP.GetItemSources, AP, eid)
+        if not ok or type(src) ~= "table" or type(src.list) ~= "table" or #src.list == 0 then
+            return nil
+        end
+        local first = src.list[1]
+        local nm = (first.name and first.name ~= "") and first.name or nil
+        if first.st == 4 then
+            return "Квест: " .. (nm or ("#" .. tostring(first.smp or "")))
+        elseif nm then
+            local ch = (first.chance and first.chance > 0 and AP.FormatChance) and (" (" .. AP.FormatChance(first.chance) .. ")") or ""
+            return nm .. ch
+        end
+        return "Добыча / сундуки инста"
+    end
+
+    local function CollectStandaloneZoneItems(zRec)
+        local items = {}
+        if not zRec or not zRec.zoneId then return items, nil end
+        local topId = (AP.Data and AP.Data.TopMap and AP.Data.TopMap[zRec.zoneId]) or zRec.zoneId
+        local za = AP:GetZoneAnalysis(topId, { scope = "hero", excludeHeavyQuests = false })
+        local poolSet = {}
+        local staticList = AP.Data and AP.Data.ZoneItems and AP.Data.ZoneItems[topId]
+        if staticList then
+            for _, eid in ipairs(staticList) do poolSet[eid] = true end
+        end
+        local srvItems = AP.serverZoneItems and AP.serverZoneItems[topId]
+        if srvItems then
+            for eid in pairs(srvItems) do poolSet[eid] = true end
+        end
+        local zName = zRec.zoneName or (AP.Data and AP.Data.Zones and AP.Data.Zones[topId] and AP.Data.Zones[topId].name) or ""
+        local rawQ = (st.query ~= "") and AP.Norm(st.query) or nil
+        local zoneHit = rawQ and AP.Norm(zName):find(rawQ, 1, true) ~= nil
+        local qNorm = (rawQ and not zoneHit) and rawQ or nil
+
+        for eid in pairs(poolSet) do
+            local usable = AP:CanHeroAbsorb(eid)
+            if usable then
+                local srv = srvItems and srvItems[eid]
+                local sfx = (srv and srv.suffix) or 0
+                local rec = AP.ParseItemRecord(eid)
+                local ist = AP:GetItemServerStatus(eid, sfx)
+                local doneTier = ist.doneTier or -1
+                local curPct = ist.curPct or 0
+                local remainPct = ist.remainPct or 0
+                local maxPct = ist.maxPct or 90
+                local isDone = ist.isCompleted == true
+                local isNew = ist.isNew == true
+                local needsForge = ist.needsForge == true
+                if srv and srv.absorbed and doneTier < 0 then
+                    doneTier = 0; curPct = 20; remainPct = maxPct - 20; isNew = false; needsForge = true; isDone = false
+                end
+                local cat = isDone and "done" or (needsForge and "forge" or "new")
+                local passSt = (st.status == "all")
+                    or (st.status == "need" and (cat == "new" or cat == "forge"))
+                    or (cat == st.status)
+                if passSt then
+                    local _, coreSum = AP:GetItemStats(eid, sfx)
+                    coreSum = coreSum or 0
+                    local remStats = isDone and 0 or math.floor(coreSum * ((isNew and maxPct or remainPct) / 100) + 0.5)
+                    local gNm, gLk, gQ, gIl, _, _, _, _, _, gIc = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+                    if type(GetItemInfo) == "function" then
+                        gNm, gLk, gQ, gIl, _, _, _, _, _, gIc = GetItemInfo(eid)
+                    end
+                    local realG = (gNm and gNm ~= "" and not gNm:find("^Item_%d+$")) and gNm or nil
+                    local iName = realG or (rec.name and rec.name ~= "" and rec.name) or gNm or ("Предмет #" .. eid)
+                    local iLink = gLk or ("item:" .. eid .. ":0:0:0:0:0:" .. tostring(sfx) .. ":0:80")
+                    local iQual = gQ or rec.quality or 4
+                    local iIlvl = (rec.ilvl and rec.ilvl > 0 and rec.ilvl) or gIl or 0
+                    local iIcon = gIc or (type(GetItemIcon) == "function" and GetItemIcon(eid)) or "Interface\\Icons\\INV_Misc_QuestionMark"
+                    local dTag = (AP.GetItemDiffTag) and AP:GetItemDiffTag(eid, topId, (srv and srv.modeMask) or rec.diffMask, false) or ""
+                    local srcText = ExtractSrcLine(eid)
+                    local hitQ = (not qNorm) or AP.Norm(iName .. " " .. (rec.name or "") .. " " .. (srcText or "") .. " " .. (dTag or "")):find(qNorm, 1, true) ~= nil
+                    if hitQ then
+                        table.insert(items, {
+                            id = eid, sfx = sfx, zoneId = topId, name = iName, link = iLink,
+                            quality = iQual, ilvl = iIlvl, icon = iIcon, diffTag = dTag,
+                            cat = cat, doneTier = doneTier, curPct = curPct, remainPct = remainPct,
+                            coreStats = coreSum, remainStats = remStats, srcText = srcText,
+                        })
+                    end
+                end
+            end
+        end
+
+        local rank = { new = 1, forge = 2, done = 3 }
+        table.sort(items, function(a, b)
+            local ra, rb = rank[a.cat] or 9, rank[b.cat] or 9
+            if ra ~= rb then return ra < rb end
+            if a.remainStats ~= b.remainStats then return a.remainStats > b.remainStats end
+            if a.ilvl ~= b.ilvl then return a.ilvl > b.ilvl end
+            return (a.name or "") < (b.name or "")
+        end)
+        return items, za
+    end
+
+    local RenderStandaloneZoneRows, RenderStandaloneItemRows, RefreshStandaloneItems, RefreshStandaloneAll
+
+    function RenderStandaloneZoneRows()
+        if not instFrame or not instFrame:IsShown() then return end
+        local zones = st.zones or {}
+        local rows = instFrame.zoneRows or {}
+        local sf = instFrame.zoneScroll
+        local off = math.min((sf and sf.offset) or 0, math.max(0, #zones - #rows))
+        for i = 1, #rows do
+            local r = rows[i]
+            local z = zones[i + off]
+            if z then
+                r.zoneRec = z
+                local icPath = (type(AP.GetZoneIcon) == "function") and AP:GetZoneIcon(z.zoneId, z.isRaid, true) or "Interface\\Icons\\INV_Misc_Map_01"
+                r.icon:SetTexture(icPath)
+                local isSel = (z.zoneId == st.selZoneId)
+                local cdTag = z.isLocked and " |cffff5050[КД]|r" or ""
+                r.name:SetText((isSel and "|cffffd200" or "|cffe8dfc8") .. (z.zoneName or "?") .. "|r" .. cdTag)
+                local done = z.completedCount or 0
+                local tot = z.totalPool or 0
+                local pct = (tot > 0) and math.floor((done / tot) * 100 + 0.5) or 0
+                r.pctTxt:SetText(pct .. "%")
+                r.sub:SetText(string.format("%d/%d - |cff40ff40%dн|r |cffffd200%dк|r", done, tot, z.newCount or 0, z.forgeCount or 0))
+                r._isSel = isSel
+                if r._selBg then
+                    if isSel then r._selBg:Show() else r._selBg:Hide() end
+                end
+                r:Show()
+            else
+                r.zoneRec = nil
+                r:Hide()
+            end
+        end
+    end
+
+    function RenderStandaloneItemRows()
+        if not instFrame or not instFrame:IsShown() then return end
+        local items = st.items or {}
+        local rows = instFrame.itemRows or {}
+        local sf = instFrame.itemScroll
+        local off = math.min((sf and sf.offset) or 0, math.max(0, #items - #rows))
+        for i = 1, #rows do
+            local r = rows[i]
+            local it = items[i + off]
+            if it then
+                r.itemData = it
+                r.icon:SetTexture(it.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+                local dStr = (it.diffTag and it.diffTag ~= "") and ("|cff94a3b8[" .. it.diffTag .. "]|r ") or ""
+                local ilStr = (it.ilvl and it.ilvl > 0) and (" |cff94a3b8[" .. it.ilvl .. "]|r") or ""
+                local qCol = QUAL_COL[it.quality or 4] or "|cffffffff"
+                r.name:SetText(dStr .. qCol .. (it.name or "?") .. "|r" .. ilStr)
+                r.source:SetText(it.srcText and ("|cffc8bea8" .. it.srcText .. "|r") or "|cff78716cДобыча / сундуки инста|r")
+                if it.cat == "done" then
+                    r.status:SetText("|cff00ffffТитанич. 90%|r")
+                    r.gain:SetText("|cff40ff40Готово|r")
+                elseif it.cat == "forge" then
+                    r.status:SetText(string.format("|cffffd200Ковка %d%% -> 90%%|r", it.curPct or 20))
+                    r.gain:SetText((it.remainStats > 0) and ("|cffffd200+" .. FormatShortStat(it.remainStats) .. "|r") or "")
+                else
+                    r.status:SetText("|cff40ff40Новый (0%)|r")
+                    r.gain:SetText((it.remainStats > 0) and ("|cff38bdf8+" .. FormatShortStat(it.remainStats) .. "|r") or "")
+                end
+                local isHl = (st.hlItemId and it.id == st.hlItemId)
+                if isHl then
+                    r.bg:SetTexture(0.32, 0.24, 0.08, 0.65)
+                else
+                    r.bg:SetTexture(0.00, 0.00, 0.00, (i % 2 == 0) and 0.44 or 0.24)
+                end
+                r:Show()
+            else
+                r.itemData = nil
+                r:Hide()
+            end
+        end
+    end
+
+    function RefreshStandaloneItems()
+        if not instFrame or not instFrame:IsShown() then return end
+        local sel = nil
+        for _, z in ipairs(st.zones or {}) do
+            if z.zoneId == st.selZoneId then sel = z; break end
+        end
+        if not sel and st.zones and st.zones[1] then
+            sel = st.zones[1]
+            st.selZoneId = sel.zoneId
+            st.selZoneName = sel.zoneName
+        end
+        st.selZoneRec = sel
+        local items, za = CollectStandaloneZoneItems(sel)
+        st.items = items
+
+        if sel then
+            local icPath = (type(AP.GetZoneIcon) == "function") and AP:GetZoneIcon(sel.zoneId, sel.isRaid, true) or "Interface\\Icons\\INV_Misc_Map_01"
+            instFrame.selIcon:SetTexture(icPath)
+            instFrame.selTitle:SetText("|cfffce08c" .. (sel.zoneName or "?") .. "|r")
+            local done = (za and za.completedCount) or sel.completedCount or 0
+            local tot = (za and za.totalPool) or sel.totalPool or 0
+            local pct = (tot > 0) and math.floor((done / tot) * 100 + 0.5) or 0
+            instFrame.selSub:SetText(string.format("Освоено: |cff40ff40%d/%d (%d%%)|r | Новых: |cff40ff40%d|r | Ковка: |cffffd200%d|r | Показано: |cffffffff%d|r",
+                done, tot, pct, (za and za.newCount) or sel.newCount or 0, (za and za.forgeCount) or sel.forgeCount or 0, #items))
+        else
+            instFrame.selIcon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+            instFrame.selTitle:SetText("|cff94a3b8Нет подходящих инстов|r")
+            instFrame.selSub:SetText("Измените фильтр поиска или статуса.")
+        end
+
+        local sf = instFrame.itemScroll
+        local rows = instFrame.itemRows or {}
+        if st.targetItemId then
+            local tIdx = nil
+            for idx, it in ipairs(items) do
+                if it.id == st.targetItemId then tIdx = idx; break end
+            end
+            st.hlItemId = st.targetItemId
+            st.targetItemId = nil
+            if sf and sf.SetTotal then
+                sf:SetTotal(#items, false)
+                if tIdx and sf._ScrollTo then
+                    local iOff = math.max(0, math.min(math.max(0, #items - #rows), tIdx - 3))
+                    if iOff > 0 then sf._ScrollTo(iOff) end
+                end
+            else
+                RenderStandaloneItemRows()
+            end
+        elseif sf and sf.SetTotal then
+            sf:SetTotal(#items, true)
+        else
+            RenderStandaloneItemRows()
+        end
+    end
+
+    function RefreshStandaloneAll()
+        if not instFrame or not instFrame:IsShown() then return end
+        local lockedMap = AP:GetLockedZonesMap()
+        local raw = AP:GetRecommendations({
+            mode = "new", scope = "hero", onlyInstances = true,
+            lockedZones = lockedMap, excludeHeavyQuests = false, limit = 120,
+        })
+        local qNorm = (st.query ~= "") and AP.Norm(st.query) or nil
+        local zones = {}
+        for _, z in ipairs(raw) do
+            local ok = true
+            if qNorm then
+                local zHit = AP.Norm(z.zoneName or ""):find(qNorm, 1, true) ~= nil
+                if not zHit then
+                    local m = FindZoneMatchingItems(z.zoneId, qNorm, 0, "hero")
+                    if not (m and (m.count or 0) > 0) then ok = false end
+                end
+            end
+            if ok then table.insert(zones, z) end
+        end
+        if qNorm and not st.preserveSel then
+            for _, z in ipairs(zones) do
+                if AP.Norm(z.zoneName or ""):find(qNorm, 1, true) then
+                    st.selZoneId = z.zoneId
+                    break
+                end
+            end
+        end
+        st.preserveSel = false
+        local foundSel = false
+        for _, z in ipairs(zones) do
+            if z.zoneId == st.selZoneId then foundSel = true; break end
+        end
+        if not foundSel and zones[1] then
+            st.selZoneId = zones[1].zoneId
+            st.selZoneName = zones[1].zoneName
+        end
+        st.zones = zones
+        for _, b in ipairs(instFrame.statusBtns or {}) do
+            PS.PaintBtn(b, (b.id == st.status) and "gold" or "dark")
+        end
+        local zsf = instFrame.zoneScroll
+        local zRows = instFrame.zoneRows or {}
+        if st.scrollToSel and st.selZoneId then
+            local selIdx = nil
+            for idx, z in ipairs(zones) do
+                if z.zoneId == st.selZoneId then selIdx = idx; break end
+            end
+            st.scrollToSel = false
+            if zsf and zsf.SetTotal then
+                zsf:SetTotal(#zones, false)
+                if selIdx and zsf._ScrollTo then
+                    local zOff = math.max(0, math.min(math.max(0, #zones - #zRows), selIdx - 4))
+                    if zOff > 0 then zsf._ScrollTo(zOff) end
+                end
+            else
+                RenderStandaloneZoneRows()
+            end
+        elseif zsf and zsf.SetTotal then
+            zsf:SetTotal(#zones, true)
+        else
+            RenderStandaloneZoneRows()
+        end
+        RefreshStandaloneItems()
+    end
+
+    local function CreateStandaloneInstanceFrame()
+        if instFrame then return instFrame end
+        local f = CreateFrame("Frame", "AttuneParserInstanceFrame", UIParent)
+        f:SetSize(780, 520)
+        f:SetPoint("CENTER", 0, 0)
+        f:SetFrameStrata("HIGH")
+        f:SetToplevel(true)
+        f:SetClampedToScreen(true)
+        f:EnableMouse(true)
+        f:SetMovable(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", f.StartMoving)
+        f:SetScript("OnDragStop", f.StopMovingOrSizing)
+        PS.ApplyWindow(f)
+        table.insert(UISpecialFrames, "AttuneParserInstanceFrame")
+
+        local emb = PS.MakeMedallion(f, 22, "ii_world", "Interface\\Icons\\INV_Misc_Map_01", false)
+        emb:SetPoint("TOPLEFT", 14, -10)
+        local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        title:SetPoint("TOPLEFT", 42, -12)
+        title:SetText("|cfffce08cВещи по инстам (AttuneParser)|r")
+        PS.ApplyFont(title, "H", 15)
+
+        local closeBtn = CreateFrame("Button", nil, f)
+        closeBtn:SetPoint("TOPRIGHT", -10, -10)
+        PS.StyleClose(closeBtn, 24)
+        closeBtn:SetScript("OnClick", function() f:Hide() end)
+
+        local stBtns = {}
+        local sx = 16
+        for _, fd in ipairs(INST_STATUS_BTNS) do
+            local b = PS.MakeBtn(f, fd.w, 20, fd.label, "dark")
+            b:SetPoint("TOPLEFT", sx, -52)
+            b.id = fd.id
+            b:SetScript("OnClick", function()
+                st.status = fd.id
+                if f.itemScroll then f.itemScroll.offset = 0 end
+                RefreshStandaloneAll()
+            end)
+            table.insert(stBtns, b)
+            sx = sx + fd.w + 4
+        end
+        f.statusBtns = stBtns
+
+        local sWrap = CreateFrame("Frame", nil, f)
+        sWrap:SetPoint("TOPLEFT", sx + 4, -52)
+        sWrap:SetPoint("RIGHT", f, "RIGHT", -16, 0)
+        sWrap:SetHeight(20)
+        PS.StyleInput(sWrap)
+        local sEdit = CreateFrame("EditBox", "AttuneParserInstanceSearchBox", sWrap)
+        sEdit:SetAllPoints(sWrap)
+        if sEdit.SetTextInsets then sEdit:SetTextInsets(8, 22, 0, 0) end
+        PS.WireEditBox(sEdit, sWrap)
+        PS.ApplyFont(sEdit, "R", 12)
+        if sEdit.SetFrameLevel and sWrap.GetFrameLevel then sEdit:SetFrameLevel((sWrap:GetFrameLevel() or 1) + 2) end
+        local sPh = sWrap:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        sPh:SetPoint("LEFT", sWrap, "LEFT", 8, 0)
+        PS.ApplyFont(sPh, "R", 11.5)
+        sPh:SetText("Поиск вещи или инста...")
+        local sClr = PS.MakeBtn(sWrap, 18, 18, "x", "dark")
+        sClr:SetPoint("RIGHT", sWrap, "RIGHT", -1, 0)
+        if sClr.SetFrameLevel and sEdit.GetFrameLevel then sClr:SetFrameLevel((sEdit:GetFrameLevel() or 1) + 2) end
+        sClr:Hide()
+        sClr:SetScript("OnClick", function()
+            f._suppressSearch = true
+            sEdit:SetText("")
+            f._suppressSearch = false
+            st.query = ""
+            sPh:Show(); sClr:Hide()
+            if sEdit.ClearFocus then sEdit:ClearFocus() end
+            RefreshStandaloneAll()
+        end)
+        sEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
+        sEdit:SetScript("OnEnterPressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
+        sEdit:SetScript("OnTextChanged", function(self)
+            local txt = self:GetText() or ""
+            st.query = txt
+            if txt ~= "" then sPh:Hide(); sClr:Show() else sPh:Show(); sClr:Hide() end
+            if f._suppressSearch then return end
+            RefreshStandaloneAll()
+        end)
+        f.searchEdit = sEdit
+        f.searchPh = sPh
+        f.searchClr = sClr
+
+        local leftBox = CreateFrame("Frame", nil, f)
+        leftBox:SetPoint("TOPLEFT", 16, -78)
+        leftBox:SetSize(252, 404)
+        PS.StyleBox(leftBox, 0.42, false)
+        local zsf = PS.AttachScroll(leftBox, INST_VIS_Z * INST_ROW_Z, INST_ROW_Z, INST_VIS_Z, function() RenderStandaloneZoneRows() end)
+        zsf:SetPoint("TOPLEFT", leftBox, "TOPLEFT", 2, -3)
+        zsf:SetPoint("BOTTOMRIGHT", leftBox, "BOTTOMRIGHT", -4, 3)
+        f.zoneScroll = zsf
+        leftBox:EnableMouseWheel(true)
+        leftBox:SetScript("OnMouseWheel", function(_, d) if zsf._OnWheel then zsf:_OnWheel(d) end end)
+        local zRows = {}
+        for i = 1, INST_VIS_Z do
+            local r = CreateFrame("Button", nil, leftBox)
+            r:SetSize(222, INST_ROW_Z - 2)
+            r:SetPoint("TOPLEFT", 4, -(i - 1) * INST_ROW_Z - 4)
+            PS.StyleScrollRow(r, i % 2 == 1)
+            local selBg = r:CreateTexture(nil, "BORDER")
+            selBg:SetPoint("TOPLEFT", 1, -1)
+            selBg:SetPoint("BOTTOMRIGHT", -1, 1)
+            selBg:SetTexture(0.86, 0.68, 0.22, 0.16)
+            selBg:Hide()
+            r._selBg = selBg
+            local ic = r:CreateTexture(nil, "ARTWORK")
+            ic:SetSize(22, 22)
+            ic:SetPoint("LEFT", 4, 1)
+            ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            r.icon = ic
+            local nm = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            nm:SetPoint("TOPLEFT", ic, "TOPRIGHT", 5, 0)
+            nm:SetPoint("RIGHT", r, "RIGHT", -38, 0)
+            nm:SetJustifyH("LEFT")
+            if nm.SetWordWrap then nm:SetWordWrap(false) end
+            r.name = nm
+            local pt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            pt:SetPoint("TOPRIGHT", -4, -3)
+            pt:SetJustifyH("RIGHT")
+            r.pctTxt = pt
+            local sub = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            sub:SetPoint("BOTTOMLEFT", ic, "BOTTOMRIGHT", 5, 2)
+            sub:SetPoint("RIGHT", r, "RIGHT", -4, 0)
+            sub:SetJustifyH("LEFT")
+            if sub.SetWordWrap then sub:SetWordWrap(false) end
+            r.sub = sub
+            r:SetScript("OnClick", function(self)
+                if not self.zoneRec then return end
+                st.selZoneId = self.zoneRec.zoneId
+                st.selZoneName = self.zoneRec.zoneName
+                st.hlItemId = nil
+                if f.itemScroll then f.itemScroll.offset = 0 end
+                RenderStandaloneZoneRows()
+                RefreshStandaloneItems()
+            end)
+            zRows[i] = r
+        end
+        f.zoneRows = zRows
+
+        local banner = CreateFrame("Frame", nil, f)
+        banner:SetPoint("TOPLEFT", leftBox, "TOPRIGHT", 8, 0)
+        banner:SetPoint("RIGHT", f, "RIGHT", -16, 0)
+        banner:SetHeight(44)
+        PS.StyleBox(banner, 0.52, false)
+        f.selIcon = banner:CreateTexture(nil, "ARTWORK")
+        f.selIcon:SetSize(30, 30)
+        f.selIcon:SetPoint("LEFT", 8, 0)
+        f.selIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        f.selTitle = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        f.selTitle:SetPoint("TOPLEFT", f.selIcon, "TOPRIGHT", 8, -2)
+        f.selTitle:SetPoint("RIGHT", banner, "RIGHT", -8, 0)
+        f.selTitle:SetJustifyH("LEFT")
+        f.selSub = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        f.selSub:SetPoint("BOTTOMLEFT", f.selIcon, "BOTTOMRIGHT", 8, 2)
+        f.selSub:SetPoint("RIGHT", banner, "RIGHT", -8, 0)
+        f.selSub:SetJustifyH("LEFT")
+
+        local rightBox = CreateFrame("Frame", nil, f)
+        rightBox:SetPoint("TOPLEFT", banner, "BOTTOMLEFT", 0, -6)
+        rightBox:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 38)
+        PS.StyleBox(rightBox, 0.42, false)
+        local isf = PS.AttachScroll(rightBox, INST_VIS_I * INST_ROW_I, INST_ROW_I, INST_VIS_I, function() RenderStandaloneItemRows() end)
+        isf:SetPoint("TOPLEFT", rightBox, "TOPLEFT", 2, -3)
+        isf:SetPoint("BOTTOMRIGHT", rightBox, "BOTTOMRIGHT", -4, 3)
+        f.itemScroll = isf
+        rightBox:EnableMouseWheel(true)
+        rightBox:SetScript("OnMouseWheel", function(_, d) if isf._OnWheel then isf:_OnWheel(d) end end)
+        local iRows = {}
+        for i = 1, INST_VIS_I do
+            local r = CreateFrame("Button", nil, rightBox)
+            r:SetSize(468, INST_ROW_I - 2)
+            r:SetPoint("TOPLEFT", 4, -(i - 1) * INST_ROW_I - 4)
+            r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+            r.bg = r:CreateTexture(nil, "BACKGROUND")
+            r.bg:SetAllPoints(r)
+            r.bg:SetTexture(0, 0, 0, 0.25)
+            local hl = r:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetAllPoints(r)
+            hl:SetTexture(0.92, 0.74, 0.28, 0.14)
+            r:SetHighlightTexture(hl)
+            r.icon = r:CreateTexture(nil, "ARTWORK")
+            r.icon:SetSize(24, 24)
+            r.icon:SetPoint("LEFT", 4, 0)
+            r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            r.name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 6, -1)
+            r.name:SetPoint("RIGHT", r, "RIGHT", -122, 0)
+            r.name:SetJustifyH("LEFT")
+            if r.name.SetWordWrap then r.name:SetWordWrap(false) end
+            r.source = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            r.source:SetPoint("BOTTOMLEFT", r.icon, "BOTTOMRIGHT", 6, 1)
+            r.source:SetPoint("RIGHT", r, "RIGHT", -122, 0)
+            r.source:SetJustifyH("LEFT")
+            if r.source.SetWordWrap then r.source:SetWordWrap(false) end
+            r.status = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            r.status:SetPoint("TOPRIGHT", -6, -3)
+            r.status:SetJustifyH("RIGHT")
+            r.gain = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            r.gain:SetPoint("BOTTOMRIGHT", -6, 3)
+            r.gain:SetJustifyH("RIGHT")
+            r:SetScript("OnEnter", function(self)
+                local it = self.itemData
+                if not it then return end
+                PS.AnchorSideTooltip(GameTooltip, self, f)
+                AP:BuildItemTooltip(GameTooltip, it.id, {
+                    sfx = it.sfx, link = it.link, name = it.name, quality = it.quality,
+                    zoneId = it.zoneId, maxSources = 6,
+                    hint = "|cff94a3b8ЛКМ: осмотр | Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить|r",
+                })
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            r:SetScript("OnClick", function(self)
+                local it = self.itemData
+                if not it then return end
+                if IsControlKeyDown() and type(DressUpItemLink) == "function" and it.link then
+                    pcall(DressUpItemLink, it.link)
+                    return
+                end
+                local activeChat = (type(ChatEdit_GetActiveWindow) == "function") and ChatEdit_GetActiveWindow()
+                if IsShiftKeyDown() or (IsModifiedClick and IsModifiedClick("CHATLINK")) or activeChat then
+                    AP:InsertItemLink(it.id, it.link, it.name, it.quality)
+                    return
+                end
+                if it.link and type(SetItemRef) == "function" then
+                    pcall(SetItemRef, it.link, it.link, "LeftButton")
+                    local ir = rawget(_G, "ItemRefTooltip")
+                    if ir and ir:IsShown() then RaiseFrameFront(ir) end
+                elseif it.link and _G.ItemRefTooltip and type(_G.ItemRefTooltip.SetHyperlink) == "function" then
+                    _G.ItemRefTooltip:SetOwner(UIParent, "ANCHOR_PRESERVE")
+                    pcall(_G.ItemRefTooltip.SetHyperlink, _G.ItemRefTooltip, it.link)
+                    if type(AP.AppendSourcesLines) == "function" then
+                        AP:AppendSourcesLines(_G.ItemRefTooltip, it.id, 6)
+                    end
+                    _G.ItemRefTooltip:Show()
+                else
+                    AP:InsertItemLink(it.id, it.link, it.name, it.quality)
+                end
+            end)
+            iRows[i] = r
+        end
+        f.itemRows = iRows
+
+        local foot = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        foot:SetPoint("BOTTOMLEFT", 16, 14)
+        foot:SetText("|cff94a3b8Подсказка: наведите или ЛКМ: осмотр вещи | Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить|r")
+
+        f:SetScript("OnShow", function(self) RaiseFrameFront(self) end)
+        f:SetScript("OnHide", function()
+            if sEdit.ClearFocus then sEdit:ClearFocus() end
+        end)
+        f:Hide()
+        instFrame = f
+        return f
+    end
+
+    function AP:OpenInstanceItems(zoneIdOrName, optsOrName, maybeOpts)
+        local opts = (type(optsOrName) == "table") and optsOrName or maybeOpts or {}
+        local hintName = (type(optsOrName) == "string") and optsOrName or opts.zoneName
+        local zid, zName = nil, nil
+        if type(zoneIdOrName) == "number" then
+            zid = (AP.Data and AP.Data.TopMap and AP.Data.TopMap[zoneIdOrName]) or zoneIdOrName
+            local zm = AP.Data and AP.Data.Zones and AP.Data.Zones[zid]
+            zName = (zm and zm.name) or hintName
+        elseif type(zoneIdOrName) == "string" and zoneIdOrName ~= "" then
+            zid = AP:FindZoneByName(zoneIdOrName)
+            local zm = zid and AP.Data and AP.Data.Zones and AP.Data.Zones[zid]
+            zName = (zm and zm.name) or zoneIdOrName
+        end
+
+        if zid and zid > 0 and type(AP.IsZoneInstance) == "function" and not AP:IsZoneInstance(zid) then
+            DEFAULT_CHAT_FRAME:AddMessage("|cff38bdf8[AttuneParser]|r " .. tostring(zName or zid) .. " - открытая локация (вещи по инстам недоступны).")
+            return false
+        end
+
+        local ttpOpen = rawget(_G, "TalorianTP_OpenAnalysisForZone")
+        if type(ttpOpen) == "function" then
+            return ttpOpen(zid, zName, opts)
+        end
+
+        local f = CreateStandaloneInstanceFrame()
+        st.selZoneId = zid
+        st.selZoneName = zName
+        st.preserveSel = (zid ~= nil)
+        st.scrollToSel = true
+        st.targetItemId = opts.itemId or nil
+        st.hlItemId = opts.itemId or nil
+        st.query = opts.query or ""
+        if opts.status then
+            st.status = opts.status
+        elseif opts.itemId or (opts.query and opts.query ~= "") then
+            st.status = "all"
+        elseif zid then
+            local za = AP:GetZoneAnalysis(zid, { scope = "hero", excludeHeavyQuests = false })
+            st.status = (za and ((za.newCount or 0) + (za.forgeCount or 0) == 0)) and "all" or "need"
+        else
+            st.status = "need"
+        end
+        if f.searchEdit then
+            f._suppressSearch = true
+            f.searchEdit:SetText(st.query)
+            if st.query ~= "" then
+                if f.searchPh then f.searchPh:Hide() end
+                if f.searchClr then f.searchClr:Show() end
+            else
+                if f.searchPh then f.searchPh:Show() end
+                if f.searchClr then f.searchClr:Hide() end
+            end
+            f._suppressSearch = false
+        end
+        if f.zoneScroll then f.zoneScroll.offset = 0 end
+        if f.itemScroll then f.itemScroll.offset = 0 end
+        f:Show()
+        RaiseFrameFront(f)
+        RefreshStandaloneAll()
+        return true
+    end
+
+    function AP:ToggleInstanceItems()
+        local taf = rawget(_G, "TalorianAnalysisFrame")
+        if taf and taf:IsShown() then
+            taf:Hide()
+            return false
+        end
+        if instFrame and instFrame:IsShown() then
+            instFrame:Hide()
+            return false
+        end
+        return AP:OpenInstanceItems()
+    end
+end
+
 local function CreateMainWindow()
     if mainFrame then return mainFrame end
     local f = CreateFrame("Frame", "AttuneParserFrame", UIParent)
@@ -3812,20 +4650,24 @@ local function CreateMainWindow()
     end)
     f.claimBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    f.ejBtn = PS.MakeBtn(f, 108, 22, "Путеводитель", "dark")
-    PS.AttachBtnIcon(f.ejBtn, "ii_faq", "Interface\\Icons\\INV_Misc_Book_11", 13)
+    f.ejBtn = PS.MakeBtn(f, 104, 22, "Вещи инстов", "dark")
+    PS.AttachBtnIcon(f.ejBtn, "ii_faq", "Interface\\Icons\\INV_Misc_Bag_08", 13)
     f.ejBtn:SetPoint("RIGHT", f.claimBtn, "LEFT", -4, 0)
-    f.ejBtn:SetScript("OnClick", function()
-        if type(AP.ToggleEncounterJournal) == "function" then
+    if f.ejBtn.RegisterForClicks then f.ejBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+    f.ejBtn:SetScript("OnClick", function(_, mouseBtn)
+        if (mouseBtn == "RightButton" or IsShiftKeyDown()) and type(AP.ToggleEncounterJournal) == "function" then
             AP:ToggleEncounterJournal()
-        elseif type(AP.OpenEncounterJournal) == "function" then
-            AP:OpenEncounterJournal()
+        elseif type(AP.ToggleInstanceItems) == "function" then
+            AP:ToggleInstanceItems()
+        elseif type(AP.OpenInstanceItems) == "function" then
+            AP:OpenInstanceItems()
         end
     end)
     f.ejBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-        GameTooltip:SetText("|cffffd200Путеводитель по приключениям|r")
-        GameTooltip:AddLine("ЛКМ: открыть или закрыть список подземелий и боссов.", 0.9, 0.9, 0.9)
+        GameTooltip:SetText("|cffffd200Вещи по инстам|r")
+        GameTooltip:AddLine("ЛКМ: открыть или закрыть список вещей по рейдам и подземельям.", 0.9, 0.9, 0.9)
+        GameTooltip:AddLine("ПКМ: Путеводитель по приключениям.", 0.65, 0.7, 0.78)
         GameTooltip:Show()
     end)
     f.ejBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -4310,10 +5152,10 @@ do
             if isDragging then return end
             if mouseBtn == "RightButton" then
                 AP:OpenUI("settings")
-            elseif IsShiftKeyDown() and type(AP.ToggleEncounterJournal) == "function" then
-                AP:ToggleEncounterJournal()
-            elseif IsShiftKeyDown() and type(AP.OpenEncounterJournal) == "function" then
-                AP:OpenEncounterJournal()
+            elseif IsShiftKeyDown() and type(AP.ToggleInstanceItems) == "function" then
+                AP:ToggleInstanceItems()
+            elseif IsShiftKeyDown() and type(AP.OpenInstanceItems) == "function" then
+                AP:OpenInstanceItems()
             else
                 AP:ToggleUI()
             end
@@ -4354,7 +5196,7 @@ do
                 or ((talLoaded and not talTtpOn) and "|cffffd200Выключен в /ttp|r" or "|cff94a3b8Автономный режим|r")
             GameTooltip:AddLine("Спутник Талориан: " .. mmTalStr, 0.85, 0.88, 0.92)
             GameTooltip:AddLine(" ")
-            GameTooltip:AddLine("|cff94a3b8ЛКМ: открыть или закрыть окно\nПКМ: настройки аддона\nShift+ЛКМ: Путеводитель по приключениям\nЗажать ЛКМ: перенести кнопку по кругу|r", 1, 1, 1)
+            GameTooltip:AddLine("|cff94a3b8ЛКМ: открыть или закрыть окно\nПКМ: настройки аддона\nShift+ЛКМ: Вещи по инстам\nЗажать ЛКМ: перенести кнопку по кругу|r", 1, 1, 1)
             GameTooltip:Show()
         end)
         b:SetScript("OnLeave", function() GameTooltip:Hide() end)

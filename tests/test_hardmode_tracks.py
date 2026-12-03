@@ -221,7 +221,8 @@ function CreateFrame(ftype, name, parent, template)
     function f:SetFrameLevel(l) self._frameLevel = tonumber(l) or 1 end
     function f:GetFrameLevel() return self._frameLevel or 1 end
     function f:SetToplevel() end
-    function f:EnableMouse() end
+    function f:EnableMouse(v) self._mouseEnabled = (v ~= false) end
+    function f:IsMouseEnabled() return self._mouseEnabled == true end
     function f:EnableMouseWheel() end
     function f:SetMovable() end
     function f:RegisterForDrag() end
@@ -305,6 +306,12 @@ UIParent = CreateFrame("Frame", "UIParent")
 UIParent:SetSize(1920, 1080)
 Minimap = CreateFrame("Frame", "Minimap")
 GameTooltip = CreateFrame("GameTooltip", "GameTooltip")
+ItemRefTooltip = CreateFrame("GameTooltip", "ItemRefTooltip")
+ItemRefTooltip:Hide()
+function SetItemRef(link, text, btn)
+    _G._LAST_ITEMREF = { link = link, text = text, btn = btn }
+    ItemRefTooltip:Show()
+end
 DEFAULT_CHAT_FRAME = { AddMessage = function(self, m) _G._LAST_CHAT = m end }
 UISpecialFrames = {}
 StaticPopupDialogs = {}
@@ -3893,6 +3900,176 @@ def run_ui_overhaul_tests(include_talorian=True):
     print("SUITE 26 UI OVERHAUL: PASSED (include_talorian=" + str(include_talorian) + ")")
 
 
+def run_search_and_instance_explorer_tests(include_talorian=True):
+    """Suite 27: Verify search EditBox click/focus, item-by-name search, and routing instance clicks to Items Explorer."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    lua.execute(r'''
+    _G._PH_REG = {}
+    _G.PrimeHub = {
+        Register = function(_, def) if type(def) == "table" and def.id then _G._PH_REG[def.id] = def end end,
+        SetStatus = function(_, id, txt) _G._PH_REG[id] = _G._PH_REG[id] or {}; _G._PH_REG[id]._st = txt end,
+    }
+    _G.EncounterJournal = CreateFrame("Frame", "EncounterJournal")
+    _G.EncounterJournal:Hide()
+    _G.AuctionFrame = CreateFrame("Frame", "AuctionFrame")
+    ''')
+    files = [
+        r"AttuneParser\AttuneParser_Data.lua",
+        r"AttuneParser\AttuneParser_Data2.lua",
+        r"AttuneParser\AttuneParser.lua",
+        r"AttuneParser\AttuneParser_UI.lua",
+        r"AttuneParser\AttuneParser_Integrations.lua",
+    ]
+    if include_talorian:
+        files.extend([
+            r"TalorianTP\TalorianLootDB.lua",
+            r"TalorianTP\TalorianTP.lua",
+        ])
+    for rel in files:
+        p = resolve_addon_path(rel)
+        with open(p, "r", encoding="utf-8") as fh:
+            lua.execute(fh.read())
+
+    lua.execute(r'''
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    if _G.TalorianTP then _G._FireEvent("ADDON_LOADED", "TalorianTP") end
+    _G._FireEvent("PLAYER_LOGIN")
+
+    -- Inject deterministic item + zone so search-by-item and instance click work identically standalone & integrated
+    local TARGET_ZID = 4812 -- Icecrown Citadel
+    AttuneParser.Data.ZoneItems[TARGET_ZID] = AttuneParser.Data.ZoneItems[TARGET_ZID] or {}
+    table.insert(AttuneParser.Data.ZoneItems[TARGET_ZID], 1, 998701)
+    AttuneParser.Data.Items[998701] = "4|4|5|4|277|80|1000|1|0|4812|-1|0|15:45|КракенТестШлем"
+    local _oCAP = _G.CustomAttuneProgress
+    _G.CustomAttuneProgress = function(eid, sfx)
+        if eid == 998701 then return 0, nil, 0, 0 end
+        if _oCAP then return _oCAP(eid, sfx) end
+        return nil
+    end
+    _G.GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end
+    _G.GetContainerItemLink = function(b, s)
+        if b == 0 and s == 1 then return "|cffa335ee|Hitem:998701:0:0:0:0:0:0:0:80|h[КракенТестШлем]|h|r" end
+        return nil
+    end
+    AttuneParser:InvalidateCaches(true)
+
+    _G._EJ_CALLS = 0
+    local origEJ = AttuneParser.OpenEncounterJournal
+    AttuneParser.OpenEncounterJournal = function(self, ...)
+        _G._EJ_CALLS = (_G._EJ_CALLS or 0) + 1
+        return origEJ(self, ...)
+    end
+    local origTogEJ = AttuneParser.ToggleEncounterJournal
+    AttuneParser.ToggleEncounterJournal = function(self, ...)
+        _G._EJ_CALLS = (_G._EJ_CALLS or 0) + 1
+        return origTogEJ(self, ...)
+    end
+
+    AttuneParser:OpenUI("top")
+    local apF = _G.AttuneParserFrame
+    assert(apF and apF:IsShown(), "AttuneParserFrame must open!")
+    assert(apF.ejBtn and apF.ejBtn.label and apF.ejBtn.label:GetText() == "Вещи инстов",
+        "27.1: Header button must be labeled Вещи инстов! got=" .. tostring(apF.ejBtn and apF.ejBtn.label and apF.ejBtn.label:GetText()))
+
+    local topPanel = apF.tabPanels.top
+    local topSrch = _G.AttuneParserTopSearchBox
+    assert(topSrch and topSrch:IsMouseEnabled(), "27.2: AttuneParserTopSearchBox must have EnableMouse(true)!")
+    topSrch._scripts.OnMouseDown(topSrch)
+    assert(topSrch:HasFocus(), "27.2: Clicking AttuneParserTopSearchBox must focus it!")
+
+    assert(topPanel.rows[1].ejBtn.label:GetText() == "Вещи",
+        "27.2b: Row action button must say Вещи!")
+
+    -- Type an item name that does NOT match zone name
+    topSrch:SetText("кракентест")
+    topSrch._scripts.OnTextChanged(topSrch)
+    _G._TIME = (_G._TIME or 0) + 0.25
+    for _, f in ipairs(_G._FRAMES) do
+        if f._scripts and f._scripts.OnUpdate then
+            f._scripts.OnUpdate(f, 0.25)
+        end
+    end
+    assert(topPanel.data and #topPanel.data >= 1, "27.3: Searching by item name must return matching instance(s)!")
+    local hitRow = nil
+    for idx = 1, #topPanel.data do
+        local rd = topPanel.data[idx]
+        if rd.kind == "zone" and rd.zone.zoneId == TARGET_ZID then
+            hitRow = { idx = idx, data = rd }
+            break
+        end
+    end
+    assert(hitRow and hitRow.data.matchedByItem and hitRow.data.matchCount >= 1,
+        "27.3b: Instance 4812 must match item КракенТестШлем!")
+    local visRow = topPanel.rows[1]
+    assert(visRow and visRow._rowData and visRow._rowData.matchCount >= 1 and visRow.subTxt:GetText():find("Совп:", 1, true),
+        "27.3c: Visible row must show Совп: badge when matched by item! got=" .. tostring(visRow and visRow.subTxt:GetText()))
+
+    -- Clicking the instance row must open Вещи по инстам, NOT EncounterJournal
+    visRow._scripts.OnClick(visRow, "LeftButton")
+    assert(_G._EJ_CALLS == 0, "27.4: Clicking instance row must NOT open EncounterJournal! _EJ_CALLS=" .. tostring(_G._EJ_CALLS))
+    ''')
+
+    if include_talorian:
+        lua.execute(r'''
+        local af = _G.TalorianAnalysisFrame
+        assert(af and af:IsShown(), "27.5: Integrated instance click must open TalorianAnalysisFrame!")
+        assert(not _G.EncounterJournal:IsShown(), "27.5b: EncounterJournal must remain closed!")
+        local expSrch = _G.TalorianExplorerSearchBox
+        assert(expSrch and expSrch:IsMouseEnabled(), "27.5c: TalorianExplorerSearchBox must have EnableMouse(true)!")
+        expSrch._scripts.OnMouseDown(expSrch)
+        assert(expSrch:HasFocus(), "27.5d: Clicking TalorianExplorerSearchBox must focus it!")
+        assert(af.itemRows[1] and af.itemRows[1]:IsShown() and af.itemRows[1].itemData,
+            "27.5e: TalorianAnalysisFrame must populate matching item rows!")
+        -- Plain Left-click on item opens ItemRef inspect tooltip
+        _G._LAST_ITEMREF = nil
+        _G.ItemRefTooltip:Hide()
+        af.itemRows[1]._scripts.OnClick(af.itemRows[1], "LeftButton")
+        assert(_G._LAST_ITEMREF and _G.ItemRefTooltip:IsShown(),
+            "27.5f: Left-clicking item in Explorer must open ItemRefTooltip preview!")
+        -- Header button toggle closes when open, opens when closed
+        _G.AttuneParserFrame.ejBtn._scripts.OnClick(_G.AttuneParserFrame.ejBtn, "LeftButton")
+        assert(not af:IsShown() and _G._EJ_CALLS == 0, "27.5g: Header button must toggle Вещи инстов cleanly!")
+        _G.AttuneParserFrame.ejBtn._scripts.OnClick(_G.AttuneParserFrame.ejBtn, "LeftButton")
+        assert(af:IsShown() and _G._EJ_CALLS == 0, "27.5h: Header button re-opens Вещи инстов!")
+        -- Right-click still preserves EncounterJournal fallback
+        _G.AttuneParserFrame.ejBtn._scripts.OnClick(_G.AttuneParserFrame.ejBtn, "RightButton")
+        assert(_G._EJ_CALLS >= 1 and _G.EncounterJournal:IsShown(), "27.5i: Header Right-click keeps optional EJ fallback!")
+        ''')
+    else:
+        lua.execute(r'''
+        local stf = _G.AttuneParserInstanceFrame
+        assert(stf and stf:IsShown(), "27.5-standalone: Instance click must open AttuneParserInstanceFrame!")
+        assert(not _G.EncounterJournal:IsShown(), "27.5b-standalone: EncounterJournal must remain closed!")
+        local stSrch = _G.AttuneParserInstanceSearchBox
+        assert(stSrch and stSrch:IsMouseEnabled(), "27.5c-standalone: AttuneParserInstanceSearchBox must have EnableMouse(true)!")
+        stSrch._scripts.OnMouseDown(stSrch)
+        assert(stSrch:HasFocus(), "27.5d-standalone: Clicking AttuneParserInstanceSearchBox must focus it!")
+        assert(stf.zoneRows[1] and stf.zoneRows[1]:IsShown() and stf.itemRows[1] and stf.itemRows[1]:IsShown(),
+            "27.5e-standalone: Standalone instance explorer must show zone & item rows!")
+        _G._LAST_ITEMREF = nil
+        _G.ItemRefTooltip:Hide()
+        stf.itemRows[1]._scripts.OnClick(stf.itemRows[1], "LeftButton")
+        assert(_G._LAST_ITEMREF and _G.ItemRefTooltip:IsShown(),
+            "27.5f-standalone: Left-clicking item in standalone explorer must open ItemRefTooltip!")
+        _G.AttuneParserFrame.ejBtn._scripts.OnClick(_G.AttuneParserFrame.ejBtn, "LeftButton")
+        assert(not stf:IsShown() and _G._EJ_CALLS == 0, "27.5g-standalone: Header button must toggle standalone Вещи инстов!")
+        ''')
+
+    lua.execute(r'''
+    -- Clear search and verify Bags tab instance item click also opens Instance Explorer instead of EJ
+    local ejBeforeBags = _G._EJ_CALLS
+    AttuneParser:OpenUI("bags")
+    local bagsPanel = _G.AttuneParserFrame.tabPanels.bags
+    local bagRow = bagsPanel.rows[1]
+    assert(bagRow and bagRow:IsShown() and bagRow._item and bagRow._item.primaryZone == 4812,
+        "27.6: Bags tab must show our test instance item!")
+    bagRow._scripts.OnClick(bagRow, "LeftButton")
+    assert(_G._EJ_CALLS == ejBeforeBags, "27.6b: Bags item click must NOT open EncounterJournal!")
+    ''')
+    print("SUITE 27 SEARCH & INSTANCE EXPLORER: PASSED (include_talorian=" + str(include_talorian) + ")")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
@@ -3903,9 +4080,11 @@ if __name__ == "__main__":
         run_tests()
         run_real_full_integrated_tests()
         run_ui_overhaul_tests(include_talorian=True)
+        run_search_and_instance_explorer_tests(include_talorian=True)
     else:
         print("TalorianTP not found at", TALORIAN_DIR, "-> running standalone AttuneParser suites only")
         check_lua51_scopes(include_talorian=False)
         run_standalone_integrations_tests()
         run_real_attune_parser_core_tests()
         run_ui_overhaul_tests(include_talorian=False)
+        run_search_and_instance_explorer_tests(include_talorian=False)
