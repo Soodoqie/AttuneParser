@@ -1077,14 +1077,24 @@ do
             r:SetPoint("TOPRIGHT", f.listBox, "TOPRIGHT", -4, -5 - (i - 1) * 29)
             PS.StyleScrollRow(r, (i % 2) == 1)
 
+            r.icBox = CreateFrame("Frame", nil, r)
+            r.icBox:SetSize(20, 20)
+            r.icBox:SetPoint("LEFT", r, "LEFT", 5, 0)
+            PS.StyleBox(r.icBox, 0.72, false)
+            r.ic = r.icBox:CreateTexture(nil, "ARTWORK")
+            r.ic:SetPoint("TOPLEFT", 1, -1)
+            r.ic:SetPoint("BOTTOMRIGHT", -1, 1)
+            r.ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            r.ic:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+
             r.right = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             r.right:SetPoint("RIGHT", r, "RIGHT", -6, 0)
-            r.right:SetSize(64, 16)
+            r.right:SetSize(60, 16)
             r.right:SetJustifyH("RIGHT")
             if r.right.SetWordWrap then r.right:SetWordWrap(false) end
 
             r.left = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            r.left:SetPoint("LEFT", r, "LEFT", 6, 0)
+            r.left:SetPoint("LEFT", r.icBox, "RIGHT", 6, 0)
             r.left:SetPoint("RIGHT", r.right, "LEFT", -6, 0)
             r.left:SetHeight(16)
             r.left:SetJustifyH("LEFT")
@@ -1107,7 +1117,11 @@ do
             r:SetScript("OnEnter", function(self)
                 local d = self._d
                 if not d then return end
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                if PS.AnchorSideTooltip then
+                    PS.AnchorSideTooltip(GameTooltip, self, ejOverlay)
+                else
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                end
                 if d.kind == "zone" then
                     local z = d.zone
                     GameTooltip:SetText((z.isRaid and "|cffff8000" or "|cff38bdf8") .. (z.zoneName or "?") .. "|r")
@@ -1294,6 +1308,16 @@ do
                     local d = rowData[i]
                     if d then
                         r._d = d
+                        if r.ic then
+                            local tx = (d.itemId and type(GetItemIcon) == "function" and GetItemIcon(d.itemId))
+                                or (d.itemId and type(GetItemInfo) == "function" and select(10, GetItemInfo(d.link or d.itemId)))
+                                or "Interface\\Icons\\INV_Misc_QuestionMark"
+                            r.ic:SetTexture(tx)
+                        end
+                        if r.icBox and ITEM_QUALITY_COLORS then
+                            local qc = ITEM_QUALITY_COLORS[(d.info and d.info.quality) or 4]
+                            if qc then r.icBox:SetBackdropBorderColor(qc.r, qc.g, qc.b, 0.50) end
+                        end
                         r.left:SetText(d.leftTxt)
                         r.right:SetText(d.rightTxt)
                         r:Show()
@@ -1343,6 +1367,19 @@ do
                 local z = list[i]
                 if z then
                     r._d = { kind = "zone", zone = z }
+                    if r.ic then
+                        local zTx = (type(AP.GetZoneIcon) == "function" and AP:GetZoneIcon(z.zoneId, z.isRaid, true)) or "Interface\\Icons\\INV_Misc_Map_01"
+                        r.ic:SetTexture(zTx)
+                    end
+                    if r.icBox then
+                        if z.isLocked then
+                            r.icBox:SetBackdropBorderColor(0.85, 0.30, 0.30, 0.48)
+                        elseif z.isRaid then
+                            r.icBox:SetBackdropBorderColor(0.90, 0.52, 0.20, 0.45)
+                        else
+                            r.icBox:SetBackdropBorderColor(0.28, 0.68, 0.90, 0.45)
+                        end
+                    end
                     local kCol = z.isRaid and "|cffff8000[Р]|r " or "|cff38bdf8[П]|r "
                     local cdStr = z.isLocked and " |cffff5050КД|r" or ""
                     r.left:SetText(kCol .. (z.zoneName or "?") .. cdStr)
@@ -1623,7 +1660,17 @@ do
                 if r then
                     if it then
                         r._it = it
-                        local tg = it.isNew and "|cff40ff40[Нов]|r " or (it.needsForgeCheck and "|cffff8000[Чек]|r " or "|cffffd200[Ков]|r ")
+                        if r.ic then
+                            local tx = (it.itemId and type(GetItemIcon) == "function" and GetItemIcon(it.itemId))
+                                or (it.itemId and type(GetItemInfo) == "function" and select(10, GetItemInfo(it.link or it.itemId)))
+                                or "Interface\\Icons\\INV_Misc_QuestionMark"
+                            r.ic:SetTexture(tx)
+                        end
+                        if r.icBox and ITEM_QUALITY_COLORS then
+                            local qc = ITEM_QUALITY_COLORS[it.quality or 2]
+                            if qc then r.icBox:SetBackdropBorderColor(qc.r, qc.g, qc.b, 0.50) end
+                        end
+                        local tg = it.isNew and "|cff40ff40[Нов]|r " or (it.needsForgeCheck and "|cffffd200[Пров.]|r " or "|cffffd200[Ков]|r ")
                         r.nameTxt:SetText(tg .. ItemColorName(it))
                         r.tierTxt:SetText((it.lotTierName or "?") .. " |cff40ff40+" .. (it.gainNowStats or 0) .. "|r")
                         r.priceTxt:SetText(FormatCoins(it.buyout))
@@ -1647,9 +1694,19 @@ do
             r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
             PS.StyleScrollRow(r, (i % 2) == 1)
 
+            r.icBox = CreateFrame("Frame", nil, r)
+            r.icBox:SetSize(21, 21)
+            r.icBox:SetPoint("LEFT", r, "LEFT", 5, 0)
+            PS.StyleBox(r.icBox, 0.72, false)
+            r.ic = r.icBox:CreateTexture(nil, "ARTWORK")
+            r.ic:SetPoint("TOPLEFT", 1, -1)
+            r.ic:SetPoint("BOTTOMRIGHT", -1, 1)
+            r.ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            r.ic:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+
             r.nameTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            r.nameTxt:SetPoint("LEFT", r, "LEFT", 6, 0)
-            r.nameTxt:SetSize(188, 16)
+            r.nameTxt:SetPoint("LEFT", r.icBox, "RIGHT", 6, 0)
+            r.nameTxt:SetSize(166, 16)
             r.nameTxt:SetJustifyH("LEFT")
             if r.nameTxt.SetWordWrap then r.nameTxt:SetWordWrap(false) end
 
@@ -1714,7 +1771,11 @@ do
             r:SetScript("OnEnter", function(self)
                 local it = self._it
                 if not it then return end
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                if PS.AnchorSideTooltip then
+                    PS.AnchorSideTooltip(GameTooltip, self, aucFrame)
+                else
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                end
                 AP:BuildItemTooltip(GameTooltip, it.itemId, {
                     sfx = it.sfx,
                     link = it.link,
@@ -1731,6 +1792,7 @@ do
 
             aucRows[i] = r
         end
+        f.rows = aucRows
 
         local refBtn = PS.MakeBtn(f, 100, 22, "Обновить", "dark")
         refBtn:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 8)
@@ -8098,12 +8160,12 @@ do
             local r = CreateFrame("Button", nil, sf)
             r:SetSize(446, 32)
             r:SetPoint("TOPLEFT", 0, -(i - 1) * 33)
-            PS.StyleBox(r, 0.55, false)
+            PS.StyleScrollRow(r, (i % 2) == 1)
 
             local icBox = CreateFrame("Frame", nil, r)
             icBox:SetSize(28, 28)
             icBox:SetPoint("LEFT", 4, 0)
-            PS.StyleBox(icBox, 0.85, false)
+            PS.StyleBox(icBox, 0.78, false)
             r.iconBox = icBox
 
             local ic = icBox:CreateTexture(nil, "ARTWORK")

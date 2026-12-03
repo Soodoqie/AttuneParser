@@ -143,6 +143,9 @@ function GetItemInfo(x)
     local id = tonumber(tostring(x):match("(%d+)")) or 1
     return "Item_"..id, "item:"..id..":0:0:0:0:0:0", 4, 245, 80, "Доспехи", "Латы", 1, "INVTYPE_CHEST", "Interface\\Icons\\INV_Misc_QuestionMark"
 end
+function GetItemIcon(x)
+    return "Interface\\Icons\\INV_Misc_QuestionMark"
+end
 function GetLocale() return "ruRU" end
 
 function SendServerMessage(prefix, body)
@@ -199,8 +202,14 @@ function CreateFrame(ftype, name, parent, template)
         self._scripts[ev] = function(...) if prev then prev(...) end return fn(...) end
     end
     function f:GetScript(ev) return self._scripts[ev] end
-    function f:SetPoint() end
-    function f:ClearAllPoints() end
+    function f:SetPoint(pt, relTo, relPt, x, y)
+        self._lastPoint = { pt, relTo, relPt, x, y }
+    end
+    function f:GetPoint()
+        if self._lastPoint then return self._lastPoint[1], self._lastPoint[2], self._lastPoint[3], self._lastPoint[4], self._lastPoint[5] end
+        return "CENTER", UIParent, "CENTER", 0, 0
+    end
+    function f:ClearAllPoints() self._lastPoint = nil end
     function f:SetAllPoints() end
     function f:SetSize(w, h) self._w = w; self._h = h end
     function f:SetWidth(w) self._w = w end
@@ -233,7 +242,8 @@ function CreateFrame(ftype, name, parent, template)
     end
     function f:IsShown() return self._shown and 1 or nil end
     function f:IsVisible() return self._shown and 1 or nil end
-    function f:SetAlpha() end
+    function f:SetAlpha(a) self._alpha = a end
+    function f:GetAlpha() return self._alpha or 1 end
     function f:Raise()
         _G._RAISE_SEQ = (_G._RAISE_SEQ or 0) + 1
         self._raisedAt = _G._RAISE_SEQ
@@ -273,7 +283,14 @@ function CreateFrame(ftype, name, parent, template)
     function f:CreateTexture() return MakeRegion("Texture", self) end
     function f:CreateFontString() return MakeRegion("FontString", self) end
     function f:GetRegions() return {} end
-    function f:SetOwner() end
+    function f:SetOwner(owner, anchor, x, y)
+        self._owner = owner
+        self._anchor = anchor
+        self._ax = x
+        self._ay = y
+    end
+    function f:GetOwner() return self._owner end
+    function f:GetAnchorType() return self._anchor end
     function f:ClearLines() end
     function f:AddLine() end
     function f:AddDoubleLine() end
@@ -3611,6 +3628,182 @@ def run_real_full_integrated_tests():
     assert res4 == "FULL_INTEGRATED_PASSED"
 
 
+def run_ui_overhaul_tests(include_talorian=True):
+    """Suite 26: Verify item icons, softened borders, side tooltips, tab hints, PrimeHub icons, and Tab 5 tier colors."""
+    lua_ui = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua_ui.execute(WOW_SHIM)
+    lua_ui.execute(r'''
+    _G._PH_REG = {}
+    _G.PrimeHub = {
+        Register = function(_, def)
+            if type(def) == "table" and def.id then _G._PH_REG[def.id] = def end
+        end,
+        SetStatus = function(_, id, txt)
+            _G._PH_REG[id] = _G._PH_REG[id] or {}
+            _G._PH_REG[id]._st = txt
+        end,
+    }
+    _G.EncounterJournal = CreateFrame("Frame", "EncounterJournal")
+    _G.EncounterJournal.instanceID = 420
+    _G.AuctionFrame = CreateFrame("Frame", "AuctionFrame")
+    ''')
+    files = [
+        r"AttuneParser\AttuneParser_Data.lua",
+        r"AttuneParser\AttuneParser_Data2.lua",
+        r"AttuneParser\AttuneParser.lua",
+        r"AttuneParser\AttuneParser_UI.lua",
+        r"AttuneParser\AttuneParser_Integrations.lua",
+    ]
+    if include_talorian:
+        files.extend([
+            r"TalorianTP\TalorianLootDB.lua",
+            r"TalorianTP\TalorianTP.lua",
+        ])
+    for rel in files:
+        p = resolve_addon_path(rel)
+        with open(p, "r", encoding="utf-8") as fh:
+            lua_ui.execute(fh.read())
+
+    lua_ui.execute(r'''
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    _G._FireEvent("PLAYER_LOGIN")
+    AttuneParser.Data.Zones[999701] = { id = 999701, name = "ТестЗона26", exp = 3, isRaid = true }
+    AttuneParser.Data.ZoneItems[999701] = { 99701 }
+    AttuneParser.Data.Items[99701] = "4|4|5|4|251|80|1000|1|0|999701|-1|0|5:45|TestIconChest"
+    _G.GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end
+    _G.GetContainerItemLink = function(b, s)
+        if b == 0 and s == 1 then return "|cffa335ee|Hitem:99701:0:0:0:0:0:0:0:80|h[TestIconChest]|h|r" end
+        return nil
+    end
+    local _oCAP26, _oCAAT26, _oCAIS26 = _G.CustomAttuneProgress, _G.CustomAttuneAbsorbedTier, _G.CustomAttuneItemStatus
+    _G.CustomAttuneProgress = function(eid, sfx)
+        if eid == 99701 then return 0, nil, 0, 0 end
+        if _oCAP26 then return _oCAP26(eid, sfx) end
+        return nil
+    end
+    _G.CustomAttuneAbsorbedTier = function(eid, sfx)
+        if eid == 99701 then return 0 end
+        if _oCAAT26 then return _oCAAT26(eid, sfx) end
+        return nil
+    end
+    _G.CustomAttuneItemStatus = function(eid, forge, sfx)
+        if eid == 99701 then return true, false, 100, true end
+        if _oCAIS26 then return _oCAIS26(eid, forge, sfx) end
+        return false, false, 0, true
+    end
+    AttuneParser.forgeBag = { [0] = { [1] = 0 } }
+    AttuneParser:InvalidateCaches(true)
+
+    assert(_G._PH_REG["attune_parser"] and _G._PH_REG["attune_parser"].iconSmall,
+        "AttuneParser must register PrimeHub tile with iconSmall")
+
+    AttuneParser:OpenUI("bags")
+    local apFrame = _G.AttuneParserFrame
+    assert(apFrame and apFrame.tabBtns, "AttuneParserFrame must build tabBtns")
+    local tabCount = 0
+    for key, tb in pairs(apFrame.tabBtns) do
+        tabCount = tabCount + 1
+        assert(tb._scripts and tb._scripts.OnEnter, "Tab " .. tostring(key) .. " must have explanatory OnEnter tooltip")
+    end
+    assert(apFrame.tabBtns.bags._psGoldWash and apFrame.tabBtns.bags._psGoldLine,
+        "Active tab bags must have softened gold wash and bottom line")
+    assert(tabCount == 6, "Expected 6 main tabs in AttuneParserFrame, got " .. tabCount)
+
+    local bagsP = apFrame.tabPanels.bags
+    assert(bagsP and bagsP.rows and #(bagsP.rows) == 10, "BuildBagsTab should render 10 spacious rows with icons")
+    AttuneParser:RefreshUI()
+    local r1 = bagsP.rows[1]
+    assert(r1.icBox and r1.ic and r1._item, "Bags row 1 must have item icon frame/texture and _item data")
+    r1._scripts.OnEnter(r1)
+    local ttAnc = GameTooltip:GetAnchorType()
+    local ttPt, ttRel, ttRelPt = GameTooltip:GetPoint()
+    assert(ttAnc == "ANCHOR_NONE" and ttRel == apFrame and (ttRelPt == "TOPRIGHT" or ttRelPt == "TOPLEFT"),
+        "Bags row tooltip must anchor beside AttuneParserFrame, got " .. tostring(ttAnc) .. " / " .. tostring(ttRelPt))
+    r1._scripts.OnLeave(r1)
+
+    -- Encounter Journal & Auction overlay rows also create framed item icons
+    _G.EncounterJournal:Show()
+    AttuneParser:RefreshEJOverlay()
+    local ejF = _G.AttuneParserEJOverlay
+    assert(ejF and ejF.rows and ejF.rows[1].icBox and ejF.rows[1].ic, "AttuneParserEJOverlay rows must have item icon widgets")
+    _G.AuctionFrame:Show()
+    AttuneParser:RefreshAuctionHelper()
+    if _G.AP_AuctionButton and not (_G.AP_AuctionFrame and _G.AP_AuctionFrame:IsShown()) then
+        _G.AP_AuctionButton._scripts.OnClick(_G.AP_AuctionButton, "LeftButton")
+    end
+    local aucF = _G.AP_AuctionFrame
+    assert(aucF and aucF.rows and aucF.rows[1].icBox and aucF.rows[1].ic, "AP_AuctionFrame rows must have item icon widgets")
+    AttuneParser.Data.Items[99701] = nil
+    AttuneParser.Data.ZoneItems[999701] = nil
+    AttuneParser.Data.Zones[999701] = nil
+    AttuneParser.forgeBag = {}
+    _G.CustomAttuneProgress, _G.CustomAttuneAbsorbedTier, _G.CustomAttuneItemStatus = _oCAP26, _oCAAT26, _oCAIS26
+    ''')
+
+    if include_talorian:
+        lua_ui.execute(r'''
+        _G._FireEvent("ADDON_LOADED", "TalorianTP")
+        _G._FireEvent("PLAYER_LOGIN")
+        assert(_G._PH_REG["talorian_tp"] and _G._PH_REG["talorian_tp"].iconSmall,
+            "TalorianTP must register PrimeHub tile with iconSmall")
+        TalorianTP:OpenUI()
+        local ui = _G.TalorianMainFrame
+        assert(ui and ui.destButtons and #(ui.destButtons) == 24, "TalorianMainFrame must create 24 destination cards")
+        local b1 = ui.destButtons[1]
+        assert(b1._hlTex and b1.selBar and b1.progBg and b1.progBg:GetHeight() == 3,
+            "Destination cards must have hover wash, selBar, and sleek 3px progBg")
+        assert(b1.mBtn and b1.mBtn:GetAlpha() < 0.7,
+            "Uncreated +M macro button must stay muted until hovered! alpha=" .. tostring(b1.mBtn and b1.mBtn:GetAlpha()))
+        b1.mBtn._scripts.OnEnter(b1.mBtn)
+        assert(b1.mBtn:GetAlpha() == 1.0, "+M macro button must reach full alpha on hover")
+        b1.mBtn._scripts.OnLeave(b1.mBtn)
+        for i, tb in ipairs(ui.tabs) do
+            assert(tb._scripts and tb._scripts.OnEnter, "TalorianTP main tab " .. i .. " must have hover tooltip")
+        end
+        assert((ui.statusNote:GetText() or ""):find("ЛКМ по карточке") or (ui.statusNote:GetText() or ""):find("просмотр прогресса"),
+            "Status note must be user-friendly")
+
+        -- Tab 5 dungeon tiers preserve labels, apply rarity colors, and show check indicator on active tier
+        ui.tabs[5]._scripts.OnClick(ui.tabs[5], "LeftButton")
+        local foundTiers = {}
+        for _, fr in ipairs(_G._FRAMES) do
+            local txt = fr.txt and fr.txt:GetText() or ""
+            for lv = 1, 4 do
+                local expected = { [1]="1: Необычная", [2]="2: Эпическая", [3]="3: Легендарная", [4]="4: Титаническая" }
+                if txt == expected[lv] and fr.chk then
+                    foundTiers[lv] = fr
+                end
+            end
+        end
+        for lv = 1, 4 do
+            assert(foundTiers[lv], "Tab 5 tier button " .. lv .. " with .chk indicator missing")
+        end
+        -- Check active indicator toggles cleanly when SC.dung.tier updates and serverPanel refreshes
+        local sc = TalorianTP.serverCtrl
+        sc.dung.tier = 3
+        if ui.serverPanel and ui.serverPanel.Refresh then ui.serverPanel:Refresh() end
+        assert(foundTiers[3].chk:IsShown() and not foundTiers[1].chk:IsShown(),
+            "Only active dungeon difficulty button (tier 3) must display checkmark!")
+        assert(foundTiers[3]._psGoldWash and foundTiers[3]._psGoldLine,
+            "Active Tab 5 tier button must display softened PS gold wash & accent line")
+
+        -- Analysis Explorer zone rows have hover scripts and item tooltips anchor beside window
+        TalorianTP_ToggleAnalysisWindow()
+        local af = _G.TalorianAnalysisFrame
+        assert(af and af.zoneRows and af.zoneRows[1]._scripts.OnEnter, "Explorer zoneRows must have OnEnter hover")
+        assert(af.itemRows and af.itemRows[1], "Explorer itemRows must exist")
+        if af.itemRows[1].itemData then
+            af.itemRows[1]._scripts.OnEnter(af.itemRows[1])
+            local aAnc = GameTooltip:GetAnchorType()
+            local _, aRel, aRelPt = GameTooltip:GetPoint()
+            assert(aAnc == "ANCHOR_NONE" and aRel == af and (aRelPt == "TOPRIGHT" or aRelPt == "TOPLEFT"),
+                "Explorer item tooltip must anchor beside frame, got " .. tostring(aAnc) .. " / " .. tostring(aRelPt))
+            af.itemRows[1]._scripts.OnLeave(af.itemRows[1])
+        end
+        ''')
+    print("SUITE 26 UI OVERHAUL: PASSED (include_talorian=" + str(include_talorian) + ")")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
@@ -3620,8 +3813,10 @@ if __name__ == "__main__":
     if os.path.isfile(os.path.join(TALORIAN_DIR, "TalorianTP.lua")):
         run_tests()
         run_real_full_integrated_tests()
+        run_ui_overhaul_tests(include_talorian=True)
     else:
         print("TalorianTP not found at", TALORIAN_DIR, "-> running standalone AttuneParser suites only")
         check_lua51_scopes(include_talorian=False)
         run_standalone_integrations_tests()
         run_real_attune_parser_core_tests()
+        run_ui_overhaul_tests(include_talorian=False)

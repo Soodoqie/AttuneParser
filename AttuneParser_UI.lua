@@ -74,11 +74,11 @@ do
     function PS.StyleBox(f, aBg, goldBorder)
         if not f then return end
         f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-        f:SetBackdropColor(0.03, 0.03, 0.03, aBg or 0.52)
+        f:SetBackdropColor(0.04, 0.045, 0.06, aBg or 0.48)
         if goldBorder then
-            f:SetBackdropBorderColor(0.92, 0.74, 0.28, 0.95)
+            f:SetBackdropBorderColor(0.80, 0.65, 0.30, 0.50)
         else
-            f:SetBackdropBorderColor(0.50, 0.42, 0.24, 0.82)
+            f:SetBackdropBorderColor(0.45, 0.40, 0.30, 0.28)
         end
     end
     function PS.StyleClose(btn, sz)
@@ -141,17 +141,25 @@ do
             for i = 1, 3 do
                 if tint then
                     b._psSlices[i]:SetVertexColor(tint[1], tint[2], tint[3])
+                elseif kind == "gold" then
+                    b._psSlices[i]:SetVertexColor(1.12, 0.96, 0.72)
                 else
-                    b._psSlices[i]:SetVertexColor(1, 1, 1)
+                    b._psSlices[i]:SetVertexColor(0.92, 0.92, 0.95)
                 end
-            end
-            if b._psGoldRing then
-                if kind == "gold" then b._psGoldRing:Show() else b._psGoldRing:Hide() end
             end
         else
             local fb = FALLBACK_BG[kind] or FALLBACK_BG.dark
             b:SetBackdropColor(fb[1], fb[2], fb[3], fb[4])
-            b:SetBackdropBorderColor(fb[5], fb[6], fb[7], fb[8])
+            b:SetBackdropBorderColor(fb[5], fb[6], fb[7], math.min(0.62, fb[8] or 0.5))
+        end
+        if b._psGoldWash then
+            if kind == "gold" then b._psGoldWash:Show() else b._psGoldWash:Hide() end
+        end
+        if b._psGoldLine then
+            if kind == "gold" then b._psGoldLine:Show() else b._psGoldLine:Hide() end
+        end
+        if b._psGoldRing then
+            if kind == "gold" then b._psGoldRing:Show() else b._psGoldRing:Hide() end
         end
     end
     function PS.StyleBtn(b, kind)
@@ -176,23 +184,41 @@ do
                 sl[2]:SetPoint("BOTTOMRIGHT", sl[3], "BOTTOMLEFT", 0, 0)
                 b._psSlices = sl
 
-                local gr = CreateFrame("Frame", nil, b)
-                gr:SetAllPoints(b)
-                gr:SetBackdrop({ edgeFile = WHITE, edgeSize = 1 })
-                gr:SetBackdropBorderColor(1.00, 0.82, 0.30, 0.95)
-                gr:Hide()
-                b._psGoldRing = gr
-
                 local hl = b:CreateTexture(nil, "HIGHLIGHT")
                 hl:SetPoint("TOPLEFT", 1, -1)
                 hl:SetPoint("BOTTOMRIGHT", -1, 1)
                 hl:SetBlendMode("ADD")
-                hl:SetAlpha(0.28)
+                hl:SetAlpha(0.18)
                 SetAtlasUV(hl, ATLAS.BTN_GREEN)
                 b:SetHighlightTexture(hl)
             end
         else
             b:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+        end
+        if not b._psGoldWash then
+            local gw = b:CreateTexture(nil, "BORDER")
+            gw:SetPoint("TOPLEFT", 1, -1)
+            gw:SetPoint("BOTTOMRIGHT", -1, 1)
+            gw:SetTexture(WHITE)
+            gw:SetVertexColor(0.92, 0.72, 0.24, 0.16)
+            gw:Hide()
+            b._psGoldWash = gw
+
+            local gl = b:CreateTexture(nil, "OVERLAY")
+            gl:SetHeight(2)
+            gl:SetPoint("BOTTOMLEFT", 4, 1)
+            gl:SetPoint("BOTTOMRIGHT", -4, 1)
+            gl:SetTexture(WHITE)
+            gl:SetVertexColor(0.95, 0.78, 0.30, 0.85)
+            gl:Hide()
+            b._psGoldLine = gl
+
+            local gr = CreateFrame("Frame", nil, b)
+            gr:SetAllPoints(b)
+            gr:SetBackdrop({ edgeFile = WHITE, edgeSize = 1 })
+            gr:SetBackdropBorderColor(0.84, 0.68, 0.30, 0.42)
+            gr:Hide()
+            b._psGoldRing = gr
         end
         PS.PaintBtn(b, kind or "dark")
     end
@@ -207,12 +233,33 @@ do
         return b
     end
     function PS.StyleScrollRow(r, isOdd)
-        PS.StyleBox(r, isOdd and 0.42 or 0.25, false)
-        r:SetBackdropBorderColor(0.32, 0.27, 0.16, 0.45)
+        r:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+        r:SetBackdropColor(0.055, 0.06, 0.08, isOdd and 0.42 or 0.22)
+        r:SetBackdropBorderColor(0.42, 0.38, 0.30, 0.12)
         local hl = r:CreateTexture(nil, "HIGHLIGHT")
         hl:SetAllPoints(r)
-        hl:SetTexture(0.95, 0.78, 0.28, 0.16)
+        hl:SetTexture(0.92, 0.74, 0.28, 0.13)
         r:SetHighlightTexture(hl)
+    end
+    function PS.AnchorSideTooltip(tt, row, winFrame)
+        if not tt or not row then return end
+        local wf = winFrame
+        local scrRight = (UIParent and UIParent.GetRight and UIParent:GetRight()) or 1024
+        local wRight = (wf and wf.GetRight and wf:GetRight())
+        local wLeft = (wf and wf.GetLeft and wf:GetLeft())
+        if wRight and wLeft and wf.GetTop then
+            tt:SetOwner(row, "ANCHOR_NONE")
+            tt:ClearAllPoints()
+            if (scrRight - wRight) >= 310 then
+                tt:SetPoint("TOPLEFT", wf, "TOPRIGHT", 6, -32)
+            elseif wLeft >= 310 then
+                tt:SetPoint("TOPRIGHT", wf, "TOPLEFT", -6, -32)
+            else
+                tt:SetPoint("TOPRIGHT", wf, "TOPRIGHT", -8, -42)
+            end
+        else
+            tt:SetOwner(row, "ANCHOR_RIGHT")
+        end
     end
     function PS.AttachScroll(parent, listHeight, rowH, visCount, onUpdateFn)
         local sf = CreateFrame("Frame", nil, parent)
@@ -757,11 +804,11 @@ local function RefreshHeaderAndFooter()
     local showHeaderLinks = (type(AP.IsBlockEnabled) ~= "function") or AP:IsBlockEnabled("blkHeaderLinks")
     if showHeaderLinks then
         if ms.claimable and ms.claimable > 0 then
-            mainFrame.claimBtn:SetWidth(104)
+            mainFrame.claimBtn:SetWidth(98)
             mainFrame.claimBtn.label:SetText("Вехи (+" .. ms.claimable .. ")")
             PS.PaintBtn(mainFrame.claimBtn, "green")
         else
-            mainFrame.claimBtn:SetWidth(86)
+            mainFrame.claimBtn:SetWidth(80)
             mainFrame.claimBtn.label:SetText("Вехи")
             PS.PaintBtn(mainFrame.claimBtn, "dark")
         end
@@ -1021,11 +1068,11 @@ local function RenderTopRow(r, rankIdx, d, topMode, diffF, talActive)
             r.ic:SetTexture(icPath)
         end
         if z.isLocked then
-            r.icBox:SetBackdropBorderColor(0.95, 0.25, 0.25, 0.85)
+            r.icBox:SetBackdropBorderColor(0.85, 0.30, 0.30, 0.48)
         elseif z.isRaid then
-            r.icBox:SetBackdropBorderColor(1.0, 0.55, 0.15, 0.70)
+            r.icBox:SetBackdropBorderColor(0.90, 0.52, 0.20, 0.45)
         else
-            r.icBox:SetBackdropBorderColor(0.22, 0.74, 0.97, 0.70)
+            r.icBox:SetBackdropBorderColor(0.28, 0.68, 0.90, 0.45)
         end
 
         local nameCol = z.isRaid and "|cffff9030" or "|cff60c8fa"
@@ -1070,7 +1117,7 @@ local function RenderTopRow(r, rankIdx, d, topMode, diffF, talActive)
             local iTex = (type(GetItemIcon) == "function" and it.itemId and GetItemIcon(it.itemId)) or select(10, GetItemInfo(it.link or it.itemId))
             r.ic:SetTexture(iTex or "Interface\\Icons\\INV_Misc_QuestionMark")
         end
-        r.icBox:SetBackdropBorderColor(0.25, 0.85, 0.45, 0.70)
+        r.icBox:SetBackdropBorderColor(0.32, 0.75, 0.45, 0.45)
         local stateTag = it.isNew and "|cff40ff40[Нов]|r " or ("|cffffd200[" .. (it.curPct or 0) .. "%]|r ")
         local dTag = (it.isInstanceZone and AP.GetItemDiffTag and tz) and AP:GetItemDiffTag(it.itemId, tz, it.diffMask, false) or ""
         local dStr = (dTag ~= "") and ("|cff94a3b8[" .. dTag .. "]|r ") or ""
@@ -1438,7 +1485,7 @@ local function BuildTopTab(parent)
         r:SetScript("OnEnter", function(self)
             local d = self._rowData
             if not d then return end
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            PS.AnchorSideTooltip(GameTooltip, self, mainFrame)
             if d.kind == "zone" then
                 local z = d.zone
                 local zCol = z.isRaid and "|cffff8000" or "|cff38bdf8"
@@ -2478,8 +2525,8 @@ local function BuildBagsTab(parent)
     foot:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -4, 2)
     foot:SetJustifyH("LEFT")
 
-    local VIS = 12
-    local ROW_H = 26
+    local VIS = 10
+    local ROW_H = 29
     local sf = PS.AttachScroll(listBox, VIS * ROW_H, ROW_H, VIS, function() box.RenderRows() end)
     sf:SetPoint("TOPLEFT", listBox, "TOPLEFT", 4, -4)
     sf:SetPoint("BOTTOMRIGHT", listBox, "BOTTOMRIGHT", -4, 4)
@@ -2493,27 +2540,38 @@ local function BuildBagsTab(parent)
         r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         PS.StyleScrollRow(r, (i % 2) == 1)
 
-        r.locTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        r.locTxt:SetPoint("LEFT", r, "LEFT", 6, 0)
-        r.locTxt:SetSize(88, 16)
-        r.locTxt:SetJustifyH("LEFT")
-        if r.locTxt.SetWordWrap then r.locTxt:SetWordWrap(false) end
+        r.icBox = CreateFrame("Frame", nil, r)
+        r.icBox:SetSize(22, 22)
+        r.icBox:SetPoint("LEFT", r, "LEFT", 6, 0)
+        PS.StyleBox(r.icBox, 0.75, false)
+
+        r.ic = r.icBox:CreateTexture(nil, "ARTWORK")
+        r.ic:SetPoint("TOPLEFT", 2, -2)
+        r.ic:SetPoint("BOTTOMRIGHT", -2, 2)
+        r.ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        r.ic:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
 
         r.nameTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        r.nameTxt:SetPoint("LEFT", r.locTxt, "RIGHT", 4, 0)
-        r.nameTxt:SetSize(316, 16)
+        r.nameTxt:SetPoint("LEFT", r.icBox, "RIGHT", 7, 0)
+        r.nameTxt:SetSize(292, 16)
         r.nameTxt:SetJustifyH("LEFT")
         if r.nameTxt.SetWordWrap then r.nameTxt:SetWordWrap(false) end
 
+        r.locTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r.locTxt:SetPoint("LEFT", r.nameTxt, "RIGHT", 6, 0)
+        r.locTxt:SetSize(84, 16)
+        r.locTxt:SetJustifyH("LEFT")
+        if r.locTxt.SetWordWrap then r.locTxt:SetWordWrap(false) end
+
         r.tierTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        r.tierTxt:SetPoint("LEFT", r.nameTxt, "RIGHT", 4, 0)
-        r.tierTxt:SetSize(184, 16)
+        r.tierTxt:SetPoint("LEFT", r.locTxt, "RIGHT", 6, 0)
+        r.tierTxt:SetSize(166, 16)
         r.tierTxt:SetJustifyH("LEFT")
         if r.tierTxt.SetWordWrap then r.tierTxt:SetWordWrap(false) end
 
         r.statTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         r.statTxt:SetPoint("RIGHT", r, "RIGHT", -8, 0)
-        r.statTxt:SetSize(92, 16)
+        r.statTxt:SetSize(88, 16)
         r.statTxt:SetJustifyH("RIGHT")
         if r.statTxt.SetWordWrap then r.statTxt:SetWordWrap(false) end
 
@@ -2554,13 +2612,13 @@ local function BuildBagsTab(parent)
             if not it then return end
             local isInst = (it.primaryZone and it.primaryZone > 0 and AP:IsZoneInstance(it.primaryZone)) and true or false
             local petHint = (it.where == "petloot" and it.dbId) and " | Alt+ЛКМ: забрать в сумку" or ((it.where == "itembank" and it.guid) and " | Alt+ЛКМ: забрать из Банка вещей" or "")
-            local blHint = " | ПКМ: вкл/выкл ЧС"
+            local blHint = " | ПКМ: скрыть в ЧС"
             local exLine = it.needsForgeUpgrade
                 and string.format("В наличии (%s): тир %s | нужна ковка до 90%% (ост. +%d стат)",
                     FormatLocation(it.where), it.instanceTierName or "?", it.remainStats or 0)
                 or string.format("В наличии (%s): тир %s -> +%d%% (+%d стат сейчас)",
                     FormatLocation(it.where), it.instanceTierName or "?", it.gainNowPct or 0, it.gainNowStats or 0)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            PS.AnchorSideTooltip(GameTooltip, self, mainFrame)
             AP:BuildItemTooltip(GameTooltip, it.itemId, {
                 sfx = it.sfx,
                 link = it.link,
@@ -2591,7 +2649,22 @@ local function BuildBagsTab(parent)
             else
                 r._item = it
                 r:Show()
-                r.locTxt:SetText("[" .. FormatLocation(it.where) .. "]")
+                if r.ic then
+                    local tex = (it.itemId and type(GetItemIcon) == "function" and GetItemIcon(it.itemId))
+                        or (it.link and type(GetItemInfo) == "function" and select(10, GetItemInfo(it.link)))
+                        or (it.itemId and type(GetItemInfo) == "function" and select(10, GetItemInfo(it.itemId)))
+                        or "Interface\\Icons\\INV_Misc_QuestionMark"
+                    r.ic:SetTexture(tex)
+                end
+                if r.icBox and ITEM_QUALITY_COLORS then
+                    local qc = ITEM_QUALITY_COLORS[it.quality or 2]
+                    if qc then
+                        r.icBox:SetBackdropBorderColor(qc.r, qc.g, qc.b, 0.52)
+                    else
+                        r.icBox:SetBackdropBorderColor(0.45, 0.40, 0.30, 0.35)
+                    end
+                end
+                r.locTxt:SetText(FormatLocation(it.where))
                 local dTag = (AP.GetItemDiffTag and it.primaryZone) and AP:GetItemDiffTag(it.itemId, it.primaryZone, it.diffMask, false) or ""
                 local dStr = (dTag ~= "") and ("|cff94a3b8[" .. dTag .. "]|r ") or ""
                 local bl = it.isBlacklisted and " |cffff5050[ЧС]|r" or ""
@@ -2670,8 +2743,8 @@ local function BuildBagsTab(parent)
         local putOn = (AP:GetSetting("ibAutoPut") == true)
         PS.PaintBtn(ibPutBtn, putOn and "green" or "dark")
         ibPutBtn.label:SetText("Автосклад в банк: " .. (putOn and "ВКЛ" or "ВЫКЛ"))
-        foot:SetText(string.format("|cffb0a080Готово: %d (|cff40ff40+%d стат|r|cffb0a080) | На ковку: %d (|cffffd200+%d|r|cffb0a080) | Сборщик: %d | ЧС: %d|r",
-            readyCnt, totGain, forgeCnt, totForge, petCnt, blCnt))
+        foot:SetText(string.format("|cffb0a080Надеть сейчас: |cff40ff40%d|r (+%d стат) | Ковка: |cffffd200%d|r | Сборщик: %d | ЧС: %d  |cff7c899e(ЛКМ: Путеводитель, ПКМ: в ЧС)|r",
+            readyCnt, totGain, forgeCnt, petCnt, blCnt))
     end
 
     return box
@@ -2886,7 +2959,7 @@ local function BuildSetsTab(parent)
         r:SetScript("OnEnter", function(self)
             local it = self._slot
             if not it then return end
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            PS.AnchorSideTooltip(GameTooltip, self, mainFrame)
             local exLine = it.owned
                 and string.format("У вас (%s): ковка %s", FormatLocation(it.owned.where), (AP.TIER_NAMES and AP.TIER_NAMES[it.ownedForge or 0]) or "Обычный")
                 or "Предмета пока нет в сумках/банке"
@@ -2915,7 +2988,14 @@ local function BuildSetsTab(parent)
                 r._grp = g
                 r:Show()
                 local sel = (g.key == box.selectedKey)
-                PS.StyleBox(r, sel and 0.65 or ((i % 2) == 1 and 0.42 or 0.25), sel)
+                r:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+                if sel then
+                    r:SetBackdropColor(0.18, 0.14, 0.08, 0.85)
+                    r:SetBackdropBorderColor(0.84, 0.68, 0.30, 0.55)
+                else
+                    r:SetBackdropColor(0.055, 0.06, 0.08, (i % 2) == 1 and 0.42 or 0.22)
+                    r:SetBackdropBorderColor(0.42, 0.38, 0.30, 0.14)
+                end
                 local facTag = (g.fac == "A" and "|cff38bdf8[А]|r ") or (g.fac == "H" and "|cffff6060[О]|r ") or ""
                 local ilv = (g.gradeIlvl and g.gradeIlvl > 0) and (" (" .. g.gradeIlvl .. ")") or ""
                 r.tTxt:SetText(facTag .. "|cffffd200" .. g.gradeLabel .. "|r" .. ilv .. " - " .. g.role)
@@ -2957,7 +3037,15 @@ local function BuildSetsTab(parent)
             else
                 r._slot = it
                 r:Show()
-                r.ic:SetTexture(it.tex or "Interface\\Icons\\INV_Misc_QuestionMark")
+                local tex = it.tex
+                    or (it.eid and type(GetItemIcon) == "function" and GetItemIcon(it.eid))
+                    or (it.eid and type(GetItemInfo) == "function" and select(10, GetItemInfo(it.eid)))
+                    or "Interface\\Icons\\INV_Misc_QuestionMark"
+                r.ic:SetTexture(tex)
+                if r.icBox and ITEM_QUALITY_COLORS then
+                    local qc = ITEM_QUALITY_COLORS[it.quality or 4]
+                    if qc then r.icBox:SetBackdropBorderColor(qc.r, qc.g, qc.b, 0.50) end
+                end
                 r.nameTxt:SetText("|cff94a3b8[" .. it.slotLabel .. "]|r " .. ShortItemLink(it.eid, it.name, it.quality))
                 if it.isCompleted then
                     r.progTxt:SetText("|cff40ff40Поглощение: Титанический (90%)|r")
@@ -3403,7 +3491,7 @@ local function CreateMainWindow()
     PS.StyleClose(closeBtn, 24)
     closeBtn:SetScript("OnClick", function() f:Hide() end)
 
-    f.claimBtn = PS.MakeBtn(f, 86, 22, "Вехи", "dark")
+    f.claimBtn = PS.MakeBtn(f, 80, 22, "Вехи", "dark")
     PS.AttachBtnIcon(f.claimBtn, "ii_perks", "Interface\\Icons\\Achievement_General_StayClassy", 13)
     f.claimBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
     f.claimBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -3465,7 +3553,7 @@ local function CreateMainWindow()
     end)
     f.claimBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    f.ejBtn = PS.MakeBtn(f, 114, 22, "Путеводитель", "dark")
+    f.ejBtn = PS.MakeBtn(f, 108, 22, "Путеводитель", "dark")
     PS.AttachBtnIcon(f.ejBtn, "ii_faq", "Interface\\Icons\\INV_Misc_Book_11", 13)
     f.ejBtn:SetPoint("RIGHT", f.claimBtn, "LEFT", -4, 0)
     f.ejBtn:SetScript("OnClick", function()
@@ -3483,7 +3571,7 @@ local function CreateMainWindow()
     end)
     f.ejBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    f.atlasBtn = PS.MakeBtn(f, 76, 22, "Атлас", "dark")
+    f.atlasBtn = PS.MakeBtn(f, 70, 22, "Атлас", "dark")
     PS.AttachBtnIcon(f.atlasBtn, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 13)
     f.atlasBtn:SetPoint("RIGHT", f.ejBtn, "LEFT", -4, 0)
     f.atlasBtn:SetScript("OnClick", function() AP:OpenAtlas() end)
@@ -3495,7 +3583,7 @@ local function CreateMainWindow()
     end)
     f.atlasBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    f.talBtn = PS.MakeBtn(f, 94, 22, "Талориан", "green")
+    f.talBtn = PS.MakeBtn(f, 88, 22, "Талориан", "green")
     PS.AttachBtnIcon(f.talBtn, "hi_qnav_s", "Interface\\Icons\\Spell_Arcane_TeleportMoonglade", 13)
     f.talBtn:SetPoint("RIGHT", f.atlasBtn, "LEFT", -4, 0)
     f.talBtn:SetScript("OnClick", function() AP:OpenTalorianUI() end)
@@ -3508,52 +3596,67 @@ local function CreateMainWindow()
     f.talBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     local tabDefs = {
-        { key = "top", label = "Топ инстов", w = 108 },
-        { key = "summary", label = "Обзор и Дары", w = 122, blockKey = "blkTabSummary" },
-        { key = "bags", label = "Сумки и Ковка", w = 130, blockKey = "blkTabBags" },
-        { key = "sets", label = "Сеты T9 / T10", w = 124, blockKey = "blkTabSets" },
-        { key = "settings", label = "Настройки", w = 104 },
-        { key = "server", label = "События и Боссы", w = 131, blockKey = "blkTabServer" },
+        { key = "top", label = "Топ инстов", w = 120, tip = "Показывает, в каком рейде или подземелье больше всего новых или недокованных вещей." },
+        { key = "summary", label = "Обзор и Дары", w = 120, blockKey = "blkTabSummary", tip = "Общий прогресс коллекции, награды вех, формулы опыта и ваши запасы пыли." },
+        { key = "bags", label = "Сумки и Ковка", w = 120, blockKey = "blkTabBags", tip = "Все еще не поглощенные и недокованные вещи из сумок, банка, Сборщика и гильдбанка." },
+        { key = "sets", label = "Сеты T9 / T10", w = 120, blockKey = "blkTabSets", tip = "Наглядная таблица комплектов T9 и T10: сразу видно, каких кусков не хватает." },
+        { key = "settings", label = "Настройки", w = 120, tip = "Включение/отключение лишних блоков интерфейса, виджетов и мастер настройки." },
+        { key = "server", label = "События и Боссы", w = 120, blockKey = "blkTabServer", tip = "Настройки автопоглощения, автопродажи, Банка вещей и таймеры мировых боссов." },
     }
     f.tabDefs = tabDefs
     f.tabBtns = {}
     f.tabPanels = {}
-    local tx = 18
     for _, td in ipairs(tabDefs) do
         local tb = PS.MakeBtn(f, td.w, 26, td.label, "dark")
-        tb:SetPoint("TOPLEFT", f, "TOPLEFT", tx, -58)
-        tx = tx + td.w + 5
         tb:SetScript("OnClick", function() AP:OpenUI(td.key) end)
+        if td.tip then
+            tb:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+                GameTooltip:SetText("|cffffd200" .. td.label .. "|r")
+                GameTooltip:AddLine(td.tip, 0.92, 0.94, 0.97, true)
+                GameTooltip:Show()
+            end)
+            tb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        end
         f.tabBtns[td.key] = tb
     end
 
     local tabDiv = f:CreateTexture(nil, "ARTWORK")
     tabDiv:SetTexture("Interface\\Buttons\\WHITE8X8")
-    tabDiv:SetVertexColor(0.95, 0.78, 0.28, 0.22)
+    tabDiv:SetVertexColor(0.95, 0.78, 0.28, 0.18)
     tabDiv:SetHeight(1)
     tabDiv:SetPoint("TOPLEFT", f, "TOPLEFT", 18, -87)
     tabDiv:SetPoint("TOPRIGHT", f, "TOPRIGHT", -18, -87)
 
     function f.RelayoutTabs()
-        local xPos = 18
+        local visTabs = {}
         local activeVis = false
         for _, td in ipairs(tabDefs) do
             local btn = f.tabBtns[td.key]
             local vis = (not td.blockKey) or (type(AP.IsBlockEnabled) ~= "function") or AP:IsBlockEnabled(td.blockKey)
             if vis then
-                btn:ClearAllPoints()
-                btn:SetPoint("TOPLEFT", f, "TOPLEFT", xPos, -58)
-                btn:Show()
-                xPos = xPos + td.w + 5
+                visTabs[#visTabs + 1] = btn
                 if f.activeTab == td.key then activeVis = true end
             else
                 btn:Hide()
             end
         end
+        local nVis = math.max(1, #visTabs)
+        local gap = 5
+        local tw = math.floor((744 - (nVis - 1) * gap) / nVis)
+        local xPos = 18
+        for _, btn in ipairs(visTabs) do
+            btn:SetSize(tw, 26)
+            btn:ClearAllPoints()
+            btn:SetPoint("TOPLEFT", f, "TOPLEFT", xPos, -58)
+            btn:Show()
+            xPos = xPos + tw + gap
+        end
         if not activeVis then
             f.activeTab = "top"
         end
     end
+    f.RelayoutTabs()
 
     local content = CreateFrame("Frame", nil, f)
     content:SetPoint("TOPLEFT", f, "TOPLEFT", 18, -92)
