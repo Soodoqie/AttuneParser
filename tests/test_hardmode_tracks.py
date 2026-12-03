@@ -3860,6 +3860,13 @@ def run_ui_overhaul_tests(include_talorian=True):
     local med = AttuneParser.Skin.MakeMedallion(UIParent, 28, "ii_attune", "FALLBACK", true)
     assert(med and med.icon and not med._ring,
         "MakeMedallion with PrimeHub art must not double-wrap inside slot_ring!")
+    AttuneParser:OpenUI("bags")
+    local apF2 = _G.AttuneParserFrame
+    assert(apF2 and apF2._psBg and apF2._psHeadLine and apF2.tabBtns.bags._psP3,
+        "With PrimeHub+PrimeBG textures, AttuneParserFrame must use bg_scene + Slice3 tabs!")
+    assert(apF2.tabPanels.bags.rows[1]._psRowBg and apF2.tabPanels.bags.rows[1]._psRowHov,
+        "With PrimeBG textures, list rows must use sculpted Slice3 row & row_hover!")
+    assert(apF2.tabPanels.top.searchEdit == nil or apF2.tabPanels.top, "Top panel intact")
     ''')
     if include_talorian:
         lua_ph.execute(r'''
@@ -3874,6 +3881,14 @@ def run_ui_overhaul_tests(include_talorian=True):
         local tmed = TalorianTP.Skin.MakeMedallion(UIParent, 28, "hi_qnav", "FALLBACK", true)
         assert(tmed and tmed.icon and not tmed._ring,
             "TalorianTP MakeMedallion with PrimeHub art must not double-wrap inside slot_ring!")
+        TalorianTP:OpenUI()
+        local ui2 = _G.TalorianMainFrame
+        assert(ui2 and ui2._psBg and ui2.tabs[1]._psP3 and ui2.destButtons[1]._psRowBg,
+            "With PrimeHub+PrimeBG textures, TalorianMainFrame must use bg_scene, Slice3 tabs & Slice3 raid cards!")
+        TalorianTP_ToggleAnalysisWindow()
+        local af2 = _G.TalorianAnalysisFrame
+        assert(af2 and af2._psBg and af2.zoneRows[1]._psRowBg and af2.searchEdit._psInBg,
+            "With PrimeHub+PrimeBG textures, Explorer must use bg_scene, Slice3 zone cards & Slice3 search input!")
         ''')
     print("SUITE 26 UI OVERHAUL: PASSED (include_talorian=" + str(include_talorian) + ")")
 
