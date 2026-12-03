@@ -198,20 +198,20 @@ do
     end
     function PS.StyleBox(f, aBg, goldBorder)
         if not f then return end
-        local alphaBg = aBg or 0.62
+        local alphaBg = aBg or 0.56
         f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-        f:SetBackdropColor(0.03, 0.035, 0.045, alphaBg)
+        f:SetBackdropColor(0.025, 0.030, 0.042, alphaBg)
         if goldBorder then
-            f:SetBackdropBorderColor(0.82, 0.66, 0.28, 0.42)
+            f:SetBackdropBorderColor(0.84, 0.68, 0.30, 0.32)
         else
-            f:SetBackdropBorderColor(0.56, 0.46, 0.25, 0.22)
+            f:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.13)
         end
         if alphaBg >= 0.25 and PS.CheckPrimeTex("panel") and not f._psPanel then
             local p = f:CreateTexture(nil, "BACKGROUND")
             p:SetPoint("TOPLEFT", 1, -1)
             p:SetPoint("BOTTOMRIGHT", -1, 1)
             p:SetTexture(PRIME_TEX_DIR .. "panel")
-            p:SetAlpha(math.min(0.82, alphaBg))
+            p:SetAlpha(math.min(0.68, alphaBg))
             f._psPanel = p
         end
     end
@@ -445,11 +445,29 @@ do
         if PS.CheckPbgTex("row") and PS.CheckPbgTex("row_hover") then
             r:SetBackdrop(nil)
             local h = (r.GetHeight and r:GetHeight()) or 28
+            local flat = r:CreateTexture(nil, "BACKGROUND")
+            flat:SetPoint("TOPLEFT", 1, -1)
+            flat:SetPoint("BOTTOMRIGHT", -1, 1)
+            flat:SetTexture(WHITE)
+            flat:SetVertexColor(0.055, 0.062, 0.085, isOdd and 0.44 or 0.16)
+            r._psFlatBg = flat
+
+            local sep = r:CreateTexture(nil, "BORDER")
+            sep:SetHeight(1)
+            sep:SetPoint("BOTTOMLEFT", 8, 0)
+            sep:SetPoint("BOTTOMRIGHT", -8, 0)
+            sep:SetTexture(WHITE)
+            sep:SetVertexColor(0.42, 0.46, 0.56, 0.10)
+            r._psSep = sep
+
             local bg3 = PS.MakeSlice3(r, PBG_TEX_DIR .. "row", "BACKGROUND", h, 0.25)
-            bg3:SetAlpha(isOdd and 0.90 or 0.72)
+            bg3:SetVertexColor(0.30, 0.33, 0.40)
+            bg3:SetAlpha(isOdd and 0.18 or 0.10)
             r._psRowBg = bg3
+
             local hv3 = PS.MakeSlice3(r, PBG_TEX_DIR .. "row_hover", "HIGHLIGHT", h, 0.25)
-            hv3:SetAlpha(0.55)
+            hv3:SetVertexColor(0.95, 0.78, 0.36)
+            hv3:SetAlpha(0.32)
             r._psRowHov = hv3
         elseif PS.CheckPrimeTex("panel") then
             r:SetBackdrop({ bgFile = WHITE })
@@ -517,18 +535,37 @@ do
     function PS.AnchorSideTooltip(tt, row, winFrame)
         if not tt or not row then return end
         local wf = winFrame
+        if tt.SetClampedToScreen then tt:SetClampedToScreen(true) end
         local scrRight = (UIParent and UIParent.GetRight and UIParent:GetRight()) or 1024
         local wRight = (wf and wf.GetRight and wf:GetRight())
         local wLeft = (wf and wf.GetLeft and wf:GetLeft())
-        if wRight and wLeft and wf.GetTop then
+        local wTop = (wf and wf.GetTop and wf:GetTop())
+        if wRight and wLeft and wTop then
             tt:SetOwner(row, "ANCHOR_NONE")
             tt:ClearAllPoints()
-            if (scrRight - wRight) >= 310 then
-                tt:SetPoint("TOPLEFT", wf, "TOPRIGHT", 6, -32)
-            elseif wLeft >= 310 then
-                tt:SetPoint("TOPRIGHT", wf, "TOPLEFT", -6, -32)
+            local scrTop = (UIParent and UIParent.GetTop and UIParent:GetTop()) or wTop
+            local minSafeY = scrTop - 135
+            local rTop = row and row.GetTop and row:GetTop()
+            local rBot = row and row.GetBottom and row:GetBottom()
+            local wBot = wf.GetBottom and wf:GetBottom()
+            local targetY = rTop and math.min(rTop + 16, minSafeY) or math.min(wTop - 48, minSafeY)
+            local dy = math.min(-44, targetY - wTop)
+            if (scrRight - wRight) >= 290 then
+                tt:SetPoint("TOPLEFT", wf, "TOPRIGHT", 8, dy)
+            elseif wLeft >= 290 then
+                tt:SetPoint("TOPRIGHT", wf, "TOPLEFT", -8, dy)
             else
-                tt:SetPoint("TOPRIGHT", wf, "TOPRIGHT", -8, -42)
+                -- На компактных экранах выводим под/над строкой ниже полосы бафов
+                local rMid = rTop and rBot and ((rTop + rBot) * 0.5)
+                local wMid = wBot and ((wTop + wBot) * 0.5)
+                if rMid and wMid and rMid < wMid then
+                    local dyUp = (rTop + 6) - wTop
+                    tt:SetPoint("BOTTOMRIGHT", wf, "TOPRIGHT", -22, dyUp)
+                else
+                    local rowOff = rBot and ((rBot - 6) - wTop) or dy
+                    local dyDown = math.min(-152, math.min(minSafeY - wTop, rowOff))
+                    tt:SetPoint("TOPRIGHT", wf, "TOPRIGHT", -22, dyDown)
+                end
             end
         else
             tt:SetOwner(row, "ANCHOR_RIGHT")
@@ -1052,12 +1089,12 @@ local function RefreshHeaderAndFooter()
         talLoaded = (AP._talorianBridge ~= nil) or (type(rawget(_G, "TalorianTP")) == "table")
         talTtpOn = not (type(_G.TalorianTP_DB) == "table" and _G.TalorianTP_DB.enabled == false)
     end
-    local talStr = talActive and "|cff40ff40Талориан: подключен|r"
-        or (talOff and "|cff94a3b8Талориан: Выкл|r"
-        or ((talLoaded and not talTtpOn) and "|cffffd200Талориан: Выкл (в /ttp)|r" or "|cff94a3b8Автономный режим|r"))
+    local talStr = talActive and "|cff4ade80Талориан: подключен|r"
+        or (talOff and "|cff64748bТалориан: Выкл|r"
+        or ((talLoaded and not talTtpOn) and "|cfffbbf24Талориан: Выкл (/ttp)|r" or "|cff64748bАвтономный режим|r"))
 
-    local gStr = gift.active and ("|cffa855f7" .. (gift.name or "Дар") .. "|r (" .. (gift.remText or "?") .. ")") or "|cff94a3b8Дар дня не активен|r"
-    mainFrame.subText:SetText(string.format("v%s | В базе: %d предм. | %s | %s", tostring(AP.VERSION), tonumber(bi.items) or 0, gStr, talStr))
+    local gStr = gift.active and ("|cffa855f7" .. (gift.name or "Дар") .. "|r |cff94a3b8(" .. (gift.remText or "?") .. ")|r") or "|cff64748bБез дара дня|r"
+    mainFrame.subText:SetText(string.format("%s  |cff475569·|r  %s  |cff475569·|r  |cff64748b%d предм.|r", gStr, talStr, tonumber(bi.items) or 0))
 
     local showHeaderLinks = (type(AP.IsBlockEnabled) ~= "function") or AP:IsBlockEnabled("blkHeaderLinks")
     if showHeaderLinks then
@@ -1176,7 +1213,11 @@ end
 
 local DIFF_NAMES_4 = { [1] = "10 об", [2] = "25 об", [3] = "10 гер", [4] = "25 гер" }
 local DIFF_NAMES_2R = { [1] = "10 об", [2] = "25 об" }
-local DIFF_NAMES_2D = { [1] = "Обыч.", [2] = "Героич." }
+local DIFF_NAMES_2D = { [1] = "Об", [2] = "Гер" }
+
+local function IsHeroicDiff(d, maxD, isRaid)
+    return (d >= 3) or (maxD == 2 and not isRaid and d == 2)
+end
 
 local function FormatTopDiffLabel(diffF, kindF)
     if not diffF or diffF <= 0 then return "Все" end
@@ -1189,14 +1230,15 @@ end
 local function FormatZoneSubline(z, diffF)
     local kindTxt = z.isRaid and "|cffff8000Рейд|r" or "|cff38bdf8Данж|r"
     local eraTxt = (z.exp == 3 and "WotLK") or (z.exp == 2 and "TBC") or (z.exp == 1 and "Classic") or ""
-    local prefix = (eraTxt ~= "") and (kindTxt .. " |cff94a3b8(" .. eraTxt .. ")|r") or kindTxt
+    local prefix = (eraTxt ~= "") and (kindTxt .. " |cff64748b· " .. eraTxt .. "|r") or kindTxt
     if diffF and diffF > 0 then
         local maxD = z.maxDiffs or 4
         local dLbl = (maxD == 4 and DIFF_NAMES_4[diffF]) or (z.isRaid and DIFF_NAMES_2R[diffF]) or DIFF_NAMES_2D[diffF] or DIFF_NAMES_4[diffF] or "?"
-        return prefix .. " |cff94a3b8- " .. dLbl .. "|r"
+        local col = IsHeroicDiff(diffF, maxD, z.isRaid) and "|cfffbbf24" or "|cff7dd3fc"
+        return prefix .. " |cff475569·|r " .. col .. dLbl .. "|r"
     end
     if z.isSingleDiff or not z.byDiff then
-        return prefix .. " |cff64748b- 1 сложность|r"
+        return prefix
     end
     local maxD = z.maxDiffs or 4
     local parts = {}
@@ -1205,12 +1247,12 @@ local function FormatZoneSubline(z, diffF)
         local rem = bd and ((bd.newCount or 0) + (bd.forgeCount or 0)) or 0
         if rem > 0 then
             local lbl = (maxD == 4 and DIFF_NAMES_4[d]) or (z.isRaid and DIFF_NAMES_2R[d]) or DIFF_NAMES_2D[d] or tostring(d)
-            local col = (d >= 3 or (maxD == 2 and not z.isRaid and d == 2)) and "|cffffd200" or "|cff94a3b8"
-            table.insert(parts, col .. lbl .. ":" .. rem .. "|r")
+            local col = IsHeroicDiff(d, maxD, z.isRaid) and "|cfffbbf24" or "|cff7dd3fc"
+            table.insert(parts, col .. lbl .. "|r |cffcbd5e1" .. rem .. "|r")
         end
     end
     if #parts == 0 then return prefix end
-    return prefix .. " | " .. table.concat(parts, " ")
+    return prefix .. "  " .. table.concat(parts, "  ")
 end
 
 local function UpdateRowProgressBar(r, done, total)
@@ -1256,7 +1298,9 @@ local function CreateTopRow(sf, i)
     r.icBox = CreateFrame("Frame", nil, r)
     r.icBox:SetSize(28, 28)
     r.icBox:SetPoint("LEFT", r.idxTxt, "RIGHT", 4, 0)
-    PS.StyleBox(r.icBox, 0.75, false)
+    r.icBox:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    r.icBox:SetBackdropColor(0.02, 0.025, 0.035, 0.85)
+    r.icBox:SetBackdropBorderColor(0.45, 0.48, 0.56, 0.24)
     r.ic = r.icBox:CreateTexture(nil, "ARTWORK")
     r.ic:SetPoint("TOPLEFT", 2, -2)
     r.ic:SetPoint("BOTTOMRIGHT", -2, 2)
@@ -1284,9 +1328,11 @@ local function CreateTopRow(sf, i)
     if r.cntTxt.SetWordWrap then r.cntTxt:SetWordWrap(false) end
 
     r.progBg = CreateFrame("Frame", nil, r)
-    r.progBg:SetPoint("TOPLEFT", r.cntTxt, "BOTTOMLEFT", 0, -2)
-    r.progBg:SetSize(172, 12)
-    PS.StyleBox(r.progBg, 0.78, false)
+    r.progBg:SetPoint("TOPLEFT", r.cntTxt, "BOTTOMLEFT", 0, -3)
+    r.progBg:SetSize(172, 11)
+    r.progBg:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    r.progBg:SetBackdropColor(0.02, 0.025, 0.035, 0.86)
+    r.progBg:SetBackdropBorderColor(0.32, 0.35, 0.44, 0.22)
 
     r.progFill = r.progBg:CreateTexture(nil, "ARTWORK")
     r.progFill:SetPoint("TOPLEFT", r.progBg, "TOPLEFT", 1, -1)
@@ -1396,36 +1442,36 @@ local function RenderTopRow(r, rankIdx, d, topMode, diffF, talActive)
             r.ic:SetTexture(icPath)
         end
         if z.isLocked then
-            r.icBox:SetBackdropBorderColor(0.85, 0.30, 0.30, 0.48)
+            r.icBox:SetBackdropBorderColor(0.85, 0.30, 0.30, 0.42)
         elseif z.isRaid then
-            r.icBox:SetBackdropBorderColor(0.90, 0.52, 0.20, 0.45)
+            r.icBox:SetBackdropBorderColor(0.90, 0.52, 0.20, 0.30)
         else
-            r.icBox:SetBackdropBorderColor(0.28, 0.68, 0.90, 0.45)
+            r.icBox:SetBackdropBorderColor(0.28, 0.68, 0.90, 0.30)
         end
 
         local nameCol = z.isRaid and "|cffff9030" or "|cff60c8fa"
         local cdTag = z.isLocked and " |cffff5050[КД]|r" or ""
-        local ownTag = (d.ownedCount and d.ownedCount > 0) and (" |cff40ff40[Есть: " .. d.ownedCount .. "]|r") or ""
+        local ownTag = (d.ownedCount and d.ownedCount > 0) and (" |cff4ade80[Есть " .. d.ownedCount .. "]|r") or ""
         r.nameTxt:SetText(nameCol .. (z.zoneName or "?") .. "|r" .. cdTag .. ownTag)
         local matchSuffix = (d.matchCount and d.matchCount > 0)
-            and string.format(" | |cff38bdf8Совп: %d (%s)|r", d.matchCount, tostring(d.matchItemName or "?"))
+            and string.format(" |cff475569·|r |cff38bdf8Совп: %d (%s)|r", d.matchCount, tostring(d.matchItemName or "?"))
             or ""
         r.subTxt:SetText(FormatZoneSubline(z, diffF) .. matchSuffix)
 
         if topMode == "forge" or topMode == "wednesday" then
             local fb = z.forgeByTier or {}
             local tParts = {}
-            if (fb[0] or 0) > 0 then table.insert(tParts, "|cffa335eeОб:" .. fb[0] .. "|r") end
-            if (fb[1] or 0) > 0 then table.insert(tParts, "|cffff8000Эп:" .. fb[1] .. "|r") end
-            if (fb[2] or 0) > 0 then table.insert(tParts, "|cff38bdf8Лг:" .. fb[2] .. "|r") end
-            local tStr = (#tParts > 0) and (" | " .. table.concat(tParts, " ")) or ""
-            r.cntTxt:SetText(string.format("|cffffd200Ковка: %d|r%s", z.forgeCount or 0, tStr))
-            r.statTxt:SetText("|cffffd200+" .. FormatShortStat(z.forgeRemainStats or 0) .. "|r")
+            if (fb[0] or 0) > 0 then table.insert(tParts, "|cffc084fcОб " .. fb[0] .. "|r") end
+            if (fb[1] or 0) > 0 then table.insert(tParts, "|cffff8000Эп " .. fb[1] .. "|r") end
+            if (fb[2] or 0) > 0 then table.insert(tParts, "|cff38bdf8Лг " .. fb[2] .. "|r") end
+            local tStr = (#tParts > 0) and ("  " .. table.concat(tParts, " ")) or ""
+            r.cntTxt:SetText(string.format("|cfffbbf24Ковка %d|r%s", z.forgeCount or 0, tStr))
+            r.statTxt:SetText("|cfffbbf24+" .. FormatShortStat(z.forgeRemainStats or 0) .. "|r")
         else
-            local nrNote = ((z.noReqCount or 0) > 0) and (" |cff94a3b8| 1у:" .. z.noReqCount .. "|r") or ""
-            r.cntTxt:SetText(string.format("|cff40ff40Нов: %d|r |cffffd200Ков: %d|r%s",
+            local nrNote = ((z.noReqCount or 0) > 0) and ("  |cff94a3b81у·" .. z.noReqCount .. "|r") or ""
+            r.cntTxt:SetText(string.format("|cff4ade80Нов. %d|r  |cfffbbf24Ков. %d|r%s",
                 z.newCount or 0, z.forgeCount or 0, nrNote))
-            r.statTxt:SetText("|cff40ff40+" .. FormatShortStat(z.newMaxStats or 0) .. "|r")
+            r.statTxt:SetText("|cff4ade80+" .. FormatShortStat(z.newMaxStats or 0) .. "|r")
         end
         UpdateRowProgressBar(r, z.completedCount, z.totalPool)
 
@@ -1488,7 +1534,14 @@ local function BuildTopTab(parent)
     filterBar:SetPoint("TOPLEFT", box, "TOPLEFT", 0, 0)
     filterBar:SetPoint("TOPRIGHT", box, "TOPRIGHT", 0, 0)
     filterBar:SetHeight(58)
-    PS.StyleBox(filterBar, 0.50, false)
+    filterBar:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
+    filterBar:SetBackdropColor(0.032, 0.036, 0.048, 0.42)
+    local fbLine = filterBar:CreateTexture(nil, "BORDER")
+    fbLine:SetHeight(1)
+    fbLine:SetPoint("BOTTOMLEFT", 6, 0)
+    fbLine:SetPoint("BOTTOMRIGHT", -6, 0)
+    fbLine:SetTexture("Interface\\Buttons\\WHITE8X8")
+    fbLine:SetVertexColor(0.62, 0.52, 0.28, 0.16)
 
     -- Строка 1: Режимы + Обхват + Обновить + Сброс
     local modeDefs = {
@@ -1695,6 +1748,15 @@ local function BuildTopTab(parent)
     searchWrap:SetPoint("RIGHT", filterBar, "RIGHT", -6, 0)
     searchWrap:SetHeight(20)
     PS.StyleInput(searchWrap)
+    if searchWrap._psInBg then
+        searchWrap._psInBg:SetVertexColor(0.34, 0.38, 0.46)
+        searchWrap._psInBg:SetAlpha(0.32)
+    end
+    if searchWrap.SetBackdrop then
+        searchWrap:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        searchWrap:SetBackdropColor(0.025, 0.030, 0.042, 0.78)
+        searchWrap:SetBackdropBorderColor(0.42, 0.46, 0.56, 0.20)
+    end
 
     local searchEdit = CreateFrame("EditBox", "AttuneParserTopSearchBox", searchWrap)
     searchEdit:SetAllPoints(searchWrap)
@@ -1763,9 +1825,11 @@ local function BuildTopTab(parent)
     end)
 
     local listBox = CreateFrame("Frame", nil, box)
-    listBox:SetPoint("TOPLEFT", filterBar, "BOTTOMLEFT", 0, -6)
+    listBox:SetPoint("TOPLEFT", filterBar, "BOTTOMLEFT", 0, -4)
     listBox:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", 0, 20)
-    PS.StyleBox(listBox, 0.36, false)
+    listBox:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    listBox:SetBackdropColor(0.022, 0.026, 0.036, 0.24)
+    listBox:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.09)
 
     local statusFoot = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     statusFoot:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 4, 3)
@@ -1870,56 +1934,68 @@ local function BuildTopTab(parent)
             if d.kind == "zone" then
                 local z = d.zone
                 local zCol = z.isRaid and "|cffff8000" or "|cff38bdf8"
-                GameTooltip:SetText(zCol .. (z.zoneName or "?") .. "|r")
+                local eraTxt = (z.exp == 3 and "WotLK") or (z.exp == 2 and "TBC") or (z.exp == 1 and "Classic") or ""
                 local pct = (z.totalPool and z.totalPool > 0) and math.floor(((z.completedCount or 0) / z.totalPool) * 100 + 0.5) or 0
-                GameTooltip:AddLine(string.format("%s | Прогресс: %d%% (%d/%d) | %s",
-                    z.isRaid and "Рейд" or "Подземелье",
-                    pct, z.completedCount or 0, z.totalPool or 0,
-                    z.isLocked and "|cffff5050Есть КД|r" or "|cff40ff40Свободно (без КД)|r"
-                ), 0.9, 0.9, 0.9)
+                GameTooltip:SetText(zCol .. (z.zoneName or "?") .. "|r")
+                local metaLeft = (z.isRaid and "Рейд" or "Подземелье")
+                    .. (eraTxt ~= "" and (" · " .. eraTxt) or "")
+                    .. string.format("  |cffe2e8f0%d%%|r |cff94a3b8(%d/%d)|r", pct, z.completedCount or 0, z.totalPool or 0)
+                local cdRight = z.isLocked and "|cfff87171Есть КД|r" or "|cff4ade80Свободно (без КД)|r"
+                GameTooltip:AddDoubleLine(metaLeft, cdRight, 0.78, 0.83, 0.90, 1, 1, 1)
+
                 GameTooltip:AddLine(" ")
-                GameTooltip:AddLine(string.format("Новых вещей: |cff40ff40%d|r (сразу +%d, макс +%d стат)",
-                    z.newCount or 0, z.newImmediateStats or 0, z.newMaxStats or 0), 1, 1, 1)
-                GameTooltip:AddLine(string.format("До Титана 90%% (Ковка): |cffffd200%d|r (ост. +%d стат)",
-                    z.forgeCount or 0, z.forgeRemainStats or 0), 1, 1, 1)
+                GameTooltip:AddDoubleLine("Новых вещей", string.format("|cff4ade80%d|r  |cff94a3b8(сразу +%d, макс +%d стат)|r",
+                    z.newCount or 0, z.newImmediateStats or 0, z.newMaxStats or 0), 0.78, 0.82, 0.88, 1, 1, 1)
+                GameTooltip:AddDoubleLine("До Титана 90%", string.format("|cfffbbf24%d ковка|r  |cff94a3b8(ост. +%d стат)|r",
+                    z.forgeCount or 0, z.forgeRemainStats or 0), 0.78, 0.82, 0.88, 1, 1, 1)
+
                 local fb = z.forgeByTier or {}
                 if (fb[0] or 0) + (fb[1] or 0) + (fb[2] or 0) > 0 then
-                    GameTooltip:AddLine(string.format("  Разбивка ковки: Обычный=%d, Эпический=%d, Легендарный=%d",
-                        fb[0] or 0, fb[1] or 0, fb[2] or 0), 0.85, 0.82, 0.72)
+                    local fParts = {}
+                    if (fb[0] or 0) > 0 then table.insert(fParts, "|cffffffffОбыч. " .. fb[0] .. "|r") end
+                    if (fb[1] or 0) > 0 then table.insert(fParts, "|cffc084fcЭпик " .. fb[1] .. "|r") end
+                    if (fb[2] or 0) > 0 then table.insert(fParts, "|cfffbbf24Лег. " .. fb[2] .. "|r") end
+                    GameTooltip:AddDoubleLine("Тиры ковки", table.concat(fParts, "  |cff475569·|r  "), 0.65, 0.70, 0.78, 1, 1, 1)
                 end
-                if z.byDiff and type(z.byDiff) == "table" then
-                    local hasDiff = false
+
+                if z.byDiff and type(z.byDiff) == "table" and not z.isSingleDiff then
                     local maxD = z.maxDiffs or 4
-                    for dId, df in pairs(z.byDiff) do
-                        if (df.newCount or 0) + (df.forgeCount or 0) > 0 then
+                    local hasDiff = false
+                    for dId = 1, maxD do
+                        local df = z.byDiff[dId]
+                        if df and ((df.newCount or 0) + (df.forgeCount or 0) > 0) then
                             if not hasDiff then
                                 GameTooltip:AddLine(" ")
-                                GameTooltip:AddLine("|cffffd200По сложностям:|r", 1, 1, 1)
+                                GameTooltip:AddLine("|cff94a3b8Сложности (|cff7dd3fcоб|r |cff94a3b8/|r |cfffbbf24гер|r|cff94a3b8):|r", 1, 1, 1)
                                 hasDiff = true
                             end
-                            local dLbl = (maxD == 4 and DIFF_NAMES_4[dId]) or (z.isRaid and DIFF_NAMES_2R[dId]) or DIFF_NAMES_2D[dId] or ("Слож. " .. tostring(dId))
-                            GameTooltip:AddLine(string.format("  %s: нов=%d, ковка=%d, +стат=%d",
-                                dLbl, df.newCount or 0, df.forgeCount or 0, df.remainStats or 0), 0.85, 0.85, 0.85)
+                            local dLbl = (maxD == 4 and DIFF_NAMES_4[dId]) or (z.isRaid and DIFF_NAMES_2R[dId]) or (dId == 2 and "Героич." or "Обыч.")
+                            local dCol = IsHeroicDiff(dId, maxD, z.isRaid) and "|cfffbbf24" or "|cff7dd3fc"
+                            local statS = ((df.remainStats or 0) >= 1000) and string.format("+%.1fк", (df.remainStats or 0) / 1000) or ("+" .. tostring(df.remainStats or 0))
+                            local rightS = string.format("|cff4ade80%d нов.|r  |cfffbbf24%d ков.|r  |cff38bdf8%s|r",
+                                df.newCount or 0, df.forgeCount or 0, statS)
+                            GameTooltip:AddDoubleLine("  " .. dCol .. dLbl .. "|r", rightS, 1, 1, 1, 1, 1, 1)
                         end
                     end
                 end
                 if d.ownedCount and d.ownedCount > 0 then
                     GameTooltip:AddLine(" ")
-                    GameTooltip:AddLine("|cff40ff40Уже есть у вас (сумки, банк или сборщик): " .. d.ownedCount .. " шт.|r", 1, 1, 1)
+                    GameTooltip:AddLine("|cff4ade80Уже есть у вас (сумки, банк или сборщик): " .. d.ownedCount .. " шт.|r", 1, 1, 1)
                     for oi = 1, math.min(4, #d.ownedList) do
                         local oit = d.ownedList[oi]
-                        GameTooltip:AddLine("  [" .. FormatLocation(oit.where) .. "] " .. ShortItemLink(oit.itemId, oit.name, oit.quality) .. " (+" .. (oit.gainNowStats or 0) .. " стат)", 1, 1, 1)
+                        GameTooltip:AddDoubleLine("  [" .. FormatLocation(oit.where) .. "] " .. ShortItemLink(oit.itemId, oit.name, oit.quality),
+                            "|cff38bdf8+" .. (oit.gainNowStats or 0) .. " стат|r", 1, 1, 1, 1, 1, 1)
                     end
                 end
                 if d.matchCount and d.matchCount > 0 then
                     GameTooltip:AddLine(" ")
-                    GameTooltip:AddLine(string.format("|cff38bdf8Найдено вещей по запросу: %d|r (напр. %s)",
+                    GameTooltip:AddLine(string.format("|cff38bdf8Найдено по запросу: %d|r (напр. %s)",
                         d.matchCount, tostring(d.matchItemName or "?")), 1, 1, 1)
                 end
                 GameTooltip:AddLine(" ")
-                local hint = "|cff94a3b8ЛКМ / Вещи: список вещей инста"
+                local hint = "|cff64748bЛКМ / Вещи: список вещей"
                 if AP:IsTalorianBridgeActive() then
-                    hint = hint .. " | ПКМ / ТП: Выбрать в Талориане"
+                    hint = hint .. "  ·  ПКМ / ТП: в Талориан"
                 end
                 GameTooltip:AddLine(hint .. "|r", 1, 1, 1)
             elseif d.kind == "noreq" then
@@ -2710,7 +2786,14 @@ local function BuildBagsTab(parent)
     topBar:SetPoint("TOPLEFT", box, "TOPLEFT", 0, 0)
     topBar:SetPoint("TOPRIGHT", box, "TOPRIGHT", 0, 0)
     topBar:SetHeight(32)
-    PS.StyleBox(topBar, 0.50, false)
+    topBar:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
+    topBar:SetBackdropColor(0.032, 0.036, 0.048, 0.42)
+    local tbLine = topBar:CreateTexture(nil, "BORDER")
+    tbLine:SetHeight(1)
+    tbLine:SetPoint("BOTTOMLEFT", 6, 0)
+    tbLine:SetPoint("BOTTOMRIGHT", -6, 0)
+    tbLine:SetTexture("Interface\\Buttons\\WHITE8X8")
+    tbLine:SetVertexColor(0.62, 0.52, 0.28, 0.16)
 
     local wBtns = {}
     local filters = {
@@ -2772,9 +2855,11 @@ local function BuildBagsTab(parent)
     end)
 
     local listBox = CreateFrame("Frame", nil, box)
-    listBox:SetPoint("TOPLEFT", topBar, "BOTTOMLEFT", 0, -6)
+    listBox:SetPoint("TOPLEFT", topBar, "BOTTOMLEFT", 0, -4)
     listBox:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", 0, 74)
-    PS.StyleBox(listBox, 0.36, false)
+    listBox:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    listBox:SetBackdropColor(0.022, 0.026, 0.036, 0.24)
+    listBox:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.09)
 
     local sparseHint = listBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     sparseHint:SetPoint("BOTTOMLEFT", listBox, "BOTTOMLEFT", 16, 12)
@@ -3196,7 +3281,14 @@ local function BuildSetsTab(parent)
     topBar:SetPoint("TOPLEFT", box, "TOPLEFT", 0, 0)
     topBar:SetPoint("TOPRIGHT", box, "TOPRIGHT", 0, 0)
     topBar:SetHeight(32)
-    PS.StyleBox(topBar, 0.50, false)
+    topBar:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
+    topBar:SetBackdropColor(0.032, 0.036, 0.048, 0.42)
+    local tbLine = topBar:CreateTexture(nil, "BORDER")
+    tbLine:SetHeight(1)
+    tbLine:SetPoint("BOTTOMLEFT", 6, 0)
+    tbLine:SetPoint("BOTTOMRIGHT", -6, 0)
+    tbLine:SetTexture("Interface\\Buttons\\WHITE8X8")
+    tbLine:SetVertexColor(0.62, 0.52, 0.28, 0.16)
 
     local tBtns = {}
     local tDefs = {
@@ -4115,7 +4207,7 @@ do
             local done = (za and za.completedCount) or sel.completedCount or 0
             local tot = (za and za.totalPool) or sel.totalPool or 0
             local pct = (tot > 0) and math.floor((done / tot) * 100 + 0.5) or 0
-            instFrame.selSub:SetText(string.format("Освоено: |cff40ff40%d/%d (%d%%)|r | Новых: |cff40ff40%d|r | Ковка: |cffffd200%d|r | Показано: |cffffffff%d|r",
+            instFrame.selSub:SetText(string.format("Освоено |cff4ade80%d/%d (%d%%)|r  |cff475569·|r  Новых |cff4ade80%d|r  |cff475569·|r  Ковка |cfffbbf24%d|r  |cff475569·|r  Показано |cffffffff%d|r",
                 done, tot, pct, (za and za.newCount) or sel.newCount or 0, (za and za.forgeCount) or sel.forgeCount or 0, #items))
         else
             instFrame.selIcon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
@@ -4572,7 +4664,7 @@ local function CreateMainWindow()
 
     local hdr = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     hdr:SetPoint("TOPLEFT", f, "TOPLEFT", 54, -10)
-    hdr:SetText("|cffffd200AttuneParser|r")
+    hdr:SetText("|cffffd200AttuneParser|r  |cff64748bv" .. tostring(AP.VERSION) .. "|r")
     PS.ApplyFont(hdr, "H", 18)
 
     f.subText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")

@@ -4160,6 +4160,98 @@ def run_world_boss_portraits_and_timers_tests():
     print("SUITE 28 WORLD BOSS PORTRAITS & TIMERS: PASSED")
 
 
+def run_prime_clarity_ui_tests(include_talorian=True):
+    """Suite 29: Verify Prime-clarity UI polish, Normal/Heroic color tokens, '='-free zone tooltips & buff-safe anchors."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    files = [
+        r"AttuneParser\AttuneParser_Data.lua",
+        r"AttuneParser\AttuneParser_Data2.lua",
+        r"AttuneParser\AttuneParser.lua",
+        r"AttuneParser\AttuneParser_UI.lua",
+        r"AttuneParser\AttuneParser_Integrations.lua",
+    ]
+    if include_talorian:
+        files.extend([
+            r"TalorianTP\TalorianLootDB.lua",
+            r"TalorianTP\TalorianTP.lua",
+        ])
+    for rel in files:
+        p = resolve_addon_path(rel)
+        with open(p, "r", encoding="utf-8") as fh:
+            lua.execute(fh.read())
+
+    lua.execute(r'''
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    if _G.TalorianTP then _G._FireEvent("ADDON_LOADED", "TalorianTP") end
+    _G._FireEvent("PLAYER_LOGIN")
+
+    -- Capture GameTooltip lines & double lines cleanly for zone hover assertion
+    local ttLines, ttDoubles = {}, {}
+    local _origAddLine = GameTooltip.AddLine
+    local _origAddDbl = GameTooltip.AddDoubleLine
+    local _origSetText = GameTooltip.SetText
+    GameTooltip.SetText = function(self, t, ...) ttLines = { tostring(t or "") }; ttDoubles = {}; if _origSetText then _origSetText(self, t, ...) end end
+    GameTooltip.AddLine = function(self, t, ...) table.insert(ttLines, tostring(t or "")); if _origAddLine then _origAddLine(self, t, ...) end end
+    GameTooltip.AddDoubleLine = function(self, l, r, ...) table.insert(ttDoubles, { tostring(l or ""), tostring(r or "") }); if _origAddDbl then _origAddDbl(self, l, r, ...) end end
+
+    AttuneParser:OpenUI("top")
+    local apF = _G.AttuneParserFrame
+    assert(apF and apF.subText and not (apF.subText:GetText() or ""):find("В базе:", 1, true),
+        "29.1: AttuneParserFrame header subText must stay uncluttered!")
+    local tp = apF.tabPanels.top
+    assert(tp and tp.rows and #tp.rows >= 1, "29.1b: Top rows must exist")
+
+    -- Verify FormatZoneSubline omits "- 1 сложность" on single-diff TBC raids & renders sky-blue/amber об/гер tags
+    local sawColorSplit = false
+    for idx = 1, math.min(#(tp.data or {}), #tp.rows) do
+        local d = tp.data[idx]
+        if d and d.kind == "zone" then
+            local sub = tp.rows[idx].subTxt:GetText() or ""
+            assert(not sub:find("1 сложность", 1, true), "29.2: Single-diff raids must NOT show '- 1 сложность'! got=" .. sub)
+            assert(not sub:find("Обыч.:", 1, true) and not sub:find("Героич.:", 1, true),
+                "29.2b: Dungeon subline must NOT use jammed 'Обыч.:'/'Героич.:'! got=" .. sub)
+            if sub:find("cff7dd3fc", 1, true) or sub:find("cfffbbf24", 1, true) then
+                sawColorSplit = true
+            end
+        end
+    end
+    assert(sawColorSplit, "29.2c: At least one visible multi-diff zone must show Normal/Heroic color split!")
+
+    -- Trigger hover tooltip on first zone row -> must use AddDoubleLine, zero "=" debug strings, buff-safe Y offset
+    local r1 = tp.rows[1]
+    assert(r1._rowData and r1._rowData.kind == "zone", "29.3: Row 1 must hold zone data")
+    r1._scripts.OnEnter(r1)
+    assert(#ttDoubles >= 3, "29.3b: Zone tooltip must format stats/diffs cleanly with AddDoubleLine! got=" .. #ttDoubles)
+    for _, line in ipairs(ttLines) do
+        assert(not line:find("Обычный=", 1, true) and not line:find("нов=", 1, true) and not line:find("ставка=", 1, true),
+            "29.3c: Zone tooltip AddLine must NOT contain raw '=' strings! got=" .. line)
+    end
+    for _, pair in ipairs(ttDoubles) do
+        assert(not pair[1]:find("=", 1, true) and not pair[2]:find("=", 1, true),
+            "29.3d: Zone tooltip AddDoubleLine must NOT contain '=' debug text! got=" .. pair[1] .. " / " .. pair[2])
+    end
+    local _, ttRel, ttRelPt, _, ttY = GameTooltip:GetPoint()
+    assert(ttRel == apF and (ttRelPt == "TOPRIGHT" or ttRelPt == "TOPLEFT") and (not ttY or ttY <= -40),
+        "29.3e: Tooltip must stay anchored to frame below buff strip! relPt=" .. tostring(ttRelPt) .. " dy=" .. tostring(ttY))
+    r1._scripts.OnLeave(r1)
+    ''')
+    if include_talorian:
+        lua.execute(r'''
+        TalorianTP:OpenUI()
+        local ui = _G.TalorianMainFrame
+        assert(ui and ui.raidDiffBtns and ui.raidDiffBtns[1].baseLabel:find("cff7dd3fc", 1, true)
+            and ui.raidDiffBtns[3].baseLabel:find("cfffbbf24", 1, true),
+            "29.4: TalorianTP raid difficulty buttons must color-code Normal (blue) vs Heroic (amber)!")
+        assert(ui.dungeonDiffBtns and ui.dungeonDiffBtns[1].baseLabel:find("cff7dd3fc", 1, true)
+            and ui.dungeonDiffBtns[2].baseLabel:find("cfffbbf24", 1, true),
+            "29.4b: TalorianTP dungeon difficulty buttons must color-code Normal (blue) vs Heroic (amber)!")
+        assert(not (ui.subTarget:GetText() or ""):find("клик по карточке сразу", 1, true),
+            "29.4c: TalorianMainFrame header subTarget must remain concise!")
+        ''')
+    print("SUITE 29 PRIME CLARITY UI: PASSED (include_talorian=" + str(include_talorian) + ")")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
@@ -4172,6 +4264,7 @@ if __name__ == "__main__":
         run_ui_overhaul_tests(include_talorian=True)
         run_search_and_instance_explorer_tests(include_talorian=True)
         run_world_boss_portraits_and_timers_tests()
+        run_prime_clarity_ui_tests(include_talorian=True)
     else:
         print("TalorianTP not found at", TALORIAN_DIR, "-> running standalone AttuneParser suites only")
         check_lua51_scopes(include_talorian=False)
@@ -4180,3 +4273,4 @@ if __name__ == "__main__":
         run_ui_overhaul_tests(include_talorian=False)
         run_search_and_instance_explorer_tests(include_talorian=False)
         run_world_boss_portraits_and_timers_tests()
+        run_prime_clarity_ui_tests(include_talorian=False)
