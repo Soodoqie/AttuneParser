@@ -4677,7 +4677,10 @@ def run_suite_32_auction_autobuy():
     _G._LAST_CHAT = nil
     _G.PrimeAuctionHouseFrame = CreateFrame("Frame", "PrimeAuctionHouseFrame")
     _G.PrimeAuctionHouseFrame:Show()
-    _G.PrimeAH = { frame = _G.PrimeAuctionHouseFrame, serverOk = true, panels = { browse = CreateFrame("Frame"), itemBuy = CreateFrame("Frame") } }
+    local mockBrowse = CreateFrame("Frame")
+    local mockItemBuy = CreateFrame("Frame")
+    mockItemBuy:Hide()
+    _G.PrimeAH = { frame = _G.PrimeAuctionHouseFrame, serverOk = true, panels = { browse = mockBrowse, itemBuy = mockItemBuy } }
     AP:SetSetting("showAuctionUI", true)
     AP:SetSetting("aucDocked", true)
     AP:SetSetting("aucFrameOpen", true)
@@ -4814,11 +4817,13 @@ def run_suite_32_auction_autobuy():
     assert(eng.state == "IDLE" and eng.skippedCount >= 1 and eng.boughtCount == 2,
         "32.4k: Auto-buy must finish IDLE after safely skipping spiked lot")
 
-    -- 32.5: Dedup check (98101 & 98103 must NOT re-enter eligible preview) + reserve check
+    -- 32.5: Dedup check (98101 & 98103 must NOT re-enter eligible preview; 98102 synced to 900g > 250g cap -> 0 eligible!)
     local eligAfter = AP:GetAuctionAutoBuyPreview()
-    assert(#eligAfter == 1 and eligAfter[1].itemId == 98102,
-        "32.5a: Already bought 98101/98103 must not be eligible again! got=" .. tostring(#eligAfter))
-    curMoney = 520 * 10000 -- 520g left, reserve = 500g, 98102 is 60g -> must NOT be eligible!
+    assert(#eligAfter == 0 and byId[98102].buyout == 9000000,
+        "32.5a: Already bought 98101/98103 + spiked 98102 (updated to 900g) must leave 0 eligible! got=" .. tostring(#eligAfter) .. " bo=" .. tostring(byId[98102].buyout))
+    -- Restore 98102 to 60g to test reserve guard (520g - 60g < 500g reserve -> blocked)
+    byId[98102].buyout = 600000
+    curMoney = 520 * 10000
     local eligResv = AP:GetAuctionAutoBuyPreview()
     assert(#eligResv == 0, "32.5b: Reserve guard (500g) must block 60g purchase when balance is 520g!")
 
@@ -4842,6 +4847,47 @@ def run_suite_32_auction_autobuy():
     _G._FireEvent("AUCTION_HOUSE_CLOSED")
     assert(eng.state == "IDLE" and not eng.hasScan and eng.sessionBought["98101"] == true,
         "32.7d: Closing AH must halt engine & clear stale scan, while keeping sessionBought against mailbox double-buy!")
+
+    -- 32.8: Regression checks for v1.3.17 bugfixes:
+    -- (a) ASMSG_AUCTION_FORGE fallback key (:1) when PrimeAH Browse qty > 1
+    AP.auctionForge["98103:800000:1"] = 2
+    local cQty3 = AP:BuildAuctionCandidate(98103, 0, 800000, 3, false, "Кольцо ковки подтв.", 4)
+    assert(cQty3 and cQty3.lotTier == 2 and not cQty3.needsForgeCheck,
+        "32.8a: BuildAuctionCandidate must match ASMSG_AUCTION_FORGE ':1' key when PrimeAH qty > 1!")
+
+    -- (b) Live price sync on spiked lot (98102 was updated to 900g/65g during 32.4/32.6!)
+    assert(byId[98102].buyout == 650000,
+        "32.8b: Skipped spiked lot must update cached buyout to live lowest (65g), got=" .. tostring(byId[98102].buyout))
+
+    -- (c) PrimeAH itemBuy auto-switch to ShowBrowse before multi-buy (prevents ib:Load throttle collision)
+    local switchedBrowse = false
+    _G.PrimeAH.panels.itemBuy:Show()
+    _G.PrimeAH.ShowBrowse = function() switchedBrowse = true; _G.PrimeAH.panels.itemBuy:Hide() end
+    eng.sessionBought = {}
+    eng.hasScan = true
+    byId[98101].buyout = 500000
+    eng.scanResults = { byId[98101] }
+    assert(AP:StartAuctionAutoBuy() == true and switchedBrowse == true,
+        "32.8c: Multi-buy must switch PrimeAH from itemBuy back to Browse to avoid OnResult.BID ib:Load() collision!")
+    -- (d) ASMSG_AH_IE 'busy' retry on ACMSG_AH_ITEMS
+    _G._TickAll(0.35)
+    local sBusy = tonumber(sent[#sent].m:match("^(%d+)\t"))
+    local nBeforeBusy = #sent
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IE", sBusy .. "\t0\t0\tbusy", "WHISPER", "TestHero")
+    _G._TickAll(0.2)
+    assert(#sent == nBeforeBusy and eng.state == "BUY_FETCH_LOTS", "32.8d1: ITEMS busy must wait >= 0.42s")
+    _G._TickAll(0.3)
+    assert(#sent == nBeforeBusy + 1 and sent[#sent].p == "ACMSG_AH_ITEMS", "32.8d2: ITEMS busy must retry ACMSG_AH_ITEMS")
+    AP:StopAuctionEngine("test done", true)
+
+    -- (e) 32-bit SendPrimeMessage fallback to SendAddonMessage when SendServerMessage == nil
+    local origSSM32 = _G.SendServerMessage
+    _G.SendServerMessage = nil
+    local nBefore32 = #sent
+    assert(AP:SetAutoAbsorb(true) == true, "32.8e1: SetAutoAbsorb must work on 32-bit client without SendServerMessage!")
+    assert(#sent == nBefore32 + 1 and sent[#sent].p == "ACMSG_AUTOABSORB_ON",
+        "32.8e2: 32-bit fallback must send ACMSG_AUTOABSORB_ON via SendAddonMessage WHISPER!")
+    _G.SendServerMessage = origSSM32
     ''')
     print("SUITE 32 AUCTION SCANNER & AUTO-BUY: PASSED")
 

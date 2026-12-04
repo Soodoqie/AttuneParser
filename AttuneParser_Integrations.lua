@@ -1938,6 +1938,11 @@ do
                 FireEngineUpdate()
                 return true
             end
+            -- Prevent PrimeAH Buy.lua OnResult.BID from firing colliding ib:Load() packets during multi-buy
+            if not isSingle and pah and pah.panels and pah.panels.itemBuy and pah.panels.itemBuy:IsShown()
+                and type(pah.ShowBrowse) == "function" then
+                pcall(pah.ShowBrowse, true)
+            end
         end
 
         eng.buyQueue = queue
@@ -1947,6 +1952,7 @@ do
         eng.singleTargetMax = singleMaxCopper
         eng.skippedCount = 0
         eng.failedCount = 0
+        eng.retries = 0
         eng.state = "BUY_FETCH_LOTS"
         AdvanceBuyQueue()
         return true
@@ -1992,10 +1998,16 @@ do
         end
 
         local lastCode, lastReason = "no_buyout", "Нет подходящего лота"
+        local lowestNonOwnBuyout = nil
         for _, lot in ipairs(lots) do
             if lot.id and lot.id > 0 and not lot.own and not eng.failedLotIds[lot.id] and (lot.buyout or 0) > 0 then
+                if lowestNonOwnBuyout == nil or lot.buyout < lowestNonOwnBuyout then
+                    lowestNonOwnBuyout = lot.buyout
+                end
                 local forgeKey = cur.itemId .. ":" .. lot.buyout .. ":" .. (lot.count or 1)
-                local liveTier = (AP.auctionForge and AP.auctionForge[forgeKey]) or eng.scanForgeMap[forgeKey]
+                local forgeKeyOne = ((lot.count or 1) ~= 1) and (cur.itemId .. ":" .. lot.buyout .. ":1") or nil
+                local liveTier = (AP.auctionForge and (AP.auctionForge[forgeKey] or (forgeKeyOne and AP.auctionForge[forgeKeyOne])))
+                    or eng.scanForgeMap[forgeKey] or (forgeKeyOne and eng.scanForgeMap[forgeKeyOne])
                 local lotTier = cur.lotTier
                 local needsCheck = cur.needsForgeCheck
                 local gainPct = cur.gainNowPct or 0
@@ -2040,13 +2052,13 @@ do
                 }
                 local ok, code, rtxt = AP:EvaluateAuctionAutoBuy(probe, opts)
                 if ok then
-                    return lot, "ok", "ok", gainStats
+                    return lot, "ok", "ok", gainStats, lowestNonOwnBuyout
                 else
                     lastCode, lastReason = code, rtxt
                 end
             end
         end
-        return nil, lastCode, lastReason
+        return nil, lastCode, lastReason, nil, lowestNonOwnBuyout
     end
 
     driver:SetScript("OnUpdate", function()
@@ -2253,8 +2265,16 @@ do
             }
         elseif op == "IE" and eng.state == "BUY_FETCH_LOTS" and eng.curSeq and tonumber(t[1]) == eng.curSeq then
             eng.curSeq = nil
+            if (t[3] == "busy" or t[4] == "busy") and eng.retries < 2 then
+                eng.retries = eng.retries + 1
+                eng.fetchedLots = nil
+                eng.waitUntil = GetTime() + AH_BUSY_RETRY
+                eng.timeoutAt = 0
+                return
+            end
+            eng.retries = 0
             local cur = eng.curItem
-            local bestLot, code, rtxt, liveStats = PickBestLiveLot(cur, eng.fetchedLots)
+            local bestLot, code, rtxt, liveStats, liveLowest = PickBestLiveLot(cur, eng.fetchedLots)
             eng.fetchedLots = nil
             if bestLot then
                 eng.pendingBid = { item = cur, lot = bestLot, liveStats = liveStats or cur.gainNowStats or 0 }
@@ -2263,6 +2283,16 @@ do
                 eng.timeoutAt = 0
                 driver:Show()
             else
+                -- Keep scan list synced with real live price when lot sold or price spiked
+                if cur then
+                    cur.buyout = liveLowest or 0
+                    if cur.buyout > 0 and (cur.gainNowStats or 0) > 0 then
+                        cur.goldPerStat = (cur.buyout / 10000) / cur.gainNowStats
+                    else
+                        cur.goldPerStat = nil
+                    end
+                    FireEngineUpdate()
+                end
                 if code == "reserve" or code == "no_money" then
                     FinishAutoBuy("Стоп: " .. (rtxt or "лимит золота"))
                     return
@@ -2278,6 +2308,12 @@ do
             if what == "BID" then
                 local pb = eng.pendingBid
                 eng.pendingBid = nil
+                -- If PrimeAH itemBuy panel is open, its OnResult.BID fires ib:Load() immediately:
+                -- advance lastSendAt so our next packet respects the server 250ms anti-flood gap.
+                local pah = rawget(_G, "PrimeAH")
+                if ok and pah and pah.panels and pah.panels.itemBuy and pah.panels.itemBuy:IsShown() then
+                    eng.lastSendAt = GetTime() + 0.10
+                end
                 if ok then
                     local dkey = pb.item.dedupKey or tostring(pb.item.itemId)
                     eng.sessionBought[dkey] = true
@@ -2467,7 +2503,7 @@ do
         return false
     end
 
-    local function MakeNumericInput(parent, labelText, x, y, boxW, settingKey, tipTitle, tipText)
+    local function MakeNumericInput(parent, labelText, x, y, boxW, settingKey, tipTitle, tipText, allowDecimal)
         local lbl = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         if PS.ApplyFont then PS.ApplyFont(lbl, "R", 11) end
         lbl:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y - 3)
@@ -2481,23 +2517,32 @@ do
         local eb = CreateFrame("EditBox", nil, wrap)
         eb:SetPoint("TOPLEFT", wrap, "TOPLEFT", 4, -2)
         eb:SetPoint("BOTTOMRIGHT", wrap, "BOTTOMRIGHT", -4, 2)
-        if eb.SetNumeric then eb:SetNumeric(true) end
-        if eb.SetMaxLetters then eb:SetMaxLetters(6) end
+        if not allowDecimal and eb.SetNumeric then eb:SetNumeric(true) end
+        if eb.SetMaxLetters then eb:SetMaxLetters(allowDecimal and 7 or 6) end
         if eb.SetJustifyH then eb:SetJustifyH("CENTER") end
         if PS.ApplyFont then PS.ApplyFont(eb, "B", 11) end
         PS.WireEditBox(eb, wrap)
-        eb:SetText(tostring(tonumber(AP:GetSetting(settingKey)) or 0))
+        local function FormatNum(v)
+            v = tonumber(v) or 0
+            if allowDecimal and v > 0 and v ~= math_floor(v) then
+                return string.format("%.2g", v)
+            end
+            return tostring(math_floor(v + 0.5))
+        end
+        eb:SetText(FormatNum(AP:GetSetting(settingKey)))
 
         local function Commit()
-            local v = tonumber(eb:GetText()) or 0
+            local raw = tostring(eb:GetText() or ""):gsub(",", "."):gsub("[^0-9%.]", "")
+            local v = tonumber(raw) or 0
             if v < 0 then v = 0 end
+            if not allowDecimal then v = math_floor(v + 0.5) else v = math_floor(v * 100 + 0.5) / 100 end
             AP:SetSetting(settingKey, v)
-            eb:SetText(tostring(v))
+            eb:SetText(FormatNum(v))
         end
         eb:HookScript("OnEditFocusGained", function(self) self._apFocused = true end)
         eb:HookScript("OnEditFocusLost", function(self) self._apFocused = false; Commit() end)
         eb:SetScript("OnEnterPressed", function(self) self:ClearFocus(); Commit() end)
-        eb:SetScript("OnEscapePressed", function(self) self:SetText(tostring(tonumber(AP:GetSetting(settingKey)) or 0)); self:ClearFocus() end)
+        eb:SetScript("OnEscapePressed", function(self) self:SetText(FormatNum(AP:GetSetting(settingKey))); self:ClearFocus() end)
 
         local function ShowTip(self)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -2691,7 +2736,7 @@ do
         f.maxPriceEB, f.maxPriceWrap = MakeNumericInput(ctrl, "Макс. з.:", 8, -32, 54, "aucMaxPriceGold",
             "Максимальная цена за 1 вещь (золото)", "Лоты дороже этой суммы не будут выкупаться автоматически. 0 - без лимита цены (осторожно).")
         f.maxGpsEB, f.maxGpsWrap = MakeNumericInput(ctrl, "з./стат:", 142, -32, 46, "aucMaxPerStatGold",
-            "Максимум золота за +1 стат", "Например, при лимите 5 лот с +10 стат купится не дороже 50 зол. 0 - отключено.")
+            "Максимум золота за +1 стат", "Например, при лимите 1.5 лот с +10 стат купится не дороже 15 зол. Поддерживаются дробные значения (0.5, 2.5). 0 - отключено.", true)
         f.reserveEB, f.reserveWrap = MakeNumericInput(ctrl, "Резерв з.:", 268, -32, 58, "aucReserveGold",
             "Несгораемый остаток золота", "Автовыкуп остановится, если покупка опустит ваш баланс ниже этой суммы. 0 - без резерва.")
 
@@ -7802,8 +7847,13 @@ do
     local RefreshValdrisBar, RefreshValdrisPicker
 
     local function SendIProgSrv(prefix, body)
-        if type(SendServerMessage) ~= "function" then return false end
-        return pcall(SendServerMessage, prefix, body or "")
+        if type(AP.SendPrimeMessage) == "function" then
+            return AP.SendPrimeMessage(prefix, body or "")
+        end
+        if type(SendServerMessage) == "function" then
+            return pcall(SendServerMessage, prefix, body or "")
+        end
+        return SendAddonWhisp(prefix, body or "")
     end
 
     local function IsValdrisFrameOpen()
@@ -9854,7 +9904,9 @@ do
         srchPh:SetText("|cff64748bПоиск предмета...|r")
         local function UpdateSrchPh()
             local t = srch.GetText and srch:GetText() or ""
-            if t ~= "" or (srch.HasFocus and srch:HasFocus()) then srchPh:Hide() else srchPh:Show() end
+            local focused = (type(GetCurrentKeyBoardFocus) == "function" and GetCurrentKeyBoardFocus() == srch)
+                or (srch.HasFocus and srch:HasFocus())
+            if t ~= "" or focused then srchPh:Hide() else srchPh:Show() end
         end
         if srch.HookScript then
             srch:HookScript("OnEditFocusGained", UpdateSrchPh)

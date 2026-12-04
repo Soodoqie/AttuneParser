@@ -9,7 +9,7 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.3.16"
+AP.VERSION = "1.3.17"
 AP.Data = AP.Data or {}
 
 -- User-confirmed server tier defaults (replaced live when ASMSG_ATTUNE_TIERS arrives)
@@ -2942,9 +2942,13 @@ do
         if not info or info.isCompleted then return nil end
 
         local forgeKey = eid .. ":" .. buyout .. ":" .. count
-        local srvTier = (extra and extra.forgeMap and extra.forgeMap[forgeKey])
-        if srvTier == nil then
-            srvTier = AP.auctionForge and AP.auctionForge[forgeKey]
+        local forgeKeyOne = (count ~= 1) and (eid .. ":" .. buyout .. ":1") or nil
+        local srvTier = (extra and extra.forgeMap and (extra.forgeMap[forgeKey] or (forgeKeyOne and extra.forgeMap[forgeKeyOne])))
+        if srvTier == nil and AP.auctionForge then
+            srvTier = AP.auctionForge[forgeKey]
+            if srvTier == nil and forgeKeyOne then
+                srvTier = AP.auctionForge[forgeKeyOne]
+            end
         end
 
         info.link = link
@@ -3887,6 +3891,32 @@ do
     local creatureRequested = {}
     local milestoneTmp = nil
     local questQueriedOnce = false
+    local function HasPrimeTransport()
+        if type(SendServerMessage) == "function" then return true end
+        if type(SendAddonMessage) == "function" then
+            local me = type(UnitName) == "function" and UnitName("player")
+            if me and me ~= "" then return true end
+        end
+        return false
+    end
+
+    function AP.SendPrimeMessage(prefix, body)
+        if not prefix then return false end
+        if type(SendServerMessage) == "function" then
+            if body ~= nil then
+                return pcall(SendServerMessage, prefix, tostring(body))
+            end
+            return pcall(SendServerMessage, prefix)
+        end
+        if type(SendAddonMessage) == "function" then
+            local me = type(UnitName) == "function" and UnitName("player")
+            if me and me ~= "" then
+                return pcall(SendAddonMessage, prefix, body ~= nil and tostring(body) or "", "WHISPER", me)
+            end
+        end
+        return false
+    end
+
     local lastSyncTs = 0
     local zoneReqFrame = CreateFrame("Frame")
     zoneReqFrame:Hide()
@@ -3899,15 +3929,15 @@ do
         if #srvReqQueue == 0 then self.wait = 0.35; self:Hide(); return end
         if InCombatLockdown and InCombatLockdown() then return end
         local req = table.remove(srvReqQueue, 1)
-        if req and type(SendServerMessage) == "function" then
-            pcall(SendServerMessage, req.p, req.b)
+        if req and HasPrimeTransport() then
+            AP.SendPrimeMessage(req.p, req.b)
             self.wait = (req.p == "ACMSG_ATM_CLAIM") and 1.75 or 0.35
         end
     end)
 
     function AP:ClaimMilestone(id)
         id = tonumber(id)
-        if not id or type(SendServerMessage) ~= "function" then return false end
+        if not id or not HasPrimeTransport() then return false end
         if InCombatLockdown and InCombatLockdown() then return false end
         table.insert(srvReqQueue, { p = "ACMSG_ATM_CLAIM", b = tostring(id) })
         zoneReqFrame:Show()
@@ -3915,7 +3945,7 @@ do
     end
 
     function AP:ClaimAllMilestones()
-        if type(SendServerMessage) ~= "function" then return 0 end
+        if not HasPrimeTransport() then return 0 end
         local queued = 0
         for _, m in ipairs((AP.serverMilestones and AP.serverMilestones.list) or {}) do
             if m.state == 1 and m.id then
@@ -3928,7 +3958,7 @@ do
     end
 
     function AP:RequestZoneSync(zoneId, force)
-        if not zoneId or type(SendServerMessage) ~= "function" then return end
+        if not zoneId or not HasPrimeTransport() then return end
         if not force and zoneRequested[zoneId] then return end
         zoneRequested[zoneId] = true
         table.insert(srvReqQueue, { p = "ACMSG_ATC_ZONE", b = tostring(zoneId) })
@@ -3936,7 +3966,7 @@ do
     end
 
     function AP:QueuePriorityZonesSync(zoneIds, force)
-        if type(zoneIds) ~= "table" or type(SendServerMessage) ~= "function" then return 0 end
+        if type(zoneIds) ~= "table" or not HasPrimeTransport() then return 0 end
         local queued = 0
         for _, zid in ipairs(zoneIds) do
             if zid and zid > 0 and (force or not zoneRequested[zid]) then
@@ -3951,7 +3981,7 @@ do
 
     function AP:RequestItemSources(itemId, force)
         local eid = AP.ExtractItemId(itemId)
-        if not eid or type(SendServerMessage) ~= "function" then return end
+        if not eid or not HasPrimeTransport() then return end
         if not force and itemRequested[eid] then return end
         itemRequested[eid] = true
         table.insert(srvReqQueue, { p = "ACMSG_ATC_ITEM", b = tostring(eid) })
@@ -3960,7 +3990,7 @@ do
 
     function AP:RequestNpcSpawns(cid, force)
         cid = tonumber(cid)
-        if not cid or cid <= 0 or type(SendServerMessage) ~= "function" then return end
+        if not cid or cid <= 0 or not HasPrimeTransport() then return end
         if not force and spawnRequested[cid] then return end
         spawnRequested[cid] = true
         table.insert(srvReqQueue, { p = "ACMSG_ATC_SPAWNS", b = tostring(cid) })
@@ -3968,7 +3998,8 @@ do
     end
 
     function AP:WarmCreatureCache(idOrList)
-        if type(SendServerMessage) ~= "function" then return end
+        if not HasPrimeTransport() then return end
+        local maxIds = (type(SendServerMessage) == "function") and 60 or 25
         local parts = {}
         if type(idOrList) == "table" then
             for _, id in ipairs(idOrList) do
@@ -3976,7 +4007,7 @@ do
                 if id and id > 0 and not creatureRequested[id] then
                     creatureRequested[id] = true
                     table.insert(parts, tostring(id))
-                    if #parts >= 60 then break end
+                    if #parts >= maxIds then break end
                 end
             end
         else
@@ -3993,7 +4024,7 @@ do
     end
 
     local function QueueServerReq(p, b)
-        if not p or type(SendServerMessage) ~= "function" then return false end
+        if not p or not HasPrimeTransport() then return false end
         local bStr = b ~= nil and tostring(b) or nil
         for i = 1, #srvReqQueue do
             local q = srvReqQueue[i]
@@ -4008,14 +4039,14 @@ do
     end
 
     function AP:RequestServerSync(force)
-        if type(SendServerMessage) ~= "function" then return end
+        if not HasPrimeTransport() then return end
         local now = GetTime()
         if not force and (now - lastSyncTs) < 8 then return end
         if InCombatLockdown and InCombatLockdown() then return end
         lastSyncTs = now
         -- Send first lightweight query immediately; pace the remaining queries via
         -- srvReqQueue (0.35s gap) so server 250ms anti-burst throttles never drop them.
-        pcall(SendServerMessage, "ACMSG_ATC_SUMMARY")
+        AP.SendPrimeMessage("ACMSG_ATC_SUMMARY")
         QueueServerReq("ACMSG_ATC_ZONES")
         QueueServerReq("ACMSG_ATM_LIST")
         QueueServerReq("ACMSG_FORGE_SYNC")
@@ -4101,78 +4132,78 @@ do
     end
 
     function AP:SetAutoAbsorb(on)
-        if type(SendServerMessage) ~= "function" then return false end
+        if not HasPrimeTransport() then return false end
         AP.autoSwap.on = on and true or false
-        pcall(SendServerMessage, on and "ACMSG_AUTOABSORB_ON" or "ACMSG_AUTOABSORB_OFF")
+        AP.SendPrimeMessage(on and "ACMSG_AUTOABSORB_ON" or "ACMSG_AUTOABSORB_OFF")
         AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
         return true
     end
 
     function AP:SetAutoAbsorbBoE(allow)
-        if type(SendServerMessage) ~= "function" then return false end
+        if not HasPrimeTransport() then return false end
         AP.autoSwap.boeAllowed = allow and true or false
-        pcall(SendServerMessage, "ACMSG_AABOE_SET", allow and "1" or "0")
+        AP.SendPrimeMessage("ACMSG_AABOE_SET", allow and "1" or "0")
         AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
         return true
     end
 
     function AP:SetAutoAbsorbOrder(worst)
-        if type(SendServerMessage) ~= "function" then return false end
+        if not HasPrimeTransport() then return false end
         AP.autoSwap.orderWorst = worst and true or false
-        pcall(SendServerMessage, "ACMSG_AAORDER_SET", worst and "1" or "0")
+        AP.SendPrimeMessage("ACMSG_AAORDER_SET", worst and "1" or "0")
         AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
         return true
     end
 
     function AP:SetAutoSellActive(on)
-        if type(SendServerMessage) ~= "function" or not (AP.autoSwap and AP.autoSwap.unlocked) then return false end
+        if not HasPrimeTransport() or not (AP.autoSwap and AP.autoSwap.unlocked) then return false end
         AP.autoSwap.active = on and true or false
-        pcall(SendServerMessage, "ACMSG_AS_ACTIVE_SET", on and "1" or "0")
+        AP.SendPrimeMessage("ACMSG_AS_ACTIVE_SET", on and "1" or "0")
         AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
         return true
     end
 
     function AP:SweepAbsorbedNow(confirmManual)
-        if type(SendServerMessage) ~= "function" then return false end
+        if not HasPrimeTransport() then return false end
         if not (AP.autoSwap and AP.autoSwap.unlocked) then
             DEFAULT_CHAT_FRAME:AddMessage("|cffffd200[AttuneParser]|r Автопродажа поглощенных не разблокирована на аккаунте.")
             return false
         end
-        pcall(SendServerMessage, "ACMSG_AS_SWEEP", confirmManual and "1" or "0")
+        AP.SendPrimeMessage("ACMSG_AS_SWEEP", confirmManual and "1" or "0")
         return true
     end
 
     function AP:ToggleItemBlacklist(itemId, tier)
         local eid = AP.ExtractItemId(itemId)
         tier = tonumber(tier) or 0
-        if not eid or type(SendServerMessage) ~= "function" then return false end
+        if not eid or not HasPrimeTransport() then return false end
         if not (AP.autoSwap and AP.autoSwap.unlocked) then
             DEFAULT_CHAT_FRAME:AddMessage("|cffffd200[AttuneParser]|r Черный список доступен после разблокировки автопродажи.")
             return false
         end
         if AP:IsItemBlacklisted(eid, tier) then
-            pcall(SendServerMessage, "ACMSG_AS_BL_DEL", eid .. " " .. tier)
+            AP.SendPrimeMessage("ACMSG_AS_BL_DEL", eid .. " " .. tier)
         else
-            pcall(SendServerMessage, "ACMSG_AS_BL_ADD", eid .. " " .. tier)
+            AP.SendPrimeMessage("ACMSG_AS_BL_ADD", eid .. " " .. tier)
         end
         return true
     end
 
     function AP:SyncGuildBankForge()
-        if type(SendServerMessage) ~= "function" then return false end
-        return pcall(SendServerMessage, "ACMSG_FORGE_GSYNC")
+        if not HasPrimeTransport() then return false end
+        return AP.SendPrimeMessage("ACMSG_FORGE_GSYNC")
     end
 
     function AP:ExchangeBagum(dir, kind, qty)
-        if type(SendServerMessage) ~= "function" then return false end
+        if not HasPrimeTransport() then return false end
         if not (AP.bagum and AP.bagum.open) then return false end
         dir = tonumber(dir) or 0
         kind = tonumber(kind) or 0
         qty = math.max(1, tonumber(qty) or 1)
-        pcall(SendServerMessage, "ACMSG_BAGUM_EXCHANGE", string.format("%d %d %d", dir, kind, qty))
-        AP.After(0.25, function()
-            if AP.bagum and AP.bagum.open and type(SendServerMessage) == "function" then
-                pcall(SendServerMessage, "ACMSG_BAGUM_OPEN", "")
+        AP.SendPrimeMessage("ACMSG_BAGUM_EXCHANGE", string.format("%d %d %d", dir, kind, qty))
+        AP.After(0.32, function()
+            if AP.bagum and AP.bagum.open and HasPrimeTransport() then
+                AP.SendPrimeMessage("ACMSG_BAGUM_OPEN", "")
             end
         end, "ap_bagum_ref")
         return true
@@ -4215,10 +4246,10 @@ do
         elseif prefix == "ASMSG_ATTUNE_STATS" or prefix == "ASMSG_ATTUNE_GAINED" or prefix == "ASMSG_ATTUNE_LIST" then
             AP:InvalidateCaches(true)
             AP:Fire("ATTUNE_UPDATED", prefix)
-            if prefix == "ASMSG_ATTUNE_GAINED" and type(SendServerMessage) == "function" then
+            if prefix == "ASMSG_ATTUNE_GAINED" and HasPrimeTransport() then
                 AP.After(3.0, function()
                     if not (InCombatLockdown and InCombatLockdown()) then
-                        pcall(SendServerMessage, "ACMSG_ATM_LIST")
+                        AP.SendPrimeMessage("ACMSG_ATM_LIST")
                     end
                 end, "ap_rew_after_gain")
             end
