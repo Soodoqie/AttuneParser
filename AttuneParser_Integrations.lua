@@ -1465,13 +1465,893 @@ do
 end
 
 ---------------------------------------------------------------------------
--- 2. Самодостаточный помощник аукциона (PrimeAuctionHouse + 3.3.5 Blizzard_AuctionUI)
+-- 2A. Серверный сканер аукциона и безопасный автовыкуп (PrimeAH + 3.3.5)
 ---------------------------------------------------------------------------
 do
+    local math_floor = math.floor
+    local math_max = math.max
+    local AH_GAP = 0.32
+    local AH_BUSY_RETRY = 0.42
+    local AH_TIMEOUT = 4.0
+    local QMASK_ATTUNE = 124 -- q=2..6 (Необычное..Артефакт; серые и белые не поглощаются)
+
+    local CLASS_ARMOR_INFO = {
+        WARRIOR     = { sub = 4, name = "Латы" },
+        PALADIN     = { sub = 4, name = "Латы" },
+        DEATHKNIGHT = { sub = 4, name = "Латы" },
+        HUNTER      = { sub = 3, name = "Кольчуга" },
+        SHAMAN      = { sub = 3, name = "Кольчуга" },
+        ROGUE       = { sub = 2, name = "Кожа" },
+        DRUID       = { sub = 2, name = "Кожа" },
+        MAGE        = { sub = 1, name = "Ткань" },
+        PRIEST      = { sub = 1, name = "Ткань" },
+        WARLOCK     = { sub = 1, name = "Ткань" },
+    }
+
+    local function FormatCoinsPlain(c)
+        c = tonumber(c) or 0
+        if c <= 0 then return "-" end
+        local g = math_floor(c / 10000)
+        local s = math_floor((c % 10000) / 100)
+        if g > 0 then
+            return string.format("%d зол. %d сер.", g, s)
+        end
+        return string.format("%d сер. %d мед.", s, c % 100)
+    end
+
+    local function SplitTab(s)
+        local t, i = {}, 1
+        s = tostring(s or "")
+        while true do
+            local j = string.find(s, "\t", i, true)
+            if not j then t[#t + 1] = string.sub(s, i); break end
+            t[#t + 1] = string.sub(s, i, j - 1)
+            i = j + 1
+        end
+        return t
+    end
+
+    local function GetOpenAuctionKind()
+        local pf = rawget(_G, "PrimeAuctionHouseFrame")
+        if pf and pf:IsShown() then return "prime", pf end
+        local af = rawget(_G, "AuctionFrame")
+        if af and af:IsShown() then return "blizz", af end
+        return nil, nil
+    end
+
+    local eng = {
+        state = "IDLE", -- IDLE | WAIT_HELLO | SCANNING | BUY_FETCH_LOTS | BUY_SEND_BID | BUY_WAIT_RESULT | BLIZZ_BUY
+        seq = 900000,
+        curSeq = nil,
+        lastSendAt = -10,
+        waitUntil = 0,
+        timeoutAt = 0,
+        waitHelloGoal = nil,
+        retries = 0,
+
+        -- Scan state
+        scanPasses = {},
+        scanPassIdx = 0,
+        rawByKey = {},
+        scanForgeMap = {},
+        scanResults = nil,
+        hasScan = false,
+        scanTime = 0,
+
+        -- Buy queue state
+        buyQueue = {},
+        buyIdx = 0,
+        buyTotal = 0,
+        singleMode = false,
+        singleTargetMax = nil,
+        curItem = nil,
+        fetchedLots = nil,
+        pendingBid = nil,
+
+        -- Session accounting & anti-dup
+        sessionBought = {},
+        sessionSkipped = {},
+        failedLotIds = {},
+        boughtCount = 0,
+        spentCopper = 0,
+        gainedStats = 0,
+        skippedCount = 0,
+        failedCount = 0,
+        statusText = "",
+        lastErr = nil,
+    }
+    AP.aucEngine = eng
+
+    local function NextSeq()
+        eng.seq = (eng.seq or 900000) + 1
+        return eng.seq
+    end
+
+    local function SendAH(op, ...)
+        if type(SendAddonMessage) ~= "function" then return false end
+        local me = type(UnitName) == "function" and UnitName("player")
+        if not me or me == "" then return false end
+        local args = { ... }
+        for i = 1, #args do args[i] = tostring(args[i] or "") end
+        local body = table.concat(args, "\t")
+        eng.lastSendAt = GetTime()
+        local ok = pcall(SendAddonMessage, "ACMSG_AH_" .. op, body, "WHISPER", me)
+        return ok
+    end
+
+    local function GetAutoBuyOpts(moneyOverride)
+        local maxG = tonumber(AP:GetSetting("aucMaxPriceGold")) or 0
+        local gpsG = tonumber(AP:GetSetting("aucMaxPerStatGold")) or 0
+        local resG = tonumber(AP:GetSetting("aucReserveGold")) or 0
+        return {
+            maxPriceCopper = (maxG > 0) and math_floor(maxG * 10000 + 0.5) or 0,
+            maxPerStatCopper = (gpsG > 0) and math_floor(gpsG * 10000 + 0.5) or 0,
+            reserveCopper = (resG > 0) and math_floor(resG * 10000 + 0.5) or 0,
+            buyNew = AP:GetSetting("aucBuyNew") ~= false,
+            buyForge = AP:GetSetting("aucBuyForge") ~= false,
+            skipOwned = AP:GetSetting("aucSkipOwned") ~= false,
+            money = moneyOverride,
+            sessionBought = eng.sessionBought,
+            sessionSkipped = eng.sessionSkipped,
+        }
+    end
+    eng.GetAutoBuyOpts = GetAutoBuyOpts
+
+    local function BuildScanPasses()
+        local cls = (type(UnitClass) == "function") and select(2, UnitClass("player")) or nil
+        local ai = cls and CLASS_ARMOR_INFO[cls] or nil
+        local passes = {
+            { label = "Оружие (1H)", filter = "2:0:-1,2:4:-1,2:7:-1,2:13:-1,2:15:-1,2:19:-1" },
+            { label = "Оружие (2H/Дальн.)", filter = "2:1:-1,2:5:-1,2:6:-1,2:8:-1,2:10:-1,2:2:-1,2:3:-1,2:16:-1,2:18:-1" },
+        }
+        if ai then
+            passes[#passes + 1] = { label = "Доспехи (" .. ai.name .. ")", filter = "4:" .. ai.sub .. ":-1" }
+        else
+            passes[#passes + 1] = { label = "Доспехи", filter = "4:-1:-1" }
+        end
+        passes[#passes + 1] = { label = "Бижутерия / Плащи / Щиты", filter = "4:0:-1,4:1:16,4:6:-1,4:7:-1,4:8:-1,4:9:-1,4:10:-1" }
+        return passes
+    end
+
+    local function RebuildScanResults()
+        local out = {}
+        for _, row in pairs(eng.rawByKey) do
+            local c = AP:BuildAuctionCandidate(row.entry, row.randProp, row.minBuy, row.qty, row.own, row.name, row.quality, {
+                commodity = row.commodity,
+                primeRow = row,
+                forgeMap = eng.scanForgeMap,
+            })
+            if c then out[#out + 1] = c end
+        end
+        AP:SortAuctionCandidates(out)
+        eng.scanResults = out
+        eng.hasScan = true
+        eng.scanTime = GetTime()
+        return out
+    end
+
+    function AP:GetActiveAuctionCandidates()
+        local kind = GetOpenAuctionKind()
+        if kind == "prime" and eng.hasScan and type(eng.scanResults) == "table" then
+            -- Refresh dynamic ownership/blacklist/sort without losing scanned rows
+            local out = {}
+            for _, it in ipairs(eng.scanResults) do
+                if it and it.itemId then
+                    local owned, ownedWhere = AP:GetItemOwnedWhere(it.itemId)
+                    it.isOwned = owned
+                    it.ownedWhere = ownedWhere
+                    it.isBlacklisted = AP:IsItemBlacklisted(it.itemId, it.lotTier)
+                    -- Re-check if item was absorbed since scan
+                    local st = AP:GetItemServerStatus(it.itemId, it.sfx or 0)
+                    if st and st.isCompleted then
+                        it.isCompleted = true
+                    else
+                        out[#out + 1] = it
+                    end
+                end
+            end
+            AP:SortAuctionCandidates(out)
+            eng.scanResults = out
+            return out
+        end
+        return AP:GetAuctionForgeCandidates()
+    end
+
+    function AP:GetAuctionAutoBuyPreview(cands)
+        cands = cands or AP:GetActiveAuctionCandidates()
+        local opts = GetAutoBuyOpts()
+        local money = (type(GetMoney) == "function" and GetMoney()) or 0
+        local simMoney = money
+        local seen = {}
+        local eligible, estCopper, estStats = {}, 0, 0
+        for _, it in ipairs(cands) do
+            local dkey = it.dedupKey or tostring(it.itemId)
+            if not seen[dkey] then
+                opts.money = simMoney
+                local ok = AP:EvaluateAuctionAutoBuy(it, opts)
+                if ok then
+                    seen[dkey] = true
+                    eligible[#eligible + 1] = it
+                    estCopper = estCopper + (it.buyout or 0)
+                    estStats = estStats + (it.gainNowStats or 0)
+                    simMoney = simMoney - (it.buyout or 0)
+                end
+            end
+        end
+        return eligible, estCopper, estStats
+    end
+
+    local driver = CreateFrame("Frame")
+    driver:Hide()
+
+    local function FireEngineUpdate()
+        AP:Fire("AUCTION_ENGINE_UPDATED", eng.state)
+    end
+
+    function AP:StopAuctionEngine(reason, silent)
+        local wasBusy = (eng.state ~= "IDLE")
+        local wasBuying = (eng.state == "BUY_FETCH_LOTS" or eng.state == "BUY_SEND_BID" or eng.state == "BUY_WAIT_RESULT" or eng.state == "BLIZZ_BUY")
+        eng.state = "IDLE"
+        eng.curSeq = nil
+        eng.waitUntil = 0
+        eng.timeoutAt = 0
+        eng.waitHelloGoal = nil
+        eng.curItem = nil
+        eng.fetchedLots = nil
+        eng.pendingBid = nil
+        eng.buyQueue = {}
+        eng.buyIdx = 0
+        eng.buyTotal = 0
+        eng.singleMode = false
+        eng.singleTargetMax = nil
+        driver:Hide()
+        if reason and reason ~= "" then
+            eng.statusText = reason
+        elseif wasBusy then
+            eng.statusText = "Остановлено"
+        end
+        if wasBuying and not silent and DEFAULT_CHAT_FRAME then
+            DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                "|cff38bdf8[AttuneParser Аук]|r %s (куплено за сессию: |cff40ff40%d|r, потрачено: %s, +%d стат).",
+                reason or "Автовыкуп остановлен", eng.boughtCount, FormatCoinsPlain(eng.spentCopper), eng.gainedStats
+            ))
+        end
+        FireEngineUpdate()
+    end
+
+    function AP:ResetAuctionSession()
+        eng.sessionBought = {}
+        eng.sessionSkipped = {}
+        eng.failedLotIds = {}
+        eng.boughtCount = 0
+        eng.spentCopper = 0
+        eng.gainedStats = 0
+        eng.skippedCount = 0
+        eng.failedCount = 0
+        eng.lastErr = nil
+        eng.statusText = "Сессия сброшена"
+        FireEngineUpdate()
+    end
+
+    function AP:ToggleAuctionSessionSkip(it)
+        if not it or not it.itemId then return end
+        local dkey = it.dedupKey or tostring(it.itemId)
+        if eng.sessionSkipped[dkey] then
+            eng.sessionSkipped[dkey] = nil
+        else
+            eng.sessionSkipped[dkey] = true
+        end
+        FireEngineUpdate()
+    end
+
+    local function FinishAutoBuy(note)
+        local bought = eng.boughtCount
+        local spent = eng.spentCopper
+        local stats = eng.gainedStats
+        local skipped = eng.skippedCount
+        local wasSingle = eng.singleMode
+        eng.state = "IDLE"
+        eng.curSeq = nil
+        eng.curItem = nil
+        eng.fetchedLots = nil
+        eng.pendingBid = nil
+        eng.buyQueue = {}
+        eng.buyIdx = 0
+        eng.buyTotal = 0
+        eng.singleMode = false
+        eng.singleTargetMax = nil
+        driver:Hide()
+        eng.statusText = note or (wasSingle and "Готово" or string.format("Готово: куплено %d (+%d стат)", bought, stats))
+        if not wasSingle and DEFAULT_CHAT_FRAME then
+            DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                "|cff38bdf8[AttuneParser Аук]|r Автовыкуп завершен: куплено |cff40ff40%d|r шт. (|cff40ff40+%d стат|r), потрачено %s%s. Заберите лоты на почте.",
+                bought, stats, FormatCoinsPlain(spent),
+                skipped > 0 and string.format(", пропущено: %d", skipped) or ""
+            ))
+        end
+        FireEngineUpdate()
+    end
+
+    local function AdvanceBuyQueue()
+        if eng.state == "IDLE" then return end
+        if InCombatLockdown and InCombatLockdown() then
+            AP:StopAuctionEngine("Остановлено: вход в бой")
+            return
+        end
+        local kind = GetOpenAuctionKind()
+        if not kind then
+            AP:StopAuctionEngine("Аукцион закрыт")
+            return
+        end
+
+        while eng.buyIdx < #eng.buyQueue do
+            eng.buyIdx = eng.buyIdx + 1
+            local it = eng.buyQueue[eng.buyIdx]
+            if it and it.itemId then
+                local opts = GetAutoBuyOpts()
+                if eng.singleMode then
+                    opts.maxPriceCopper = 0
+                    opts.maxPerStatCopper = 0
+                    opts.buyNew = true
+                    opts.buyForge = true
+                    opts.skipOwned = false
+                end
+                local ok, code, rtxt = AP:EvaluateAuctionAutoBuy(it, opts)
+                if not ok then
+                    if code == "reserve" or code == "no_money" then
+                        FinishAutoBuy("Стоп: " .. (rtxt or "лимит золота"))
+                        return
+                    end
+                    eng.skippedCount = eng.skippedCount + 1
+                else
+                    eng.curItem = it
+                    eng.fetchedLots = nil
+                    eng.pendingBid = nil
+                    if kind == "prime" then
+                        eng.state = "BUY_FETCH_LOTS"
+                        eng.curSeq = nil
+                        eng.waitUntil = eng.lastSendAt + AH_GAP
+                        eng.timeoutAt = 0
+                        eng.statusText = string.format("Проверка %d/%d: %s", eng.buyIdx, eng.buyTotal, tostring(it.name or "?"))
+                        driver:Show()
+                        FireEngineUpdate()
+                        return
+                    else
+                        eng.state = "BLIZZ_BUY"
+                        eng.waitUntil = eng.lastSendAt + AH_GAP
+                        eng.timeoutAt = 0
+                        eng.statusText = string.format("Выкуп %d/%d: %s", eng.buyIdx, eng.buyTotal, tostring(it.name or "?"))
+                        driver:Show()
+                        FireEngineUpdate()
+                        return
+                    end
+                end
+            end
+        end
+
+        FinishAutoBuy()
+    end
+
+    local function SendNextScanPass()
+        if eng.scanPassIdx >= #eng.scanPasses then
+            local res = RebuildScanResults()
+            local elig, estC, estS = AP:GetAuctionAutoBuyPreview(res)
+            eng.state = "IDLE"
+            eng.curSeq = nil
+            driver:Hide()
+            eng.statusText = string.format("Скан готов: %d лотов (под выкуп: %d, ~%s, +%d стат)",
+                #res, #elig, FormatCoinsPlain(estC), estS)
+            FireEngineUpdate()
+            return
+        end
+        eng.scanPassIdx = eng.scanPassIdx + 1
+        eng.retries = 0
+        eng.curSeq = nil
+        eng.waitUntil = eng.lastSendAt + AH_GAP
+        eng.timeoutAt = 0
+        local p = eng.scanPasses[eng.scanPassIdx]
+        eng.statusText = string.format("Скан (%d/%d): %s...", eng.scanPassIdx, #eng.scanPasses, p.label)
+        driver:Show()
+        FireEngineUpdate()
+    end
+
+    local function StartScanActual()
+        local kind = GetOpenAuctionKind()
+        if kind == "blizz" then
+            eng.hasScan = false
+            eng.scanResults = nil
+            eng.statusText = "Обновлена текущая страница 3.3.5"
+            FireEngineUpdate()
+            return true
+        end
+        if kind ~= "prime" then
+            eng.statusText = "Откройте аукцион у аукциониста"
+            FireEngineUpdate()
+            return false
+        end
+        local pah = rawget(_G, "PrimeAH")
+        if pah and pah.serverOk == false then
+            eng.statusText = "Сервер не видит аукциониста (подойдите ближе)"
+            FireEngineUpdate()
+            return false
+        end
+        if pah and pah.serverOk == nil then
+            eng.state = "WAIT_HELLO"
+            eng.waitHelloGoal = "SCAN"
+            eng.timeoutAt = GetTime() + 2.5
+            eng.statusText = "Ожидание ответа аукциона..."
+            driver:Show()
+            FireEngineUpdate()
+            return true
+        end
+
+        eng.state = "SCANNING"
+        eng.scanPasses = BuildScanPasses()
+        eng.scanPassIdx = 0
+        eng.rawByKey = {}
+        eng.scanForgeMap = {}
+        for k, v in pairs(AP.auctionForge or {}) do
+            eng.scanForgeMap[k] = v
+        end
+        SendNextScanPass()
+        return true
+    end
+
+    function AP:StartAuctionScan()
+        if eng.state ~= "IDLE" then
+            AP:StopAuctionEngine("Скан остановлен", true)
+            return false
+        end
+        return StartScanActual()
+    end
+
+    local function LaunchBuyQueue(queue, isSingle, singleMaxCopper)
+        if not queue or #queue == 0 then
+            eng.statusText = "Нет подходящих позиций под текущие лимиты"
+            FireEngineUpdate()
+            return false
+        end
+        if InCombatLockdown and InCombatLockdown() then
+            eng.statusText = "Недоступно в бою"
+            FireEngineUpdate()
+            return false
+        end
+        local kind = GetOpenAuctionKind()
+        if not kind then
+            eng.statusText = "Откройте аукцион"
+            FireEngineUpdate()
+            return false
+        end
+        if kind == "prime" then
+            local pah = rawget(_G, "PrimeAH")
+            if pah and pah.serverOk == false then
+                eng.statusText = "Сервер не видит аукциониста"
+                FireEngineUpdate()
+                return false
+            end
+            if pah and pah.serverOk == nil then
+                eng.state = "WAIT_HELLO"
+                eng.waitHelloGoal = { kind = "BUY", queue = queue, single = isSingle, singleMax = singleMaxCopper }
+                eng.timeoutAt = GetTime() + 2.5
+                eng.statusText = "Ожидание ответа аукциона..."
+                driver:Show()
+                FireEngineUpdate()
+                return true
+            end
+        end
+
+        eng.buyQueue = queue
+        eng.buyIdx = 0
+        eng.buyTotal = #queue
+        eng.singleMode = isSingle and true or false
+        eng.singleTargetMax = singleMaxCopper
+        eng.skippedCount = 0
+        eng.failedCount = 0
+        eng.state = "BUY_FETCH_LOTS"
+        AdvanceBuyQueue()
+        return true
+    end
+
+    function AP:StartAuctionAutoBuy()
+        if eng.state ~= "IDLE" then
+            AP:StopAuctionEngine("Остановлено пользователем")
+            return false
+        end
+        local elig = AP:GetAuctionAutoBuyPreview()
+        return LaunchBuyQueue(elig, false, nil)
+    end
+
+    function AP:BuySingleAuctionCandidate(it)
+        if not it or not it.itemId then return false end
+        if eng.state ~= "IDLE" then return false end
+        local bo = tonumber(it.buyout) or 0
+        if bo <= 0 then
+            eng.statusText = "У лота нет цены выкупа"
+            FireEngineUpdate()
+            return false
+        end
+        return LaunchBuyQueue({ it }, true, bo)
+    end
+
+    local function PickBestLiveLot(cur, lots)
+        if not cur or type(lots) ~= "table" or #lots == 0 then return nil, "no_lots", "Лот уже продан" end
+        table.sort(lots, function(a, b)
+            local ax = (a.buyout and a.buyout > 0) and a.buyout or 1e15
+            local bx = (b.buyout and b.buyout > 0) and b.buyout or 1e15
+            if ax ~= bx then return ax < bx end
+            return (a.id or 0) < (b.id or 0)
+        end)
+
+        local opts = GetAutoBuyOpts()
+        if eng.singleMode then
+            opts.maxPriceCopper = eng.singleTargetMax or cur.buyout or 0
+            opts.maxPerStatCopper = 0
+            opts.buyNew = true
+            opts.buyForge = true
+            opts.skipOwned = false
+        end
+
+        local lastCode, lastReason = "no_buyout", "Нет подходящего лота"
+        for _, lot in ipairs(lots) do
+            if lot.id and lot.id > 0 and not lot.own and not eng.failedLotIds[lot.id] and (lot.buyout or 0) > 0 then
+                local forgeKey = cur.itemId .. ":" .. lot.buyout .. ":" .. (lot.count or 1)
+                local liveTier = (AP.auctionForge and AP.auctionForge[forgeKey]) or eng.scanForgeMap[forgeKey]
+                local lotTier = cur.lotTier
+                local needsCheck = cur.needsForgeCheck
+                local gainPct = cur.gainNowPct or 0
+                local gainStats = cur.gainNowStats or 0
+                if liveTier ~= nil then
+                    if liveTier > (cur.doneTier or -1) then
+                        lotTier = liveTier
+                        needsCheck = false
+                        local lp = (AP.TIER_PCT and AP.TIER_PCT[liveTier]) or 20
+                        gainPct = math_max(0, lp - (cur.curPct or 0))
+                        gainStats = math_floor((cur.coreStatsSum or 0) * (gainPct / 100) + 0.5)
+                    else
+                        lotTier = nil
+                        needsCheck = true
+                    end
+                elseif not cur.isNew then
+                    -- Require confirmed forge tier for non-new items
+                    if cur.lotTier == nil or lot.buyout ~= cur.buyout then
+                        lotTier = nil
+                        needsCheck = true
+                    end
+                else
+                    lotTier = 0
+                    needsCheck = false
+                end
+
+                local probe = {
+                    itemId = cur.itemId,
+                    dedupKey = cur.dedupKey,
+                    isCompleted = cur.isCompleted,
+                    own = lot.own,
+                    commodity = cur.commodity,
+                    isBlacklisted = cur.isBlacklisted,
+                    ownedWhere = cur.ownedWhere,
+                    isNew = cur.isNew,
+                    doneTier = cur.doneTier,
+                    lotTier = lotTier,
+                    needsForgeCheck = needsCheck,
+                    gainNowPct = gainPct,
+                    gainNowStats = gainStats,
+                    buyout = lot.buyout,
+                }
+                local ok, code, rtxt = AP:EvaluateAuctionAutoBuy(probe, opts)
+                if ok then
+                    return lot, "ok", "ok", gainStats
+                else
+                    lastCode, lastReason = code, rtxt
+                end
+            end
+        end
+        return nil, lastCode, lastReason
+    end
+
+    driver:SetScript("OnUpdate", function()
+        local now = GetTime()
+        if eng.state == "IDLE" then
+            driver:Hide()
+            return
+        end
+        if InCombatLockdown and InCombatLockdown() then
+            AP:StopAuctionEngine("Остановлено: вход в бой")
+            return
+        end
+        local kind = GetOpenAuctionKind()
+        if not kind then
+            AP:StopAuctionEngine("Аукцион закрыт")
+            return
+        end
+
+        if eng.state == "WAIT_HELLO" then
+            local pah = rawget(_G, "PrimeAH")
+            if pah and pah.serverOk == true then
+                local goal = eng.waitHelloGoal
+                eng.waitHelloGoal = nil
+                eng.state = "IDLE"
+                if goal == "SCAN" then
+                    StartScanActual()
+                elseif type(goal) == "table" and goal.kind == "BUY" then
+                    LaunchBuyQueue(goal.queue, goal.single, goal.singleMax)
+                end
+            elseif pah and pah.serverOk == false then
+                AP:StopAuctionEngine("Сервер не видит аукциониста")
+            elseif eng.timeoutAt > 0 and now >= eng.timeoutAt then
+                AP:StopAuctionEngine("Таймаут подключения к аукциону")
+            end
+            return
+        end
+
+        if eng.state == "SCANNING" then
+            if eng.curSeq == nil then
+                if now >= eng.waitUntil then
+                    local pass = eng.scanPasses[eng.scanPassIdx]
+                    if not pass then
+                        SendNextScanPass()
+                        return
+                    end
+                    local seq = NextSeq()
+                    eng.curSeq = seq
+                    eng.timeoutAt = now + AH_TIMEOUT
+                    SendAH("SEARCH", seq, -1, -1, QMASK_ATTUNE, 0, pass.filter, "")
+                end
+            elseif eng.timeoutAt > 0 and now >= eng.timeoutAt then
+                eng.curSeq = nil
+                SendNextScanPass()
+            end
+            return
+        end
+
+        if eng.state == "BUY_FETCH_LOTS" then
+            if eng.curSeq == nil then
+                if now >= eng.waitUntil then
+                    local cur = eng.curItem
+                    if not cur then AdvanceBuyQueue(); return end
+                    local seq = NextSeq()
+                    eng.curSeq = seq
+                    eng.fetchedLots = {}
+                    eng.timeoutAt = now + AH_TIMEOUT
+                    SendAH("ITEMS", seq, cur.itemId, cur.randProp or 0)
+                end
+            elseif eng.timeoutAt > 0 and now >= eng.timeoutAt then
+                eng.curSeq = nil
+                eng.skippedCount = eng.skippedCount + 1
+                AdvanceBuyQueue()
+            end
+            return
+        end
+
+        if eng.state == "BUY_SEND_BID" then
+            if now >= eng.waitUntil then
+                local pb = eng.pendingBid
+                if not pb or not pb.lot then
+                    AdvanceBuyQueue()
+                    return
+                end
+                eng.state = "BUY_WAIT_RESULT"
+                eng.timeoutAt = now + AH_TIMEOUT
+                pb.sentAt = now
+                eng.statusText = string.format("Выкуп %d/%d: %s (%s)",
+                    eng.buyIdx, eng.buyTotal, tostring(pb.item.name or "?"), FormatCoinsPlain(pb.lot.buyout))
+                SendAH("BID", pb.lot.id, pb.lot.buyout)
+                FireEngineUpdate()
+            end
+            return
+        end
+
+        if eng.state == "BUY_WAIT_RESULT" then
+            if eng.timeoutAt > 0 and now >= eng.timeoutAt then
+                if eng.pendingBid and eng.pendingBid.lot then
+                    eng.failedLotIds[eng.pendingBid.lot.id] = true
+                end
+                eng.failedCount = eng.failedCount + 1
+                eng.pendingBid = nil
+                AdvanceBuyQueue()
+            end
+            return
+        end
+
+        if eng.state == "BLIZZ_BUY" then
+            if now >= eng.waitUntil then
+                local cur = eng.curItem
+                if not cur or not cur.auctionIndex or type(PlaceAuctionBid) ~= "function" or type(GetAuctionItemInfo) ~= "function" then
+                    eng.skippedCount = eng.skippedCount + 1
+                    AdvanceBuyQueue()
+                    return
+                end
+                local nm, _, count, _, _, _, _, _, bo9, bo10, _, _, _, _, _, _, id17 = GetAuctionItemInfo("list", cur.auctionIndex)
+                local lnk = type(GetAuctionItemLink) == "function" and GetAuctionItemLink("list", cur.auctionIndex) or nil
+                local liveId = id17 or (lnk and AP.ExtractItemId(lnk))
+                local liveBo = (id17 and bo10) or bo9 or 0
+                local maxAllow = eng.singleMode and (eng.singleTargetMax or cur.buyout or 0) or (GetAutoBuyOpts().maxPriceCopper or 0)
+                if nm and liveId == cur.itemId and liveBo > 0 and (maxAllow <= 0 or liveBo <= maxAllow) and liveBo <= (GetMoney and GetMoney() or 0) then
+                    eng.lastSendAt = now
+                    local okCall = pcall(PlaceAuctionBid, "list", cur.auctionIndex, liveBo)
+                    if okCall then
+                        eng.sessionBought[cur.dedupKey or tostring(cur.itemId)] = true
+                        eng.boughtCount = eng.boughtCount + 1
+                        eng.spentCopper = eng.spentCopper + liveBo
+                        eng.gainedStats = eng.gainedStats + (cur.gainNowStats or 0)
+                        if DEFAULT_CHAT_FRAME then
+                            DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                                "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплено:|r %s (|cff40ff40+%d стат|r) за %s",
+                                ItemColorName(cur), cur.gainNowStats or 0, FormatCoinsPlain(liveBo)
+                            ))
+                        end
+                    else
+                        eng.failedCount = eng.failedCount + 1
+                    end
+                else
+                    eng.skippedCount = eng.skippedCount + 1
+                end
+                AdvanceBuyQueue()
+            end
+        end
+    end)
+
+    local function OnAHAddonMessage(prefix, msg)
+        if type(prefix) ~= "string" or string.sub(prefix, 1, 9) ~= "ASMSG_AH_" then return end
+        local op = string.sub(prefix, 10)
+        local t = SplitTab(msg or "")
+
+        if op == "SR" and eng.state == "SCANNING" and eng.curSeq and tonumber(t[1]) == eng.curSeq then
+            local entry = tonumber(t[2])
+            if entry then
+                local rp = tonumber(t[3]) or 0
+                local minBuy = tonumber(t[4]) or 0
+                local qty = tonumber(t[5]) or 0
+                local flags = tonumber(t[6]) or 0
+                local row = {
+                    entry = entry,
+                    randProp = rp,
+                    minBuy = minBuy,
+                    qty = qty,
+                    flags = flags,
+                    commodity = (flags % 2) == 1,
+                    own = (math_floor(flags / 2) % 2) == 1,
+                    quality = tonumber(t[7]) or 0,
+                    req = tonumber(t[8]) or 0,
+                    ilvl = tonumber(t[9]) or 0,
+                    class = tonumber(t[10]) or 0,
+                    slots = tonumber(t[11]) or 0,
+                    name = t[12] or "",
+                    link = (type(GetItemInfo) == "function" and select(2, GetItemInfo("item:" .. entry .. ":0:0:0:0:0:" .. rp))) or nil,
+                }
+                local k = entry .. ":" .. rp
+                local prev = eng.rawByKey[k]
+                if not prev or (row.minBuy > 0 and (prev.minBuy <= 0 or row.minBuy < prev.minBuy)) then
+                    eng.rawByKey[k] = row
+                end
+            end
+        elseif op == "SE" and eng.state == "SCANNING" and eng.curSeq and tonumber(t[1]) == eng.curSeq then
+            eng.curSeq = nil
+            if t[4] == "busy" and eng.retries < 3 then
+                eng.retries = eng.retries + 1
+                eng.waitUntil = GetTime() + AH_BUSY_RETRY
+                eng.timeoutAt = 0
+                return
+            end
+            SendNextScanPass()
+        elseif op == "IT" and eng.state == "BUY_FETCH_LOTS" and eng.curSeq and tonumber(t[1]) == eng.curSeq then
+            local fl = tonumber(t[8]) or 0
+            eng.fetchedLots = eng.fetchedLots or {}
+            eng.fetchedLots[#eng.fetchedLots + 1] = {
+                id = tonumber(t[2]),
+                count = tonumber(t[3]) or 1,
+                bid = tonumber(t[4]) or 0,
+                minBid = tonumber(t[5]) or 0,
+                buyout = tonumber(t[6]) or 0,
+                time = tonumber(t[7]) or 4,
+                own = (fl % 2) == 1,
+                myBid = (math_floor(fl / 2) % 2) == 1,
+                hasBid = (math_floor(fl / 4) % 2) == 1,
+                randProp = tonumber(t[9]) or 0,
+                suffix = tonumber(t[10]) or 0,
+                ench = tonumber(t[11]) or 0,
+            }
+        elseif op == "IE" and eng.state == "BUY_FETCH_LOTS" and eng.curSeq and tonumber(t[1]) == eng.curSeq then
+            eng.curSeq = nil
+            local cur = eng.curItem
+            local bestLot, code, rtxt, liveStats = PickBestLiveLot(cur, eng.fetchedLots)
+            eng.fetchedLots = nil
+            if bestLot then
+                eng.pendingBid = { item = cur, lot = bestLot, liveStats = liveStats or cur.gainNowStats or 0 }
+                eng.state = "BUY_SEND_BID"
+                eng.waitUntil = eng.lastSendAt + AH_GAP
+                eng.timeoutAt = 0
+                driver:Show()
+            else
+                if code == "reserve" or code == "no_money" then
+                    FinishAutoBuy("Стоп: " .. (rtxt or "лимит золота"))
+                    return
+                end
+                eng.skippedCount = eng.skippedCount + 1
+                if eng.singleMode and DEFAULT_CHAT_FRAME then
+                    DEFAULT_CHAT_FRAME:AddMessage("|cff38bdf8[AttuneParser Аук]|r |cffffb040Пропуск:|r " .. tostring(cur and cur.name or "?") .. " - " .. tostring(rtxt or code))
+                end
+                AdvanceBuyQueue()
+            end
+        elseif op == "R" and eng.state == "BUY_WAIT_RESULT" and eng.pendingBid then
+            local what, ok, srvMsg = t[1], (t[2] == "1"), t[3] or ""
+            if what == "BID" then
+                local pb = eng.pendingBid
+                eng.pendingBid = nil
+                if ok then
+                    local dkey = pb.item.dedupKey or tostring(pb.item.itemId)
+                    eng.sessionBought[dkey] = true
+                    eng.boughtCount = eng.boughtCount + 1
+                    eng.spentCopper = eng.spentCopper + (pb.lot.buyout or 0)
+                    local stGain = pb.liveStats or pb.item.gainNowStats or 0
+                    eng.gainedStats = eng.gainedStats + stGain
+                    if DEFAULT_CHAT_FRAME then
+                        DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                            "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплено:|r %s (|cff40ff40+%d стат|r) за %s",
+                            ItemColorName(pb.item), stGain, FormatCoinsPlain(pb.lot.buyout)
+                        ))
+                    end
+                else
+                    if pb.lot and pb.lot.id then eng.failedLotIds[pb.lot.id] = true end
+                    eng.failedCount = eng.failedCount + 1
+                    eng.lastErr = srvMsg
+                    if DEFAULT_CHAT_FRAME and srvMsg ~= "" then
+                        DEFAULT_CHAT_FRAME:AddMessage("|cff38bdf8[AttuneParser Аук]|r |cffff7070Отказ:|r " .. tostring(pb.item.name or "?") .. " - " .. srvMsg)
+                    end
+                end
+                FireEngineUpdate()
+                AdvanceBuyQueue()
+            end
+        end
+    end
+
+    AP:RegisterCallback("AUCTION_FORGE_UPDATED", function()
+        if eng.state == "SCANNING" or eng.hasScan then
+            for k, v in pairs(AP.auctionForge or {}) do
+                eng.scanForgeMap[k] = v
+            end
+        end
+    end)
+
+    local engEv = CreateFrame("Frame")
+    engEv:RegisterEvent("CHAT_MSG_ADDON")
+    engEv:RegisterEvent("AUCTION_HOUSE_CLOSED")
+    engEv:RegisterEvent("PLAYER_REGEN_DISABLED")
+    engEv:SetScript("OnEvent", function(_, event, a1, a2)
+        if event == "CHAT_MSG_ADDON" then
+            OnAHAddonMessage(a1, a2)
+        elseif event == "AUCTION_HOUSE_CLOSED" then
+            if eng.state ~= "IDLE" then
+                AP:StopAuctionEngine("Аукцион закрыт")
+            end
+            eng.hasScan = false
+            eng.scanResults = nil
+            eng.scanForgeMap = {}
+            FireEngineUpdate()
+        elseif event == "PLAYER_REGEN_DISABLED" then
+            if eng.state ~= "IDLE" then
+                AP:StopAuctionEngine("Остановлено: вход в бой")
+            end
+        end
+    end)
+end
+
+---------------------------------------------------------------------------
+-- 2B. Самодостаточный помощник аукциона (PrimeAuctionHouse + 3.3.5 UI)
+---------------------------------------------------------------------------
+do
+    local math_floor = math.floor
     local aucBtn, aucFrame
     local aucRows = {}
     local aucData = {}
     local hookState = { prime = false, blizz = false }
+
+    local SORT_ORDER = { "gps", "stats", "price" }
+    local SORT_LABELS = {
+        gps   = "Сорт: зол./ст.",
+        stats = "Сорт: +стат",
+        price = "Сорт: цена",
+    }
 
     local function IsAnyAuctionOpen()
         local pf = rawget(_G, "PrimeAuctionHouseFrame")
@@ -1535,7 +2415,7 @@ do
         if anchor then
             local right = anchor.GetRight and anchor:GetRight() or 0
             local uiRight = UIParent.GetRight and UIParent:GetRight() or 1280
-            local w = aucFrame:GetWidth() or 418
+            local w = aucFrame:GetWidth() or 458
             if right > 0 and (right + w + 8) > uiRight then
                 aucFrame:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -4, 0)
             else
@@ -1549,8 +2429,21 @@ do
     local function FormatCoins(c)
         c = tonumber(c) or 0
         if c <= 0 then return "-" end
-        local g = math.floor(c / 10000)
-        local s = math.floor((c % 10000) / 100)
+        local g = math_floor(c / 10000)
+        local s = math_floor((c % 10000) / 100)
+        if g >= 100 then
+            return string.format("%d з.", g)
+        elseif g > 0 then
+            return string.format("%dз %02dс", g, s)
+        end
+        return string.format("%dс %02dм", s, c % 100)
+    end
+
+    local function FormatCoinsFull(c)
+        c = tonumber(c) or 0
+        if c <= 0 then return "-" end
+        local g = math_floor(c / 10000)
+        local s = math_floor((c % 10000) / 100)
         if g > 0 then
             return string.format("%d зол. %d сер.", g, s)
         end
@@ -1566,10 +2459,103 @@ do
         end
     end
 
+    local function IsEBFocused(eb)
+        if not eb then return false end
+        if type(GetCurrentKeyBoardFocus) == "function" and GetCurrentKeyBoardFocus() == eb then return true end
+        if eb._apFocused then return true end
+        if type(eb.HasFocus) == "function" and eb:HasFocus() then return true end
+        return false
+    end
+
+    local function MakeNumericInput(parent, labelText, x, y, boxW, settingKey, tipTitle, tipText)
+        local lbl = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(lbl, "R", 11) end
+        lbl:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y - 3)
+        lbl:SetText("|cffcbd5e1" .. labelText .. "|r")
+
+        local wrap = CreateFrame("Frame", nil, parent)
+        wrap:SetSize(boxW, 20)
+        wrap:SetPoint("LEFT", lbl, "RIGHT", 4, 0)
+        PS.StyleInput(wrap)
+
+        local eb = CreateFrame("EditBox", nil, wrap)
+        eb:SetPoint("TOPLEFT", wrap, "TOPLEFT", 4, -2)
+        eb:SetPoint("BOTTOMRIGHT", wrap, "BOTTOMRIGHT", -4, 2)
+        if eb.SetNumeric then eb:SetNumeric(true) end
+        if eb.SetMaxLetters then eb:SetMaxLetters(6) end
+        if eb.SetJustifyH then eb:SetJustifyH("CENTER") end
+        if PS.ApplyFont then PS.ApplyFont(eb, "B", 11) end
+        PS.WireEditBox(eb, wrap)
+        eb:SetText(tostring(tonumber(AP:GetSetting(settingKey)) or 0))
+
+        local function Commit()
+            local v = tonumber(eb:GetText()) or 0
+            if v < 0 then v = 0 end
+            AP:SetSetting(settingKey, v)
+            eb:SetText(tostring(v))
+        end
+        eb:HookScript("OnEditFocusGained", function(self) self._apFocused = true end)
+        eb:HookScript("OnEditFocusLost", function(self) self._apFocused = false; Commit() end)
+        eb:SetScript("OnEnterPressed", function(self) self:ClearFocus(); Commit() end)
+        eb:SetScript("OnEscapePressed", function(self) self:SetText(tostring(tonumber(AP:GetSetting(settingKey)) or 0)); self:ClearFocus() end)
+
+        local function ShowTip(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cffffd200" .. tipTitle .. "|r")
+            GameTooltip:AddLine(tipText, 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end
+        wrap:SetScript("OnEnter", ShowTip)
+        wrap:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        eb:HookScript("OnEnter", ShowTip)
+        eb:HookScript("OnLeave", function() GameTooltip:Hide() end)
+        return eb, wrap
+    end
+
+    local function MakeCompactToggle(parent, x, y, w, labelText, settingKey, tipTitle, tipText)
+        local b = CreateFrame("Button", nil, parent)
+        b:SetSize(w, 20)
+        b:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+        b:RegisterForClicks("LeftButtonUp")
+
+        local chk = CreateFrame("Frame", nil, b)
+        chk:SetSize(14, 14)
+        chk:SetPoint("LEFT", b, "LEFT", 0, 0)
+        local mark = chk:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        mark:SetPoint("CENTER", 0, 0)
+        b.chk = chk
+        b.mark = mark
+
+        local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(fs, "R", 11) end
+        fs:SetPoint("LEFT", chk, "RIGHT", 5, 0)
+        fs:SetText(labelText)
+        b.label = fs
+
+        function b:Sync()
+            local on = AP:GetSetting(settingKey) ~= false
+            PS.StyleCheck(self.chk, self.mark, on)
+            self.label:SetTextColor(on and 0.94 or 0.56, on and 0.96 or 0.60, on and 0.98 or 0.68)
+        end
+        b:SetScript("OnClick", function(self)
+            AP:SetSetting(settingKey, AP:GetSetting(settingKey) == false)
+            self:Sync()
+        end)
+        b:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cffffd200" .. tipTitle .. "|r")
+            GameTooltip:AddLine(tipText, 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        b:Sync()
+        return b
+    end
+
     local function EnsureAuctionFrame()
         if aucFrame then return aucFrame end
         local f = CreateFrame("Frame", "AP_AuctionFrame", UIParent)
-        f:SetSize(418, 538)
+        f:SetSize(458, 538)
         f:SetPoint("RIGHT", UIParent, "RIGHT", -24, 20)
         f:SetFrameStrata("MEDIUM")
         f:SetToplevel(true)
@@ -1586,7 +2572,7 @@ do
             self:StopMovingOrSizing()
             local pt, _, rpt, x, y = self:GetPoint(1)
             if pt then
-                AP:SetSetting("aucFramePos", { point = pt, relPoint = rpt or pt, x = math.floor(x + 0.5), y = math.floor(y + 0.5) })
+                AP:SetSetting("aucFramePos", { point = pt, relPoint = rpt or pt, x = math_floor(x + 0.5), y = math_floor(y + 0.5) })
             end
             AP:SetSetting("aucDocked", false)
             AnchorAuctionFrame()
@@ -1613,7 +2599,7 @@ do
             else
                 local pt, _, rpt, x, y = f:GetPoint(1)
                 if pt then
-                    AP:SetSetting("aucFramePos", { point = pt, relPoint = rpt or pt, x = math.floor(x + 0.5), y = math.floor(y + 0.5) })
+                    AP:SetSetting("aucFramePos", { point = pt, relPoint = rpt or pt, x = math_floor(x + 0.5), y = math_floor(y + 0.5) })
                 end
                 AP:SetSetting("aucDocked", false)
             end
@@ -1637,44 +2623,119 @@ do
         local hdr = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         if PS.ApplyFont then PS.ApplyFont(hdr, "H", 13.5) end
         hdr:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 38 or 14, -12)
-        hdr:SetSize(252, 16)
+        hdr:SetSize(290, 16)
         hdr:SetJustifyH("LEFT")
         if hdr.SetWordWrap then hdr:SetWordWrap(false) end
-        hdr:SetText("|cffffd200AttuneParser - Подсказки аукциона|r")
+        hdr:SetText("|cffffd200AttuneParser - Аукцион и Автовыкуп|r")
 
         f.sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        if PS.ApplyFont then PS.ApplyFont(f.sub, "R", 11.5) end
+        if PS.ApplyFont then PS.ApplyFont(f.sub, "R", 11.2) end
         f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 38 or 14, -31)
-        f.sub:SetSize(364, 16)
+        f.sub:SetSize(408, 16)
         f.sub:SetJustifyH("LEFT")
-        f.sub:SetText("Лоты для изучения новых вещей и доковки")
+        if f.sub.SetWordWrap then f.sub:SetWordWrap(false) end
+        f.sub:SetText("Нажмите «Скан аука», чтобы найти выгодные вещи к поглощению")
+
+        -- Control Panel (Scan, AutoBuy, Sort, Limits, Filters)
+        local ctrl = CreateFrame("Frame", nil, f)
+        ctrl:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -51)
+        ctrl:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -51)
+        ctrl:SetHeight(76)
+        PS.StyleBox(ctrl, 0.44, false)
+        ctrl:SetBackdropBorderColor(0.62, 0.56, 0.36, 0.16)
+
+        -- Row 1: Primary action buttons + Sort
+        f.scanBtn = PS.MakeBtn(ctrl, 118, 22, "Скан аука", "gold")
+        f.scanBtn:SetPoint("TOPLEFT", ctrl, "TOPLEFT", 6, -6)
+        f.scanBtn:SetScript("OnClick", function() AP:StartAuctionScan() end)
+        f.scanBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cffffd200Серверный скан аукциона|r")
+            GameTooltip:AddLine("Сканирует Оружие, Доспехи вашего класса, Бижутерию, Плащи и Щиты через серверный протокол PrimeAH (без ручного перелистывания).", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        f.scanBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+        f.buyAllBtn = PS.MakeBtn(ctrl, 186, 22, "Автовыкуп (0)", "green")
+        f.buyAllBtn:SetPoint("LEFT", f.scanBtn, "RIGHT", 6, 0)
+        f.buyAllBtn:SetScript("OnClick", function() AP:StartAuctionAutoBuy() end)
+        f.buyAllBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cffffd200Безопасный автовыкуп|r")
+            GameTooltip:AddLine("По очереди проверяет живые лоты и выкупает только подходящие под лимиты.", 0.9, 0.9, 0.9, true)
+            GameTooltip:AddLine("Защита: перепроверка цены перед выкупом, пропуск своих/уже имеющихся вещей, ЧС и неподтвержденной ковки.", 0.65, 0.92, 0.72, true)
+            GameTooltip:AddLine("Повторное нажатие мгновенно останавливает очередь.", 0.95, 0.75, 0.45, true)
+            GameTooltip:Show()
+        end)
+        f.buyAllBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+        f.sortBtn = PS.MakeBtn(ctrl, 110, 22, SORT_LABELS[AP:GetSetting("aucSortBy") or "gps"] or SORT_LABELS.gps, "dark")
+        f.sortBtn:SetPoint("TOPRIGHT", ctrl, "TOPRIGHT", -6, -6)
+        f.sortBtn:SetScript("OnClick", function()
+            local cur = AP:GetSetting("aucSortBy") or "gps"
+            local nextIdx = 1
+            for i, k in ipairs(SORT_ORDER) do
+                if k == cur then nextIdx = (i % #SORT_ORDER) + 1; break end
+            end
+            AP:SetSetting("aucSortBy", SORT_ORDER[nextIdx])
+        end)
+        f.sortBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cffffd200Сортировка списка|r")
+            GameTooltip:AddLine("Переключает порядок: зол./стат (лучшая выгода), +стат (макс. прирост), цена (дешевле).", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        f.sortBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+        -- Row 2: Numeric limits
+        f.maxPriceEB, f.maxPriceWrap = MakeNumericInput(ctrl, "Макс. з.:", 8, -32, 54, "aucMaxPriceGold",
+            "Максимальная цена за 1 вещь (золото)", "Лоты дороже этой суммы не будут выкупаться автоматически. 0 - без лимита цены (осторожно).")
+        f.maxGpsEB, f.maxGpsWrap = MakeNumericInput(ctrl, "з./стат:", 142, -32, 46, "aucMaxPerStatGold",
+            "Максимум золота за +1 стат", "Например, при лимите 5 лот с +10 стат купится не дороже 50 зол. 0 - отключено.")
+        f.reserveEB, f.reserveWrap = MakeNumericInput(ctrl, "Резерв з.:", 268, -32, 58, "aucReserveGold",
+            "Несгораемый остаток золота", "Автовыкуп остановится, если покупка опустит ваш баланс ниже этой суммы. 0 - без резерва.")
+
+        -- Row 3: Quick toggles
+        f.chkNew = MakeCompactToggle(ctrl, 8, -54, 88, "Новые", "aucBuyNew",
+            "Автовыкуп новых вещей", "Выкупать непоглощенные предметы (дадут минимум +20% статов).")
+        f.chkForge = MakeCompactToggle(ctrl, 102, -54, 118, "Ковка (подтв.)", "aucBuyForge",
+            "Автовыкуп подтвержденной ковки", "Выкупать вещи с тиром ковки выше текущего. Лоты [Пров.] без подтверждения сервера НИКОГДА не автовыкупаются.")
+        f.chkSkipOwned = MakeCompactToggle(ctrl, 232, -54, 150, "Без дублей (сумки/банк)", "aucSkipOwned",
+            "Пропускать уже имеющиеся", "Не покупать вещь, если она уже лежит в сумках, надета, в банке, Банке вещей или у сборщика.")
 
         local listBox = CreateFrame("Frame", nil, f)
-        listBox:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -52)
-        listBox:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 38)
+        listBox:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -133)
+        listBox:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 36)
         PS.StyleBox(listBox, 0.38, false)
-        listBox:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
+        listBox:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.11)
 
         f.emptyTxt = listBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         if PS.ApplyFont then PS.ApplyFont(f.emptyTxt, "R", 12) end
         if f.emptyTxt.SetSpacing then f.emptyTxt:SetSpacing(3) end
         f.emptyTxt:SetPoint("CENTER", listBox, "CENTER", 0, 0)
-        f.emptyTxt:SetSize(350, 48)
+        f.emptyTxt:SetSize(380, 56)
         f.emptyTxt:SetJustifyH("CENTER")
-        f.emptyTxt:SetText("|cff94a3b8Подходящих лотов не найдено.\nВыберите категорию или выполните поиск.|r")
+        f.emptyTxt:SetText("|cff94a3b8Подходящих лотов пока нет.\nНажмите «Скан аука» сверху или выберите категорию на аукционе.|r")
         f.emptyTxt:Hide()
 
-        local RVIS = 15
-        local RH = 29
+        local RVIS = 12
+        local RH = 30
         local sf
         sf = PS.AttachScroll(listBox, RVIS * RH, RH, RVIS, function(offArg)
             local off = offArg or (sf and sf.offset) or 0
+            local eng = AP.aucEngine
+            local opts = eng and eng.GetAutoBuyOpts and eng.GetAutoBuyOpts() or {}
+            local engineBusy = eng and eng.state ~= "IDLE"
             for i = 1, RVIS do
                 local r = aucRows[i]
                 local it = aucData[off + i]
                 if r then
                     if it then
                         r._it = it
+                        local elig, code, rtxt = AP:EvaluateAuctionAutoBuy(it, opts)
+                        r._elig = elig
+                        r._eligCode = code
+                        r._eligReason = rtxt
                         if r.ic then
                             local tx = (it.itemId and type(GetItemIcon) == "function" and GetItemIcon(it.itemId))
                                 or (it.itemId and type(GetItemInfo) == "function" and select(10, GetItemInfo(it.link or it.itemId)))
@@ -1683,12 +2744,56 @@ do
                         end
                         if r.icBox and ITEM_QUALITY_COLORS then
                             local qc = ITEM_QUALITY_COLORS[it.quality or 2]
-                            if qc then r.icBox:SetBackdropBorderColor(qc.r, qc.g, qc.b, 0.50) end
+                            if qc then r.icBox:SetBackdropBorderColor(qc.r, qc.g, qc.b, elig and 0.65 or 0.35) end
                         end
-                        local tg = it.isNew and "|cff40ff40[Нов]|r " or (it.needsForgeCheck and "|cffffd200[Пров.]|r " or "|cffffd200[Ков]|r ")
+                        local tg
+                        if code == "bought" then
+                            tg = "|cff34d399[Купл.]|r "
+                        elseif code == "skipped" then
+                            tg = "|cff94a3b8[Проп.]|r "
+                        elseif code == "owned" then
+                            tg = "|cff94a3b8[Есть]|r "
+                        elseif code == "blacklist" then
+                            tg = "|cffff6060[ЧС]|r "
+                        elseif it.isNew then
+                            tg = "|cff40ff40[Нов]|r "
+                        elseif it.needsForgeCheck then
+                            tg = "|cffffd200[Пров.]|r "
+                        else
+                            tg = "|cffffd200[Ков]|r "
+                        end
                         r.nameTxt:SetText(tg .. ItemColorName(it))
-                        r.tierTxt:SetText((it.lotTierName or "?") .. " |cff40ff40+" .. (it.gainNowStats or 0) .. "|r")
-                        r.priceTxt:SetText(FormatCoins(it.buyout))
+                        local statStr
+                        if (it.gainNowStats or 0) > 0 then
+                            if it.goldPerStat then
+                                statStr = string.format("|cff40ff40+%d|r |cff94a3b8(%.1fз)|r", it.gainNowStats, it.goldPerStat)
+                            else
+                                statStr = "|cff40ff40+" .. it.gainNowStats .. " ст.|r"
+                            end
+                        else
+                            statStr = "|cff94a3b8" .. (it.lotTierName or "?") .. "|r"
+                        end
+                        r.tierTxt:SetText(statStr)
+                        local pCol = elig and "|cfffbbf24" or ((code == "over_max_price" or code == "over_gps" or code == "reserve" or code == "no_money") and "|cffff7878" or "|cff94a3b8")
+                        r.priceTxt:SetText(pCol .. FormatCoins(it.buyout) .. "|r")
+
+                        if r.buyBtn then
+                            local canSingle = (not engineBusy) and (not it.own) and (not it.commodity) and ((it.buyout or 0) > 0) and code ~= "bought" and code ~= "unverified_forge"
+                            if code == "bought" then
+                                r.buyBtn.label:SetText("|cff34d399ОК|r")
+                                r.buyBtn:Disable()
+                                r.buyBtn:SetAlpha(0.65)
+                            elseif canSingle then
+                                r.buyBtn.label:SetText(elig and "|cff86efacКуп.|r" or "Куп.")
+                                r.buyBtn:Enable()
+                                r.buyBtn:SetAlpha(elig and 1.0 or 0.72)
+                            else
+                                r.buyBtn.label:SetText("-")
+                                r.buyBtn:Disable()
+                                r.buyBtn:SetAlpha(0.35)
+                            end
+                        end
+                        r:SetAlpha((code == "bought" or code == "skipped" or code == "owned") and 0.62 or 1.0)
                         r:Show()
                     else
                         r._it = nil
@@ -1719,27 +2824,44 @@ do
             r.ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
             r.ic:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
 
-            r.nameTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            if PS.ApplyFont then PS.ApplyFont(r.nameTxt, "R", 11.5) end
-            r.nameTxt:SetPoint("LEFT", r.icBox, "RIGHT", 6, 0)
-            r.nameTxt:SetSize(166, 16)
-            r.nameTxt:SetJustifyH("LEFT")
-            if r.nameTxt.SetWordWrap then r.nameTxt:SetWordWrap(false) end
+            r.buyBtn = PS.MakeBtn(r, 42, 20, "Куп.", "dark")
+            r.buyBtn:SetPoint("RIGHT", r, "RIGHT", -4, 0)
+            r.buyBtn:SetScript("OnClick", function()
+                if r._it then AP:BuySingleAuctionCandidate(r._it) end
+            end)
+            r.buyBtn:SetScript("OnEnter", function(self)
+                local it = r._it
+                if not it then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetText("|cffffd200Мгновенный выкуп 1 шт.|r")
+                GameTooltip:AddLine("Предмет: " .. ItemColorName(it), 1, 1, 1)
+                GameTooltip:AddLine("Макс. цена выкупа: " .. FormatCoinsFull(it.buyout), 1, 0.85, 0.35)
+                GameTooltip:AddLine("Перед покупкой перепроверяется живой лот (цена не может вырасти выше указанной).", 0.8, 0.85, 0.9, true)
+                GameTooltip:Show()
+            end)
+            r.buyBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
             r.priceTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            if PS.ApplyFont then PS.ApplyFont(r.priceTxt, "B", 11.5) end
-            r.priceTxt:SetPoint("RIGHT", r, "RIGHT", -6, 0)
+            if PS.ApplyFont then PS.ApplyFont(r.priceTxt, "B", 11) end
+            r.priceTxt:SetPoint("RIGHT", r.buyBtn, "LEFT", -5, 0)
             r.priceTxt:SetSize(64, 16)
             r.priceTxt:SetJustifyH("RIGHT")
             if r.priceTxt.SetWordWrap then r.priceTxt:SetWordWrap(false) end
 
             r.tierTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            if PS.ApplyFont then PS.ApplyFont(r.tierTxt, "R", 11) end
-            r.tierTxt:SetPoint("LEFT", r.nameTxt, "RIGHT", 4, 0)
+            if PS.ApplyFont then PS.ApplyFont(r.tierTxt, "R", 10.8) end
             r.tierTxt:SetPoint("RIGHT", r.priceTxt, "LEFT", -4, 0)
-            r.tierTxt:SetHeight(16)
-            r.tierTxt:SetJustifyH("LEFT")
+            r.tierTxt:SetSize(78, 16)
+            r.tierTxt:SetJustifyH("RIGHT")
             if r.tierTxt.SetWordWrap then r.tierTxt:SetWordWrap(false) end
+
+            r.nameTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            if PS.ApplyFont then PS.ApplyFont(r.nameTxt, "R", 11.2) end
+            r.nameTxt:SetPoint("LEFT", r.icBox, "RIGHT", 6, 0)
+            r.nameTxt:SetPoint("RIGHT", r.tierTxt, "LEFT", -4, 0)
+            r.nameTxt:SetHeight(16)
+            r.nameTxt:SetJustifyH("LEFT")
+            if r.nameTxt.SetWordWrap then r.nameTxt:SetWordWrap(false) end
 
             r:SetScript("OnClick", function(self, mBtn)
                 local it = self._it
@@ -1755,15 +2877,15 @@ do
                     AP:InsertItemLink(it.itemId, it.link or it.sfx, it.name, it.quality)
                     return
                 end
-                local pah = rawget(_G, "PrimeAH")
-                if mBtn == "RightButton" then
-                    if pah and type(pah.SearchByName) == "function" and it.name then
-                        pcall(pah.SearchByName, it.name)
-                    elseif _G.BrowseName and it.name then
-                        _G.BrowseName:SetText(it.name)
-                    end
+                if IsAltKeyDown() and mBtn == "LeftButton" then
+                    AP:BuySingleAuctionCandidate(it)
                     return
                 end
+                if mBtn == "RightButton" then
+                    AP:ToggleAuctionSessionSkip(it)
+                    return
+                end
+                local pah = rawget(_G, "PrimeAH")
                 if pah then
                     if pah.panels and pah.panels.itemBuy and pah.panels.itemBuy:IsShown() and it.primeLot and type(pah.panels.itemBuy.Select) == "function" then
                         pcall(pah.panels.itemBuy.Select, pah.panels.itemBuy, it.primeLot)
@@ -1794,15 +2916,20 @@ do
                 else
                     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 end
+                local gpsPart = it.goldPerStat and string.format(" | %.1f зол./стат", it.goldPerStat) or ""
+                local abLine = self._elig
+                    and "|cff40ff40Автовыкуп: Подходит|r"
+                    or ("|cffffa040Автовыкуп: Пропуск - " .. tostring(self._eligReason or "?") .. "|r")
                 AP:BuildItemTooltip(GameTooltip, it.itemId, {
                     sfx = it.sfx,
                     link = it.link,
                     name = it.name,
                     quality = it.quality,
                     tier = it.lotTier,
-                    extraLine = string.format("Лот аука: %s | Выкуп: %s%s (+%d%% / +%d стат сейчас)",
-                        tostring(it.lotTierName or "?"), FormatCoins(it.buyout), it.own and " (ваш)" or "", it.gainNowPct or 0, it.gainNowStats or 0),
-                    hint = "|cff94a3b8ЛКМ: открыть лот | ПКМ: поиск по имени | Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить|r",
+                    extraLine = string.format("Лот аука: %s | Выкуп: %s%s (+%d%%, +%d стат%s)\n%s",
+                        tostring(it.lotTierName or "?"), FormatCoinsFull(it.buyout), it.own and " (ваш)" or "",
+                        it.gainNowPct or 0, it.gainNowStats or 0, gpsPart, abLine),
+                    hint = "|cff94a3b8ЛКМ: открыть лот | ПКМ: пропустить в сессии | Alt+ЛКМ / Куп.: выкупить | Shift+ЛКМ: в чат|r",
                 })
                 GameTooltip:Show()
             end)
@@ -1812,13 +2939,35 @@ do
         end
         f.rows = aucRows
 
-        local refBtn = PS.MakeBtn(f, 100, 22, "Обновить", "dark")
-        refBtn:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 8)
-        refBtn:SetScript("OnClick", function() AP:RefreshAuctionHelper() end)
+        f.footTxt = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(f.footTxt, "R", 11) end
+        f.footTxt:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 12)
+        f.footTxt:SetSize(230, 16)
+        f.footTxt:SetJustifyH("LEFT")
+        if f.footTxt.SetWordWrap then f.footTxt:SetWordWrap(false) end
+        f.footTxt:SetText("|cff94a3b8Сессия: куплено 0|r")
 
-        local openAp = PS.MakeBtn(f, 134, 22, "Открыть AttuneParser", "dark")
+        local resetBtn = PS.MakeBtn(f, 76, 22, "Сброс", "dark")
+        resetBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -134, 8)
+        resetBtn:SetScript("OnClick", function() AP:ResetAuctionSession() end)
+        resetBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cffffd200Сброс сессии аукциона|r")
+            GameTooltip:AddLine("Очищает счетчики покупок и список вручную пропущенных позиций.", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        resetBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+        local openAp = PS.MakeBtn(f, 116, 22, "AttuneParser", "dark")
         openAp:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 8)
         openAp:SetScript("OnClick", function() AP:OpenUI("top") end)
+
+        f:HookScript("OnHide", function()
+            for _, eb in ipairs({ f.maxPriceEB, f.maxGpsEB, f.reserveEB }) do
+                if eb and eb.ClearFocus then eb:ClearFocus() end
+                if eb then eb._apFocused = false end
+            end
+        end)
 
         aucFrame = f
         return f
@@ -1887,7 +3036,7 @@ do
     end
 
     function AP:RefreshAuctionHelper()
-        local isOpen, _, anchor = IsAnyAuctionOpen()
+        local isOpen, kind, anchor = IsAnyAuctionOpen()
         if AP:GetSetting("showAuctionUI") == false or not isOpen then
             if aucBtn then aucBtn:Hide() end
             if aucFrame then aucFrame:Hide() end
@@ -1916,7 +3065,7 @@ do
                     self:StopMovingOrSizing()
                     local pt, _, rpt, x, y = self:GetPoint(1)
                     if pt and x and y then
-                        AP:SetSetting("aucBtnPos", { point = pt, relPoint = rpt or pt, x = math.floor(x + 0.5), y = math.floor(y + 0.5) })
+                        AP:SetSetting("aucBtnPos", { point = pt, relPoint = rpt or pt, x = math_floor(x + 0.5), y = math_floor(y + 0.5) })
                     end
                 end
             end)
@@ -1947,8 +3096,8 @@ do
             end)
             b:SetScript("OnEnter", function(self)
                 GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-                GameTooltip:SetText("|cffffd200AttuneParser: Помощник аукциона|r")
-                GameTooltip:AddLine("ЛКМ: Открыть/скрыть список поглощения", 0.9, 0.9, 0.9)
+                GameTooltip:SetText("|cffffd200AttuneParser: Аукцион и Автовыкуп|r")
+                GameTooltip:AddLine("ЛКМ: Открыть/скрыть панель скана и автовыкупа", 0.9, 0.9, 0.9)
                 GameTooltip:AddLine("ПКМ: Настройки | Shift+ЛКМ: Переместить", 0.9, 0.9, 0.9)
                 GameTooltip:Show()
             end)
@@ -1973,24 +3122,89 @@ do
             if not okA then ReportAucErr("AnchorAuctionFrame(shown)", errA) end
         end
 
-        local okC, cands = pcall(AP.GetAuctionForgeCandidates, AP)
+        local okC, cands = pcall(AP.GetActiveAuctionCandidates, AP)
         if not okC or type(cands) ~= "table" then
-            if not okC then ReportAucErr("GetAuctionForgeCandidates", cands) end
+            if not okC then ReportAucErr("GetActiveAuctionCandidates", cands) end
             cands = {}
         end
-        local newCnt = 0
-        for _, c in ipairs(cands) do
-            if c.isNew then newCnt = newCnt + 1 end
-        end
-        if #cands > 0 then
-            aucBtn.label:SetText(string.format("Лоты: |cff40ff40%d|r", #cands))
+        local elig, estCopper, estStats = AP:GetAuctionAutoBuyPreview(cands)
+        local eng = AP.aucEngine
+
+        if #elig > 0 then
+            aucBtn.label:SetText(string.format("Выкуп: |cff40ff40%d|r", #elig))
+        elseif #cands > 0 then
+            aucBtn.label:SetText(string.format("Лоты: |cffffd200%d|r", #cands))
         else
             aucBtn.label:SetText("Поглощение")
         end
 
         if aucFrame and aucFrame:IsShown() then
             aucData = cands
-            aucFrame.sub:SetText(string.format("Найдено лотов: |cff40ff40%d|r (новых: %d)", #cands, newCnt))
+            local isScanning = eng and (eng.state == "SCANNING" or (eng.state == "WAIT_HELLO" and eng.waitHelloGoal == "SCAN"))
+            local isBuying = eng and (eng.state == "BUY_FETCH_LOTS" or eng.state == "BUY_SEND_BID" or eng.state == "BUY_WAIT_RESULT" or eng.state == "BLIZZ_BUY" or (eng.state == "WAIT_HELLO" and type(eng.waitHelloGoal) == "table"))
+
+            if isScanning then
+                aucFrame.scanBtn.label:SetText("|cffff7878Стоп скан|r")
+                aucFrame.buyAllBtn:Disable()
+            else
+                aucFrame.scanBtn.label:SetText(kind == "prime" and "Скан аука" or "Обновить")
+                aucFrame.buyAllBtn:Enable()
+            end
+
+            if isBuying then
+                aucFrame.buyAllBtn.label:SetText(string.format("|cffff7878Стоп (%d/%d)|r", eng.buyIdx or 0, eng.buyTotal or 0))
+                PS.PaintBtn(aucFrame.buyAllBtn, "red")
+                aucFrame.buyAllBtn:Enable()
+                aucFrame.scanBtn:Disable()
+            else
+                aucFrame.scanBtn:Enable()
+                aucFrame.buyAllBtn.label:SetText(string.format("Автовыкуп (%d)", #elig))
+                PS.PaintBtn(aucFrame.buyAllBtn, #elig > 0 and "green" or "dark")
+                if #elig > 0 and not isScanning then aucFrame.buyAllBtn:Enable() else aucFrame.buyAllBtn:Disable() end
+            end
+
+            local sortKey = AP:GetSetting("aucSortBy") or "gps"
+            aucFrame.sortBtn.label:SetText(SORT_LABELS[sortKey] or SORT_LABELS.gps)
+
+            if not IsEBFocused(aucFrame.maxPriceEB) then
+                local mp = tonumber(AP:GetSetting("aucMaxPriceGold")) or 0
+                aucFrame.maxPriceEB:SetText(tostring(mp))
+                if aucFrame.maxPriceWrap then
+                    aucFrame.maxPriceWrap:SetBackdropBorderColor(mp == 0 and 0.95 or 0.42, mp == 0 and 0.55 or 0.46, mp == 0 and 0.20 or 0.56, mp == 0 and 0.65 or 0.22)
+                end
+            end
+            if not IsEBFocused(aucFrame.maxGpsEB) then
+                aucFrame.maxGpsEB:SetText(tostring(tonumber(AP:GetSetting("aucMaxPerStatGold")) or 0))
+            end
+            if not IsEBFocused(aucFrame.reserveEB) then
+                aucFrame.reserveEB:SetText(tostring(tonumber(AP:GetSetting("aucReserveGold")) or 0))
+            end
+            if aucFrame.chkNew then aucFrame.chkNew:Sync() end
+            if aucFrame.chkForge then aucFrame.chkForge:Sync() end
+            if aucFrame.chkSkipOwned then aucFrame.chkSkipOwned:Sync() end
+
+            if isScanning or isBuying then
+                aucFrame.sub:SetText("|cff38bdf8" .. tostring(eng.statusText or "Выполнение...") .. "|r")
+            elseif #elig > 0 then
+                aucFrame.sub:SetText(string.format("Лотов: %d | Под выкуп: |cff40ff40%d|r (~%s, |cff40ff40+%d стат|r)",
+                    #cands, #elig, FormatCoins(estCopper), estStats))
+            elseif eng and eng.statusText ~= "" and #cands == 0 then
+                aucFrame.sub:SetText("|cffcbd5e1" .. eng.statusText .. "|r")
+            else
+                aucFrame.sub:SetText(string.format("Найдено лотов: |cffffd200%d|r | Под текущие лимиты: 0", #cands))
+            end
+
+            if aucFrame.footTxt then
+                if eng and eng.boughtCount > 0 then
+                    aucFrame.footTxt:SetText(string.format("Куплено: |cff40ff40%d|r (-%s, |cff40ff40+%d стат|r)",
+                        eng.boughtCount, FormatCoins(eng.spentCopper), eng.gainedStats))
+                else
+                    aucFrame.footTxt:SetText(kind == "prime"
+                        and "|cff94a3b8Режим: PrimeAH (серверный протокол)|r"
+                        or "|cff94a3b8Режим: Классический аукцион 3.3.5|r")
+                end
+            end
+
             if aucFrame.emptyTxt then
                 if #cands == 0 then aucFrame.emptyTxt:Show() else aucFrame.emptyTxt:Hide() end
             end
@@ -2003,18 +3217,17 @@ do
     end
 
     function AP:DebugAuction()
-        local isOpen, kind, anchor = IsAnyAuctionOpen()
+        local isOpen, kind = IsAnyAuctionOpen()
         local pah = rawget(_G, "PrimeAH")
+        local eng = AP.aucEngine
         local brCnt = (pah and pah.browse and pah.browse.list and type(pah.browse.list.data) == "table") and #pah.browse.list.data or -1
-        local cCnt = #AP:GetAuctionForgeCandidates()
+        local cCnt = #AP:GetActiveAuctionCandidates()
+        local eCnt = #AP:GetAuctionAutoBuyPreview()
         DEFAULT_CHAT_FRAME:AddMessage(string.format(
-            "|cff38bdf8[AP AucDebug]|r open=%s (%s) btn=%s frame=%s docked=%s autoOpen=%s rows=%d cands=%d err=%s",
-            tostring(isOpen), tostring(kind),
-            tostring(aucBtn and aucBtn:IsShown()),
-            tostring(aucFrame and aucFrame:IsShown()),
-            tostring(AP:GetSetting("aucDocked")),
-            tostring(AP:GetSetting("aucFrameOpen")),
-            brCnt, cCnt, tostring(lastAucErr)
+            "|cff38bdf8[AP AucDebug]|r open=%s (%s) srvOk=%s state=%s scan=%s rows=%d cands=%d elig=%d bought=%d err=%s",
+            tostring(isOpen), tostring(kind), tostring(pah and pah.serverOk),
+            tostring(eng and eng.state), tostring(eng and eng.hasScan),
+            brCnt, cCnt, eCnt, tonumber(eng and eng.boughtCount) or 0, tostring(lastAucErr)
         ))
     end
 
@@ -2023,7 +3236,12 @@ do
         if pf and not hookState.prime then
             hookState.prime = true
             pf:HookScript("OnShow", function() AP.After(0.08, function() AP:RefreshAuctionHelper() end, "ap_auc_show") end)
-            pf:HookScript("OnHide", function() AP:RefreshAuctionHelper() end)
+            pf:HookScript("OnHide", function()
+                if AP.aucEngine and AP.aucEngine.state ~= "IDLE" then
+                    AP:StopAuctionEngine("Аукцион закрыт")
+                end
+                AP:RefreshAuctionHelper()
+            end)
             local pah = rawget(_G, "PrimeAH")
             if pah and type(hooksecurefunc) == "function" then
                 if type(pah.SetTab) == "function" then
@@ -2047,7 +3265,12 @@ do
         if af and not hookState.blizz then
             hookState.blizz = true
             af:HookScript("OnShow", function() AP.After(0.08, function() AP:RefreshAuctionHelper() end, "ap_blizz_auc_show") end)
-            af:HookScript("OnHide", function() AP:RefreshAuctionHelper() end)
+            af:HookScript("OnHide", function()
+                if AP.aucEngine and AP.aucEngine.state ~= "IDLE" then
+                    AP:StopAuctionEngine("Аукцион закрыт")
+                end
+                AP:RefreshAuctionHelper()
+            end)
             if type(rawget(_G, "AuctionFrameBrowse_Update")) == "function" and type(hooksecurefunc) == "function" then
                 pcall(hooksecurefunc, "AuctionFrameBrowse_Update", function()
                     AP.After(0.05, function() AP:RefreshAuctionHelper() end, "ap_blizz_auc_upd")
@@ -2059,8 +3282,13 @@ do
     AP:RegisterCallback("AUCTION_FORGE_UPDATED", function()
         AP.After(0.06, function() AP:RefreshAuctionHelper() end, "ap_auc_forge")
     end)
+    AP:RegisterCallback("AUCTION_ENGINE_UPDATED", function()
+        AP.After(0.03, function() AP:RefreshAuctionHelper() end, "ap_auc_eng")
+    end)
     AP:RegisterCallback("SETTINGS_UPDATED", function(_, k)
-        if k == "showAuctionUI" or k == "aucBtnPos" or k == "aucDocked" or k == "aucFramePos" then
+        if k == "showAuctionUI" or k == "aucBtnPos" or k == "aucDocked" or k == "aucFramePos"
+            or k == "aucMaxPriceGold" or k == "aucMaxPerStatGold" or k == "aucReserveGold"
+            or k == "aucBuyNew" or k == "aucBuyForge" or k == "aucSkipOwned" or k == "aucSortBy" then
             AP:RefreshAuctionHelper()
         end
     end)
@@ -2071,10 +3299,11 @@ do
     aucEv:RegisterEvent("AUCTION_HOUSE_SHOW")
     aucEv:RegisterEvent("AUCTION_HOUSE_CLOSED")
     aucEv:RegisterEvent("AUCTION_ITEM_LIST_UPDATE")
+    aucEv:RegisterEvent("PLAYER_MONEY")
     aucEv:SetScript("OnEvent", function(_, event, a1)
         if event == "PLAYER_LOGIN" or (event == "ADDON_LOADED" and (a1 == "PrimeAuctionHouse" or a1 == "Blizzard_AuctionUI")) then
             TryHookAuctionFrames()
-        elseif event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_ITEM_LIST_UPDATE" then
+        elseif event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_ITEM_LIST_UPDATE" or event == "PLAYER_MONEY" then
             TryHookAuctionFrames()
             AP.After(0.10, function() AP:RefreshAuctionHelper() end, "ap_auc_ev")
         elseif event == "AUCTION_HOUSE_CLOSED" then
@@ -3382,6 +4611,15 @@ do
                 end
             elseif norm == "rb" then
                 AP:OpenResourceBank()
+                return
+            elseif norm == "aucscan" then
+                AP:StartAuctionScan()
+                return
+            elseif norm == "aucbuy" then
+                AP:StartAuctionAutoBuy()
+                return
+            elseif norm == "aucstop" then
+                AP:StopAuctionEngine("Остановлено командой /ap aucstop")
                 return
             elseif norm == "ibauto" or norm == "ibauto on" or norm == "ibauto off" then
                 local want

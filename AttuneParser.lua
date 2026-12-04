@@ -9,7 +9,7 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.3.15"
+AP.VERSION = "1.3.16"
 AP.Data = AP.Data or {}
 
 -- User-confirmed server tier defaults (replaced live when ASMSG_ATTUNE_TIERS arrives)
@@ -401,6 +401,13 @@ do
             ejDocked = true,
             aucDocked = true,
             aucFrameOpen = true,
+            aucMaxPriceGold = 250,
+            aucMaxPerStatGold = 0,
+            aucReserveGold = 500,
+            aucBuyNew = true,
+            aucBuyForge = true,
+            aucSkipOwned = true,
+            aucSortBy = "gps",
             ibAutoEquip = false,
             ibUseAAMask = false,
             ibEquipInCombat = true,
@@ -2888,6 +2895,197 @@ do
         return out
     end
 
+    function AP:GetItemOwnedWhere(itemId)
+        local eid = AP.ExtractItemId(itemId)
+        if not eid then return false, nil end
+        if type(GetItemCount) == "function" then
+            local inBags = GetItemCount(eid, false) or 0
+            if inBags > 0 then return true, "Сумки/Надето" end
+            local withBank = GetItemCount(eid, true) or 0
+            if withBank > 0 then return true, "Банк" end
+        end
+        local ss = AP.serverSync
+        local pwh = rawget(_G, "PRIME_WhereItems")
+        if type(pwh) == "table" then
+            if type(pwh.ib) == "table" and (pwh.ib[eid] or 0) > 0 then return true, "Банк вещей" end
+            if type(pwh.bk) == "table" and (pwh.bk[eid] or 0) > 0 then return true, "Банк" end
+            if type(pwh.pl) == "table" and (pwh.pl[eid] or 0) > 0 then return true, "Сборщик" end
+        end
+        if type(ss) == "table" then
+            if type(ss.wh) == "table" then
+                if type(ss.wh.ib) == "table" and (ss.wh.ib[eid] or 0) > 0 then return true, "Банк вещей" end
+                if type(ss.wh.bk) == "table" and (ss.wh.bk[eid] or 0) > 0 then return true, "Банк" end
+                if type(ss.wh.pl) == "table" and (ss.wh.pl[eid] or 0) > 0 then return true, "Сборщик" end
+            end
+            if type(ss.ib) == "table" and type(ss.ib.items) == "table" then
+                for _, it in ipairs(ss.ib.items) do
+                    if type(it) == "table" and it.entry == eid then
+                        return true, "Банк вещей"
+                    end
+                end
+            end
+        end
+        return false, nil
+    end
+
+    function AP:BuildAuctionCandidate(eid, randProp, buyout, count, own, nameHint, qualityHint, extra)
+        eid = AP.ExtractItemId(eid)
+        if not eid then return nil end
+        randProp = tonumber(randProp) or 0
+        buyout = tonumber(buyout) or 0
+        count = tonumber(count) or 1
+        extra = type(extra) == "table" and extra or nil
+        local link = (extra and extra.link) or ("item:" .. eid .. ":" .. ((extra and extra.ench) or 0) .. ":0:0:0:0:" .. randProp .. ":" .. ((extra and extra.suffix) or 0))
+        local usable = AP:CanHeroAbsorb(eid, link)
+        if not usable then return nil end
+        local info = AP:GetItemInfo(eid, link)
+        if not info or info.isCompleted then return nil end
+
+        local forgeKey = eid .. ":" .. buyout .. ":" .. count
+        local srvTier = (extra and extra.forgeMap and extra.forgeMap[forgeKey])
+        if srvTier == nil then
+            srvTier = AP.auctionForge and AP.auctionForge[forgeKey]
+        end
+
+        info.link = link
+        info.randProp = randProp
+        if (not info.name or info.name == "" or info.name:find("^Предмет #")) and nameHint and nameHint ~= "" then
+            info.name = nameHint
+        end
+        if (not info.quality or info.quality <= 0) and qualityHint and qualityHint > 0 then
+            info.quality = qualityHint
+        end
+        info.buyout = buyout
+        info.minBid = (extra and extra.minBid) or 0
+        info.count = count
+        info.own = own and true or false
+        info.commodity = (extra and extra.commodity) and true or false
+        info.primeRow = extra and extra.primeRow or nil
+        info.primeLot = extra and extra.primeLot or nil
+        info.auctionIndex = extra and extra.auctionIndex or nil
+        info.isBlacklisted = AP:IsItemBlacklisted(eid, srvTier)
+        local owned, ownedWhere = AP:GetItemOwnedWhere(eid)
+        info.isOwned = owned
+        info.ownedWhere = ownedWhere
+        info.dedupKey = (info.hasRandomSuffix and randProp ~= 0) and (eid .. ":" .. randProp) or tostring(eid)
+
+        if srvTier ~= nil and srvTier > info.doneTier then
+            local lotPct = AP.TIER_PCT[srvTier] or 20
+            info.lotTier = srvTier
+            info.lotTierName = AP.TIER_NAMES[srvTier] or AP.TIER_NAMES[0]
+            info.needsForgeCheck = false
+            info.gainNowPct = math.max(0, lotPct - (info.curPct or 0))
+            info.gainNowStats = math.floor((info.coreStatsSum or 0) * (info.gainNowPct / 100) + 0.5)
+        elseif srvTier ~= nil then
+            -- Server explicitly confirmed lot tier is <= player's absorbed tier: no upgrade
+            return nil
+        else
+            info.lotTier = info.isNew and 0 or nil
+            info.lotTierName = info.isNew and (AP.TIER_NAMES[0] or "Обычный") or ("Ковка (" .. (info.doneTierName or "") .. ")")
+            info.needsForgeCheck = not info.isNew
+            info.gainNowPct = info.isNew and (info.newBasePct or AP.TIER_PCT[0] or 20) or 0
+            info.gainNowStats = info.isNew and (info.immediateNewStats or 0) or 0
+        end
+
+        if buyout > 0 and (info.gainNowStats or 0) > 0 then
+            info.goldPerStat = (buyout / 10000) / info.gainNowStats
+        else
+            info.goldPerStat = nil
+        end
+        return info
+    end
+
+    function AP:EvaluateAuctionAutoBuy(it, opts)
+        opts = type(opts) == "table" and opts or {}
+        if not it or not it.itemId then return false, "invalid", "Некорректный лот" end
+        if it.isCompleted then return false, "done", "Уже поглощено (90%)" end
+        if it.own then return false, "own", "Собственный лот" end
+        if it.commodity then return false, "commodity", "Расходник (не экипировка)" end
+        if it.isBlacklisted then return false, "blacklist", "В черном списке" end
+        local dkey = it.dedupKey or tostring(it.itemId)
+        if opts.sessionBought and opts.sessionBought[dkey] then
+            return false, "bought", "Уже куплено в этой сессии"
+        end
+        if opts.sessionSkipped and opts.sessionSkipped[dkey] then
+            return false, "skipped", "Пропущено в этой сессии"
+        end
+        if opts.skipOwned ~= false and it.ownedWhere then
+            return false, "owned", "Уже есть (" .. tostring(it.ownedWhere) .. ")"
+        end
+        if it.needsForgeCheck or it.lotTier == nil then
+            return false, "unverified_forge", "Тир ковки не подтвержден сервером"
+        end
+        if it.isNew then
+            if opts.buyNew == false then return false, "filter_new", "Выкуп новых отключен" end
+        else
+            if opts.buyForge == false then return false, "filter_forge", "Выкуп ковки отключен" end
+            if (it.lotTier or -1) <= (it.doneTier or -1) then
+                return false, "no_upgrade", "Не повышает тир ковки"
+            end
+        end
+        local gain = tonumber(it.gainNowStats) or 0
+        if gain <= 0 and (tonumber(it.gainNowPct) or 0) <= 0 then
+            return false, "no_gain", "Нет прироста поглощения"
+        end
+        local bo = tonumber(it.buyout) or 0
+        if bo <= 0 then
+            return false, "no_buyout", "Нет цены выкупа (только ставка)"
+        end
+        local maxP = tonumber(opts.maxPriceCopper) or 0
+        if maxP > 0 and bo > maxP then
+            return false, "over_max_price", string.format("Дороже лимита (%d зол.)", math.floor(maxP / 10000))
+        end
+        local maxGps = tonumber(opts.maxPerStatCopper) or 0
+        if maxGps > 0 then
+            if gain <= 0 then
+                return false, "zero_stats", "0 базовых стат (активен лимит з./стат)"
+            end
+            if bo > maxGps * gain then
+                return false, "over_gps", string.format("Дороже %.1f зол./стат", maxGps / 10000)
+            end
+        end
+        local money = opts.money
+        if money == nil then
+            money = (type(GetMoney) == "function" and GetMoney()) or 0
+        end
+        if bo > money then
+            return false, "no_money", "Недостаточно золота"
+        end
+        local resv = tonumber(opts.reserveCopper) or 0
+        if resv > 0 and (money - bo) < resv then
+            return false, "reserve", string.format("Ниже резерва (%d зол.)", math.floor(resv / 10000))
+        end
+        return true, "ok", "Подходит под автовыкуп"
+    end
+
+    function AP:SortAuctionCandidates(out, sortMode)
+        sortMode = sortMode or AP:GetSetting("aucSortBy") or "gps"
+        table.sort(out, function(a, b)
+            local aReady = (not a.needsForgeCheck) and (not a.own) and ((a.buyout or 0) > 0) and 1 or 0
+            local bReady = (not b.needsForgeCheck) and (not b.own) and ((b.buyout or 0) > 0) and 1 or 0
+            if sortMode == "gps" then
+                if aReady ~= bReady then return aReady > bReady end
+                local ag = a.goldPerStat or 1e12
+                local bg = b.goldPerStat or 1e12
+                if math.abs(ag - bg) > 0.0001 then return ag < bg end
+                if (a.gainNowStats or 0) ~= (b.gainNowStats or 0) then return (a.gainNowStats or 0) > (b.gainNowStats or 0) end
+                return (a.buyout or 0) < (b.buyout or 0)
+            elseif sortMode == "price" then
+                if aReady ~= bReady then return aReady > bReady end
+                local ap = (a.buyout and a.buyout > 0) and a.buyout or 1e15
+                local bp = (b.buyout and b.buyout > 0) and b.buyout or 1e15
+                if ap ~= bp then return ap < bp end
+                return (a.gainNowStats or 0) > (b.gainNowStats or 0)
+            end
+            -- "stats" (default)
+            if (a.gainNowStats or 0) ~= (b.gainNowStats or 0) then return (a.gainNowStats or 0) > (b.gainNowStats or 0) end
+            if (a.isNew and 1 or 0) ~= (b.isNew and 1 or 0) then return a.isNew end
+            if (a.remainStats or 0) ~= (b.remainStats or 0) then return (a.remainStats or 0) > (b.remainStats or 0) end
+            return (a.buyout or 0) < (b.buyout or 0)
+        end)
+        return out
+    end
+
     function AP:GetAuctionForgeCandidates()
         local out = {}
         local pah = rawget(_G, "PrimeAH")
@@ -2898,91 +3096,28 @@ do
                 local eid = ib.entry
                 for idx, d in ipairs(ib.ItemList.data) do
                     if idx > 250 then break end
-                    local link = "item:" .. eid .. ":" .. (d.ench or 0) .. ":0:0:0:0:" .. (d.randProp or 0) .. ":" .. (d.suffix or 0)
-                    local usable = AP:CanHeroAbsorb(eid, link)
-                    if usable then
-                        local info = AP:GetItemInfo(eid, link)
-                        if info and not info.isCompleted then
-                            local bo = d.buyout or 0
-                            local cnt = d.count or 1
-                            local srvTier = AP.auctionForge[eid .. ":" .. bo .. ":" .. cnt]
-                            if srvTier ~= nil and srvTier > info.doneTier then
-                                local lotPct = AP.TIER_PCT[srvTier] or 20
-                                info.buyout = bo
-                                info.minBid = d.minBid or 0
-                                info.count = cnt
-                                info.own = d.own and true or false
-                                info.lotTier = srvTier
-                                info.lotTierName = AP.TIER_NAMES[srvTier] or AP.TIER_NAMES[0]
-                                info.gainNowPct = math.max(0, lotPct - (info.curPct or 0))
-                                info.gainNowStats = math.floor((info.coreStatsSum or 0) * (info.gainNowPct / 100) + 0.5)
-                                info.primeRow = ib.row
-                                info.primeLot = d
-                                table.insert(out, info)
-                            elseif srvTier == nil then
-                                local lotTier = info.isNew and 0 or nil
-                                local lotPct = info.isNew and (AP.TIER_PCT[0] or 20) or (AP.TIER_PCT[3] or 90)
-                                info.buyout = bo
-                                info.minBid = d.minBid or 0
-                                info.count = cnt
-                                info.own = d.own and true or false
-                                info.lotTier = lotTier
-                                info.lotTierName = info.isNew and AP.TIER_NAMES[0] or "Нужна ковка"
-                                info.needsForgeCheck = not info.isNew
-                                info.gainNowPct = info.isNew and (info.newBasePct or lotPct) or 0
-                                info.gainNowStats = info.isNew and (info.immediateNewStats or 0) or 0
-                                info.primeRow = ib.row
-                                info.primeLot = d
-                                table.insert(out, info)
-                            end
-                        end
-                    end
+                    local c = AP:BuildAuctionCandidate(eid, d.randProp or 0, d.buyout or 0, d.count or 1, d.own, ib.row and ib.row.name, ib.row and ib.row.quality, {
+                        ench = d.ench or 0,
+                        suffix = d.suffix or 0,
+                        minBid = d.minBid or 0,
+                        primeRow = ib.row,
+                        primeLot = d,
+                    })
+                    if c then table.insert(out, c) end
                 end
             elseif panels.browse and panels.browse:IsShown() and pah.browse and pah.browse.list and type(pah.browse.list.data) == "table" then
                 for idx, d in ipairs(pah.browse.list.data) do
                     if idx > 250 then break end
-                    local eid = d.entry
-                    if eid then
-                        local link = "item:" .. eid .. ":0:0:0:0:0:" .. (d.randProp or 0)
-                        local usable, accOk = AP:CanHeroAbsorb(eid, link)
-                        if usable then
-                            local info = AP:GetItemInfo(eid, link)
-                            if info and not info.isCompleted then
-                                local srvTier = AP.auctionForge[eid .. ":" .. (d.minBuy or 0) .. ":" .. (d.qty or 1)]
-                                info.buyout = d.minBuy or 0
-                                info.count = d.qty or 1
-                                info.own = d.own and true or false
-                                info.primeRow = d
-                                info.commodity = d.commodity and true or false
-                                if srvTier ~= nil and srvTier > info.doneTier then
-                                    local lotPct = AP.TIER_PCT[srvTier] or 20
-                                    info.lotTier = srvTier
-                                    info.lotTierName = AP.TIER_NAMES[srvTier] or AP.TIER_NAMES[0]
-                                    info.gainNowPct = math.max(0, lotPct - (info.curPct or 0))
-                                    info.gainNowStats = math.floor((info.coreStatsSum or 0) * (info.gainNowPct / 100) + 0.5)
-                                    table.insert(out, info)
-                                elseif srvTier == nil then
-                                    info.lotTier = info.isNew and 0 or nil
-                                    info.lotTierName = info.isNew and "Новый (+20%)" or ("Ковка (" .. (info.doneTierName or "") .. ")")
-                                    info.needsForgeCheck = not info.isNew
-                                    info.gainNowPct = info.isNew and (info.newBasePct or 20) or 0
-                                    info.gainNowStats = info.isNew and (info.immediateNewStats or 0) or 0
-                                    table.insert(out, info)
-                                end
-                            end
-                        elseif accOk then
-                            -- Track alt-usable info cleanly without polluting main hero list unless needed
-                        end
+                    if d.entry then
+                        local c = AP:BuildAuctionCandidate(d.entry, d.randProp or 0, d.minBuy or 0, d.qty or 1, d.own, d.name, d.quality, {
+                            commodity = d.commodity and true or false,
+                            primeRow = d,
+                        })
+                        if c then table.insert(out, c) end
                     end
                 end
             end
-            table.sort(out, function(a, b)
-                if (a.gainNowStats or 0) ~= (b.gainNowStats or 0) then return (a.gainNowStats or 0) > (b.gainNowStats or 0) end
-                if (a.isNew and 1 or 0) ~= (b.isNew and 1 or 0) then return a.isNew end
-                if (a.remainStats or 0) ~= (b.remainStats or 0) then return (a.remainStats or 0) > (b.remainStats or 0) end
-                return (a.buyout or 0) < (b.buyout or 0)
-            end)
-            return out
+            return AP:SortAuctionCandidates(out)
         end
 
         if not _G.AuctionFrameBrowse or not _G.AuctionFrameBrowse:IsShown() or type(GetAuctionItemInfo) ~= "function" then
@@ -2992,44 +3127,20 @@ do
         local n = _G.NUM_BROWSE_TO_DISPLAY or 8
         for i = 1, n do
             local idx = off + i
-            local nm, _, count, _, _, _, _, _, buyout9, buyout10, _, _, _, _, _, _, itemId17 = GetAuctionItemInfo("list", idx)
+            local nm, _, count, quality, _, _, _, _, buyout9, buyout10, _, _, _, _, _, _, itemId17 = GetAuctionItemInfo("list", idx)
             local link = (type(GetAuctionItemLink) == "function") and GetAuctionItemLink("list", idx) or nil
             local itemId = itemId17 or (link and AP.ExtractItemId(link))
             local buyout = (itemId17 and buyout10) or buyout9 or 0
             if nm and itemId then
-                local srvTier = AP.auctionForge[itemId .. ":" .. buyout .. ":" .. (count or 1)]
-                link = link or ("item:" .. itemId)
-                local usable = AP:CanHeroAbsorb(itemId, link)
-                if usable then
-                    local info = AP:GetItemInfo(itemId, link)
-                    if info and not info.isCompleted then
-                        if srvTier ~= nil and srvTier > info.doneTier then
-                            local lotPct = AP.TIER_PCT[srvTier] or 20
-                            info.auctionIndex = idx
-                            info.buyout = buyout or 0
-                            info.lotTier = srvTier
-                            info.lotTierName = AP.TIER_NAMES[srvTier] or AP.TIER_NAMES[0]
-                            info.gainNowPct = math.max(0, lotPct - (info.curPct or 0))
-                            info.gainNowStats = math.floor((info.coreStatsSum or 0) * (info.gainNowPct / 100) + 0.5)
-                            table.insert(out, info)
-                        elseif srvTier == nil then
-                            info.auctionIndex = idx
-                            info.buyout = buyout or 0
-                            info.lotTier = info.isNew and 0 or nil
-                            info.lotTierName = info.isNew and (AP.TIER_NAMES[0] or "Обычный") or "Нужна ковка"
-                            info.needsForgeCheck = not info.isNew
-                            info.gainNowPct = info.isNew and (info.newBasePct or AP.TIER_PCT[0] or 20) or 0
-                            info.gainNowStats = info.isNew and (info.immediateNewStats or 0) or 0
-                            table.insert(out, info)
-                        end
-                    end
-                end
+                local randProp = link and AP.ExtractSuffix(link) or 0
+                local c = AP:BuildAuctionCandidate(itemId, randProp, buyout, count or 1, false, nm, quality, {
+                    link = link or ("item:" .. itemId),
+                    auctionIndex = idx,
+                })
+                if c then table.insert(out, c) end
             end
         end
-        table.sort(out, function(a, b)
-            return (a.gainNowStats or 0) > (b.gainNowStats or 0)
-        end)
-        return out
+        return AP:SortAuctionCandidates(out)
     end
 
     local giftCache = { data = nil, key = nil, tipDescBySpell = {} }

@@ -4606,6 +4606,246 @@ def run_audit_bugfixes_and_server_perf_tests(include_talorian=True):
     print("SUITE 31 AUDIT BUGFIXES & SERVER PERF: PASSED (include_talorian=" + str(include_talorian) + ")")
 
 
+def run_suite_32_auction_autobuy():
+    """Suite 32: Native PrimeAH scanner, strict eligibility guards, 2-step verified auto-buy,
+    price-spike protection, dedup, kill-switches, and upgraded auction UI."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
+               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+        lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
+
+    lua.execute(r'''
+    local AP = AttuneParser
+    local eng = AP.aucEngine
+    assert(eng, "32.0: AP.aucEngine must exist")
+
+    -- Capture outgoing ACMSG_AH_* packets with timestamps
+    local sent = {}
+    local curMoney = 2000 * 10000 -- 2000 gold
+    _G.GetMoney = function() return curMoney end
+    _G.UnitClass = function() return "Паладин", "PALADIN" end
+    _G.GetItemCount = function() return 0 end
+    _G.SendAddonMessage = function(prefix, msg, dist, target)
+        table.insert(sent, { p = prefix, m = msg, t = _G.GetTime(), dist = dist, target = target })
+    end
+
+    -- Seed test items (Plate/Weapons usable by PALADIN, 50 core stats each so +20% = +10 stats, +50% = +25 stats)
+    local testItems = {
+        [98101] = { name = "Латный шлем теста", q = 4, ilvl = 232, cls = 4, sub = 4, inv = 1, stats = 100 }, -- new, cheap 50g (+20 stats, 2.5g/stat) -> BUY
+        [98102] = { name = "Клинок скачка цены", q = 4, ilvl = 232, cls = 2, sub = 7, inv = 13, stats = 100 }, -- new, 60g on scan, spikes to 900g on ITEMS -> BLOCK
+        [98103] = { name = "Кольцо ковки подтв.", q = 4, ilvl = 232, cls = 4, sub = 0, inv = 11, stats = 100 }, -- doneTier=0, srvTier=2 (+30% = +30 stats), 80g -> BUY
+        [98104] = { name = "Амулет ковки без пров.", q = 4, ilvl = 232, cls = 4, sub = 0, inv = 2, stats = 100 }, -- doneTier=0, NO srvTier -> BLOCK (unverified_forge)
+        [98105] = { name = "Дорогой нагрудник", q = 4, ilvl = 232, cls = 4, sub = 4, inv = 5, stats = 100 }, -- new, 400g (> 250g max) -> BLOCK (over_max_price)
+        [98106] = { name = "Свой лот тест", q = 4, ilvl = 232, cls = 4, sub = 4, inv = 8, stats = 100 }, -- own=true -> BLOCK (own)
+        [98107] = { name = "Дубль в Банке вещей", q = 4, ilvl = 232, cls = 4, sub = 4, inv = 10, stats = 100 }, -- owned in ItemBank -> BLOCK (owned)
+        [98108] = { name = "Лот в ЧС тест", q = 4, ilvl = 232, cls = 4, sub = 4, inv = 6, stats = 100 }, -- blacklisted -> BLOCK (blacklist)
+    }
+    for eid, meta in pairs(testItems) do
+        -- cls|sub|inv|q|ilvl|req|armor|flags(1+4=5)|dmask|pz|allowCls|hp|statStr|name
+        AP.Data.Items[eid] = string.format("%d|%d|%d|%d|%d|80|0|5|0|0|-1|0|4:%d|%s",
+            meta.cls, meta.sub, meta.inv, meta.q, meta.ilvl, meta.stats, meta.name)
+    end
+    local origGIS = AP.GetItemStats
+    AP.GetItemStats = function(self, eid, sfx)
+        local m = testItems[tonumber(eid)]
+        if m then return { [4] = m.stats }, m.stats, 0, 0 end
+        return origGIS(self, eid, sfx)
+    end
+    _G.CustomAttuneProgress = function(eid, sfx)
+        eid = tonumber(eid)
+        if eid == 98103 or eid == 98104 then return 0, nil, 0, 0 end
+        return -1, nil, 0, 0
+    end
+    _G.CustomAttuneAbsorbedTier = function(eid, sfx)
+        eid = tonumber(eid)
+        if eid == 98103 or eid == 98104 then return 0 end
+        return -1
+    end
+    _G.CustomAttuneItemStatus = function() return 0, false, false, true end
+
+    -- Mark 98107 as owned in ItemBank, 98108 as blacklisted
+    AP.serverSync.wh.ib[98107] = 1
+    AP.autoSwap = AP.autoSwap or { blacklist = {}, blacklistByEntry = {} }
+    AP.autoSwap.blacklist = AP.autoSwap.blacklist or {}
+    AP.autoSwap.blacklistByEntry = AP.autoSwap.blacklistByEntry or {}
+    AP.autoSwap.blacklist["98108:0"] = true
+    AP.autoSwap.blacklist["98108:-1"] = true
+    AP.autoSwap.blacklistByEntry[98108] = true
+
+    -- Open mock PrimeAH window with serverOk = true
+    _G._LAST_CHAT = nil
+    _G.PrimeAuctionHouseFrame = CreateFrame("Frame", "PrimeAuctionHouseFrame")
+    _G.PrimeAuctionHouseFrame:Show()
+    _G.PrimeAH = { frame = _G.PrimeAuctionHouseFrame, serverOk = true, panels = { browse = CreateFrame("Frame"), itemBuy = CreateFrame("Frame") } }
+    AP:SetSetting("showAuctionUI", true)
+    AP:SetSetting("aucDocked", true)
+    AP:SetSetting("aucFrameOpen", true)
+    AP:SetSetting("aucMaxPriceGold", 250)
+    AP:SetSetting("aucMaxPerStatGold", 0)
+    AP:SetSetting("aucReserveGold", 500)
+    AP:SetSetting("aucBuyNew", true)
+    AP:SetSetting("aucBuyForge", true)
+    AP:SetSetting("aucSkipOwned", true)
+    AP:SetSetting("aucSortBy", "gps")
+    AP:RefreshAuctionHelper()
+
+    local af = _G.AP_AuctionFrame
+    assert(af and af:IsShown() and af.scanBtn and af.buyAllBtn and af.sortBtn and af.maxPriceEB and af.maxGpsEB and af.reserveEB,
+        "32.1: AP_AuctionFrame must build all upgraded scan/autobuy controls cleanly!")
+    assert(not tostring(_G._LAST_CHAT or ""):find("AucErr", 1, true),
+        "32.1b: AP_AuctionFrame must not emit AucErr! got=" .. tostring(_G._LAST_CHAT))
+
+    -- 32.2: Start multi-pass native PrimeAH scan (4 passes + busy retry + ASMSG_AUCTION_FORGE retention)
+    assert(AP:StartAuctionScan() == true and eng.state == "SCANNING", "32.2a: StartAuctionScan must enter SCANNING")
+    _G._TickAll(0.4)
+    assert(#sent == 1 and sent[1].p == "ACMSG_AH_SEARCH", "32.2b: Pass 1 must send ACMSG_AH_SEARCH")
+    local seq1 = tonumber(sent[1].m:match("^(%d+)\t"))
+    assert(seq1 and seq1 > 900000, "32.2c: Scanner seq must be > 900000 (no PrimeAH collision), got=" .. tostring(seq1))
+    assert(sent[1].m:find("\t124\t0\t2:", 1, true), "32.2d: Pass 1 must use qmask=124 and Weapons filter, got=" .. tostring(sent[1].m))
+
+    -- Simulate server "busy" on Pass 1 -> must retry after >= 0.42s
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SE", seq1 .. "\t0\t0\tbusy", "WHISPER", "TestHero")
+    _G._TickAll(0.2)
+    assert(#sent == 1, "32.2e: Busy retry must wait >= 0.42s before resending!")
+    _G._TickAll(0.3)
+    assert(#sent == 2 and sent[2].p == "ACMSG_AH_SEARCH", "32.2f: Busy retry must resend Pass 1 after 0.42s")
+    local seq1b = tonumber(sent[2].m:match("^(%d+)\t"))
+    -- Return 98102 (60g) on Pass 1
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seq1b .. "\t98102\t0\t600000\t1\t0\t4\t80\t232\t2\t0\tКлинок скачка цены", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SE", seq1b .. "\t1\t0\t", "WHISPER", "TestHero")
+
+    -- Pass 2 (2H/Ranged)
+    _G._TickAll(0.35)
+    assert(#sent == 3 and sent[3].p == "ACMSG_AH_SEARCH", "32.2g: Pass 2 must fire after >= 0.32s")
+    local seq2 = tonumber(sent[3].m:match("^(%d+)\t"))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SE", seq2 .. "\t0\t0\t", "WHISPER", "TestHero")
+
+    -- Pass 3 (Plate Armor 4:4:-1)
+    _G._TickAll(0.35)
+    assert(#sent == 4 and sent[4].m:find("4:4:-1", 1, true), "32.2h: Pass 3 must scan Plate 4:4:-1 for PALADIN")
+    local seq3 = tonumber(sent[4].m:match("^(%d+)\t"))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seq3 .. "\t98101\t0\t500000\t2\t0\t4\t80\t232\t4\t0\tЛатный шлем теста", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seq3 .. "\t98105\t0\t4000000\t1\t0\t4\t80\t232\t4\t0\tДорогой нагрудник", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seq3 .. "\t98106\t0\t100000\t1\t2\t4\t80\t232\t4\t0\tСвой лот тест", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seq3 .. "\t98107\t0\t100000\t1\t0\t4\t80\t232\t4\t0\tДубль в Банке вещей", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seq3 .. "\t98108\t0\t100000\t1\t0\t4\t80\t232\t4\t0\tЛот в ЧС тест", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SE", seq3 .. "\t5\t0\t", "WHISPER", "TestHero")
+
+    -- Pass 4 (Jewelry/Cloaks/Shields + ASMSG_AUCTION_FORGE for 98103 tier 2!)
+    _G._TickAll(0.35)
+    assert(#sent == 5 and sent[5].m:find("4:0:-1", 1, true), "32.2i: Pass 4 must scan Jewelry/Cloaks/Shields")
+    local seq4 = tonumber(sent[5].m:match("^(%d+)\t"))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AUCTION_FORGE", "98103:800000:1:2", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seq4 .. "\t98103\t0\t800000\t1\t0\t4\t80\t232\t4\t0\tКольцо ковки подтв.", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seq4 .. "\t98104\t0\t300000\t1\t0\t4\t80\t232\t4\t0\tАмулет ковки без пров.", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SE", seq4 .. "\t2\t0\t", "WHISPER", "TestHero")
+    assert(eng.state == "IDLE" and eng.hasScan, "32.2j: Scan must finish cleanly in IDLE with hasScan=true")
+
+    -- 32.3: Verify preview eligibility & strict rejection reasons
+    local elig, estC, estS = AP:GetAuctionAutoBuyPreview()
+    assert(#elig == 3, "32.3a: Exactly 3 items (98101, 98103, 98102) must pass pre-check! got=" .. tostring(#elig))
+    -- Sorted by gold/stat: 98101 (50g/20=2.5), 98103 (80g/30=2.67), 98102 (60g/20=3.0)
+    assert(elig[1].itemId == 98101 and elig[2].itemId == 98103 and elig[3].itemId == 98102,
+        string.format("32.3b: GPS sort must order 98101 -> 98103 -> 98102! got=%d,%d,%d", elig[1].itemId, elig[2].itemId, elig[3].itemId))
+
+    -- Verify every blocked item has the exact expected rejection reason
+    local byId = {}
+    for _, it in ipairs(AP:GetActiveAuctionCandidates()) do byId[it.itemId] = it end
+    local opts = eng.GetAutoBuyOpts()
+    local ok4, c4 = AP:EvaluateAuctionAutoBuy(byId[98104], opts); assert(not ok4 and c4 == "unverified_forge", "32.3c: unverified forge blocked, got=" .. tostring(c4))
+    local ok5, c5 = AP:EvaluateAuctionAutoBuy(byId[98105], opts); assert(not ok5 and c5 == "over_max_price", "32.3d: over_max_price blocked, got=" .. tostring(c5))
+    local ok6, c6 = AP:EvaluateAuctionAutoBuy(byId[98106], opts); assert(not ok6 and c6 == "own", "32.3e: own lot blocked, got=" .. tostring(c6))
+    local ok7, c7 = AP:EvaluateAuctionAutoBuy(byId[98107], opts); assert(not ok7 and c7 == "owned", "32.3f: owned in ItemBank blocked, got=" .. tostring(c7))
+    local ok8, c8 = AP:EvaluateAuctionAutoBuy(byId[98108], opts); assert(not ok8 and c8 == "blacklist", "32.3g: blacklisted blocked, got=" .. tostring(c8))
+
+    -- Verify gold/stat cap blocks 98102 (3.0g/stat) when cap=2.8g/stat
+    AP:SetSetting("aucMaxPerStatGold", 2.8)
+    local okGps, cGps = AP:EvaluateAuctionAutoBuy(byId[98102], eng.GetAutoBuyOpts())
+    assert(not okGps and cGps == "over_gps", "32.3h: maxPerStatGold must block 3.0g/stat when cap=2.8, got=" .. tostring(cGps))
+    AP:SetSetting("aucMaxPerStatGold", 0)
+
+    -- 32.4: Execute 2-step verified auto-buy across all 3 eligible items!
+    -- Item 1 (98101): own cheaper lot (10g, flags=1) MUST be skipped; valid lot id=7001 (50g, flags=0) MUST be bought!
+    -- Item 2 (98103): confirmed forge tier 2 lot id=7002 (80g) MUST be bought!
+    -- Item 3 (98102): live lot spiked to 900g (> 250g cap) -> MUST NOT send ACMSG_AH_BID!
+    local prevSent = #sent
+    assert(AP:StartAuctionAutoBuy() == true and eng.state == "BUY_FETCH_LOTS", "32.4a: StartAuctionAutoBuy must start queue")
+
+    -- Fetch lots for 98101
+    _G._TickAll(0.35)
+    assert(#sent == prevSent + 1 and sent[#sent].p == "ACMSG_AH_ITEMS", "32.4b: Must fetch live lots for 98101")
+    local sL1 = tonumber(sent[#sent].m:match("^(%d+)\t"))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IT", sL1 .. "\t7000\t1\t0\t100000\t100000\t4\t1\t0\t0\t0", "WHISPER", "TestHero") -- own=1!
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IT", sL1 .. "\t7001\t1\t0\t450000\t500000\t4\t0\t0\t0\t0", "WHISPER", "TestHero") -- valid 50g!
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IE", sL1 .. "\t2", "WHISPER", "TestHero")
+    assert(eng.state == "BUY_SEND_BID", "32.4c: Must enter BUY_SEND_BID for lot 7001")
+    _G._TickAll(0.35)
+    assert(sent[#sent].p == "ACMSG_AH_BID" and sent[#sent].m == "7001\t500000",
+        "32.4d: Must bid on non-own lot 7001 (50g), not own lot 7000! got=" .. tostring(sent[#sent].m))
+    curMoney = curMoney - 500000
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_R", "BID\t1\tВы купили предмет.", "WHISPER", "TestHero")
+    assert(eng.boughtCount == 1 and eng.spentCopper == 500000 and eng.sessionBought["98101"] == true,
+        "32.4e: 98101 purchase must update session stats & dedup map")
+
+    -- Fetch lots for 98103 (forge tier 2 confirmed)
+    _G._TickAll(0.35)
+    assert(sent[#sent].p == "ACMSG_AH_ITEMS" and sent[#sent].m:find("\t98103\t", 1, true), "32.4f: Must fetch live lots for 98103")
+    local sL2 = tonumber(sent[#sent].m:match("^(%d+)\t"))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IT", sL2 .. "\t7002\t1\t0\t700000\t800000\t4\t0\t0\t0\t0", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IE", sL2 .. "\t1", "WHISPER", "TestHero")
+    _G._TickAll(0.35)
+    assert(sent[#sent].p == "ACMSG_AH_BID" and sent[#sent].m == "7002\t800000",
+        "32.4g: Must bid on confirmed forge lot 7002 (80g)! got=" .. tostring(sent[#sent].m))
+    curMoney = curMoney - 800000
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_R", "BID\t1\tВы купили предмет.", "WHISPER", "TestHero")
+    assert(eng.boughtCount == 2 and eng.spentCopper == 1300000 and eng.gainedStats == 50,
+        "32.4h: 98103 forge purchase must add +30 stats (total 50)")
+
+    -- Fetch lots for 98102 -> price SPIKED from 60g to 900g! MUST SKIP without ACMSG_AH_BID!
+    _G._TickAll(0.35)
+    assert(sent[#sent].p == "ACMSG_AH_ITEMS" and sent[#sent].m:find("\t98102\t", 1, true), "32.4i: Must fetch live lots for 98102")
+    local sentBeforeSpike = #sent
+    local sL3 = tonumber(sent[#sent].m:match("^(%d+)\t"))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IT", sL3 .. "\t7003\t1\t0\t8000000\t9000000\t4\t0\t0\t0\t0", "WHISPER", "TestHero") -- 900g trap!
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IE", sL3 .. "\t1", "WHISPER", "TestHero")
+    _G._TickAll(0.5)
+    assert(#sent == sentBeforeSpike, "32.4j: Price-spiked lot (900g > 250g) MUST NOT send ACMSG_AH_BID!")
+    assert(eng.state == "IDLE" and eng.skippedCount >= 1 and eng.boughtCount == 2,
+        "32.4k: Auto-buy must finish IDLE after safely skipping spiked lot")
+
+    -- 32.5: Dedup check (98101 & 98103 must NOT re-enter eligible preview) + reserve check
+    local eligAfter = AP:GetAuctionAutoBuyPreview()
+    assert(#eligAfter == 1 and eligAfter[1].itemId == 98102,
+        "32.5a: Already bought 98101/98103 must not be eligible again! got=" .. tostring(#eligAfter))
+    curMoney = 520 * 10000 -- 520g left, reserve = 500g, 98102 is 60g -> must NOT be eligible!
+    local eligResv = AP:GetAuctionAutoBuyPreview()
+    assert(#eligResv == 0, "32.5b: Reserve guard (500g) must block 60g purchase when balance is 520g!")
+
+    -- 32.6: Single-item buy price-spike protection (clicked at 60g, live lot is 65g -> blocked!)
+    curMoney = 2000 * 10000
+    assert(AP:BuySingleAuctionCandidate(byId[98102]) == true, "32.6a: Single buy must start")
+    _G._TickAll(0.35)
+    local sSingle = tonumber(sent[#sent].m:match("^(%d+)\t"))
+    local sentBeforeSingle = #sent
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IT", sSingle .. "\t7004\t1\t0\t600000\t650000\t4\t0\t0\t0\t0", "WHISPER", "TestHero") -- 65g > clicked 60g!
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IE", sSingle .. "\t1", "WHISPER", "TestHero")
+    _G._TickAll(0.5)
+    assert(#sent == sentBeforeSingle and eng.state == "IDLE",
+        "32.6b: Single-click buy must reject lot priced higher than clicked row (65g > 60g)!")
+
+    -- 32.7: Kill-switches: AUCTION_HOUSE_CLOSED and PLAYER_REGEN_DISABLED immediately stop active scan
+    assert(AP:StartAuctionScan() == true and eng.state == "SCANNING", "32.7a: Restart scan")
+    _G._FireEvent("PLAYER_REGEN_DISABLED")
+    assert(eng.state == "IDLE", "32.7b: Entering combat must immediately stop auction engine")
+    assert(AP:StartAuctionScan() == true and eng.state == "SCANNING", "32.7c: Restart scan again")
+    _G._FireEvent("AUCTION_HOUSE_CLOSED")
+    assert(eng.state == "IDLE" and not eng.hasScan and eng.sessionBought["98101"] == true,
+        "32.7d: Closing AH must halt engine & clear stale scan, while keeping sessionBought against mailbox double-buy!")
+    ''')
+    print("SUITE 32 AUCTION SCANNER & AUTO-BUY: PASSED")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
@@ -4621,6 +4861,7 @@ if __name__ == "__main__":
         run_prime_clarity_ui_tests(include_talorian=True)
         run_full_ui_harmonization_tests(include_talorian=True)
         run_audit_bugfixes_and_server_perf_tests(include_talorian=True)
+        run_suite_32_auction_autobuy()
     else:
         print("TalorianTP not found at", TALORIAN_DIR, "-> running standalone AttuneParser suites only")
         check_lua51_scopes(include_talorian=False)
@@ -4632,3 +4873,4 @@ if __name__ == "__main__":
         run_prime_clarity_ui_tests(include_talorian=False)
         run_full_ui_harmonization_tests(include_talorian=False)
         run_audit_bugfixes_and_server_perf_tests(include_talorian=False)
+        run_suite_32_auction_autobuy()
