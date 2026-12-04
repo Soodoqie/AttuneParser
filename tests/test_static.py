@@ -297,6 +297,9 @@ def audit_addon(root, name, check_lua_files):
                     raise AssertionError(f"C_Timer found in {name}/{fn}")
                 if ":SetShown(" in txt:
                     raise AssertionError(f":SetShown( found in {name}/{fn}")
+                for li, line in enumerate(txt.splitlines(), 1):
+                    if "GameTooltip:" in line and "\u00b7" in line:
+                        raise AssertionError(f"Middle-dot U+00B7 in GameTooltip (FRIZQT lacks glyph -> '?') at {name}/{fn}:{li}")
                 check_delimiters(txt, f"{name}/{fn}")
                 check_string_format(txt, f"{name}/{fn}")
     for fn in check_lua_files:

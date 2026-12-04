@@ -1375,6 +1375,7 @@ local function CreateTopRow(sf, i)
     r.progFill:SetWidth(1)
 
     r.progTxt = r.progBg:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(r.progTxt, "B", 11)
     r.progTxt:SetAllPoints(r.progBg)
     r.progTxt:SetJustifyH("CENTER")
     r.progTxt:SetJustifyV("MIDDLE")
@@ -1386,6 +1387,7 @@ local function CreateTopRow(sf, i)
     r.ejBtn:SetPoint("RIGHT", r.tpBtn, "LEFT", -4, 0)
 
     r.statTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(r.statTxt, "B", 12)
     r.statTxt:SetPoint("RIGHT", r.ejBtn, "LEFT", -8, 0)
     r.statTxt:SetSize(76, 16)
     r.statTxt:SetJustifyH("RIGHT")
@@ -1872,6 +1874,7 @@ local function BuildTopTab(parent)
     listBox:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.09)
 
     local statusFoot = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(statusFoot, "R", 11)
     statusFoot:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 4, 3)
     statusFoot:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -4, 3)
     statusFoot:SetJustifyH("LEFT")
@@ -2000,7 +2003,7 @@ local function BuildTopTab(parent)
                 local pct = (z.totalPool and z.totalPool > 0) and math.floor(((z.completedCount or 0) / z.totalPool) * 100 + 0.5) or 0
                 GameTooltip:SetText(zCol .. (z.zoneName or "?") .. "|r")
                 local metaLeft = (z.isRaid and "Рейд" or "Подземелье")
-                    .. (eraTxt ~= "" and (" · " .. eraTxt) or "")
+                    .. (eraTxt ~= "" and (" - " .. eraTxt) or "")
                     .. string.format("  |cffe2e8f0%d%%|r |cff94a3b8(%d/%d)|r", pct, z.completedCount or 0, z.totalPool or 0)
                 local cdRight = z.isLocked and "|cfff87171Есть КД|r" or "|cff4ade80Свободно (без КД)|r"
                 GameTooltip:AddDoubleLine(metaLeft, cdRight, 0.78, 0.83, 0.90, 1, 1, 1)
@@ -2017,7 +2020,7 @@ local function BuildTopTab(parent)
                     if (fb[0] or 0) > 0 then table.insert(fParts, "|cffffffffОбыч. " .. fb[0] .. "|r") end
                     if (fb[1] or 0) > 0 then table.insert(fParts, "|cffc084fcЭпик " .. fb[1] .. "|r") end
                     if (fb[2] or 0) > 0 then table.insert(fParts, "|cfffbbf24Лег. " .. fb[2] .. "|r") end
-                    GameTooltip:AddDoubleLine("Тиры ковки", table.concat(fParts, "  |cff475569·|r  "), 0.65, 0.70, 0.78, 1, 1, 1)
+                    GameTooltip:AddDoubleLine("Тиры ковки", table.concat(fParts, ", "), 0.65, 0.70, 0.78, 1, 1, 1)
                 end
 
                 if z.byDiff and type(z.byDiff) == "table" and not z.isSingleDiff then
@@ -2057,7 +2060,7 @@ local function BuildTopTab(parent)
                 GameTooltip:AddLine(" ")
                 local hint = "|cff64748bЛКМ / Вещи: список вещей"
                 if AP:IsTalorianBridgeActive() then
-                    hint = hint .. "  ·  ПКМ / ТП: в Талориан"
+                    hint = hint .. "  |  ПКМ / ТП: в Талориан"
                 end
                 GameTooltip:AddLine(hint .. "|r", 1, 1, 1)
             elseif d.kind == "noreq" then
