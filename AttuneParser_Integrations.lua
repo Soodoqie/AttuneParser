@@ -890,6 +890,7 @@ do
         end
         if not btn._apBadge then
             local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            if PS and PS.ApplyFont then PS.ApplyFont(fs, "B", 10.5) end
             fs:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -6, -4)
             fs:SetJustifyH("RIGHT")
             btn._apBadge = fs
@@ -1039,12 +1040,14 @@ do
         end
 
         f.hdr = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        if PS.ApplyFont then PS.ApplyFont(f.hdr, "H", 13.5) end
         f.hdr:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 38 or 14, -12)
         f.hdr:SetSize(156, 16)
         f.hdr:SetJustifyH("LEFT")
         if f.hdr.SetWordWrap then f.hdr:SetWordWrap(false) end
 
         f.sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(f.sub, "R", 11.5) end
         f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 38 or 14, -31)
         f.sub:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -31)
         f.sub:SetHeight(15)
@@ -1055,9 +1058,12 @@ do
         f.statsBox:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -50)
         f.statsBox:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -50)
         f.statsBox:SetHeight(106)
-        PS.StyleBox(f.statsBox, 0.50, false)
+        PS.StyleBox(f.statsBox, 0.46, false)
+        f.statsBox:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
 
         f.statsTxt = f.statsBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(f.statsTxt, "R", 11.5) end
+        if f.statsTxt.SetSpacing then f.statsTxt:SetSpacing(3) end
         f.statsTxt:SetPoint("TOPLEFT", f.statsBox, "TOPLEFT", 8, -7)
         f.statsTxt:SetPoint("BOTTOMRIGHT", f.statsBox, "BOTTOMRIGHT", -8, 7)
         f.statsTxt:SetJustifyH("LEFT")
@@ -1066,7 +1072,8 @@ do
         f.listBox = CreateFrame("Frame", nil, f)
         f.listBox:SetPoint("TOPLEFT", f.statsBox, "BOTTOMLEFT", 0, -6)
         f.listBox:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 42)
-        PS.StyleBox(f.listBox, 0.36, false)
+        PS.StyleBox(f.listBox, 0.34, false)
+        f.listBox:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
 
         f.rows = {}
         local RVIS = 9
@@ -1088,12 +1095,14 @@ do
             r.ic:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
 
             r.right = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            if PS.ApplyFont then PS.ApplyFont(r.right, "B", 11.5) end
             r.right:SetPoint("RIGHT", r, "RIGHT", -6, 0)
             r.right:SetSize(60, 16)
             r.right:SetJustifyH("RIGHT")
             if r.right.SetWordWrap then r.right:SetWordWrap(false) end
 
             r.left = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            if PS.ApplyFont then PS.ApplyFont(r.left, "R", 11.5) end
             r.left:SetPoint("LEFT", r.icBox, "RIGHT", 6, 0)
             r.left:SetPoint("RIGHT", r.right, "LEFT", -6, 0)
             r.left:SetHeight(16)
@@ -1477,6 +1486,7 @@ do
         PS.StyleBtn(b, "gold")
 
         local fs = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if PS.ApplyFont then PS.ApplyFont(fs, "B", 11.5) end
         fs:SetPoint("CENTER", 0, 0)
         fs:SetText("|cffffd200Поглощение|r")
         b.label = fs
@@ -1625,6 +1635,7 @@ do
         end
 
         local hdr = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        if PS.ApplyFont then PS.ApplyFont(hdr, "H", 13.5) end
         hdr:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 38 or 14, -12)
         hdr:SetSize(252, 16)
         hdr:SetJustifyH("LEFT")
@@ -1632,6 +1643,7 @@ do
         hdr:SetText("|cffffd200AttuneParser - Подсказки аукциона|r")
 
         f.sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(f.sub, "R", 11.5) end
         f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 38 or 14, -31)
         f.sub:SetSize(364, 16)
         f.sub:SetJustifyH("LEFT")
@@ -1640,9 +1652,12 @@ do
         local listBox = CreateFrame("Frame", nil, f)
         listBox:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -52)
         listBox:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 38)
-        PS.StyleBox(listBox, 0.42, false)
+        PS.StyleBox(listBox, 0.38, false)
+        listBox:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
 
         f.emptyTxt = listBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(f.emptyTxt, "R", 12) end
+        if f.emptyTxt.SetSpacing then f.emptyTxt:SetSpacing(3) end
         f.emptyTxt:SetPoint("CENTER", listBox, "CENTER", 0, 0)
         f.emptyTxt:SetSize(350, 48)
         f.emptyTxt:SetJustifyH("CENTER")
@@ -1705,18 +1720,21 @@ do
             r.ic:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
 
             r.nameTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            if PS.ApplyFont then PS.ApplyFont(r.nameTxt, "R", 11.5) end
             r.nameTxt:SetPoint("LEFT", r.icBox, "RIGHT", 6, 0)
             r.nameTxt:SetSize(166, 16)
             r.nameTxt:SetJustifyH("LEFT")
             if r.nameTxt.SetWordWrap then r.nameTxt:SetWordWrap(false) end
 
             r.priceTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            if PS.ApplyFont then PS.ApplyFont(r.priceTxt, "B", 11.5) end
             r.priceTxt:SetPoint("RIGHT", r, "RIGHT", -6, 0)
             r.priceTxt:SetSize(64, 16)
             r.priceTxt:SetJustifyH("RIGHT")
             if r.priceTxt.SetWordWrap then r.priceTxt:SetWordWrap(false) end
 
             r.tierTxt = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            if PS.ApplyFont then PS.ApplyFont(r.tierTxt, "R", 11) end
             r.tierTxt:SetPoint("LEFT", r.nameTxt, "RIGHT", 4, 0)
             r.tierTxt:SetPoint("RIGHT", r.priceTxt, "LEFT", -4, 0)
             r.tierTxt:SetHeight(16)
@@ -1834,6 +1852,7 @@ do
                         holder:SetPoint("RIGHT", row, "RIGHT", -156, 0)
                     end
                     local fs = holder:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                    if PS and PS.ApplyFont then PS.ApplyFont(fs, "B", 10.5) end
                     fs:SetPoint("CENTER", holder, "CENTER", 0, 0)
                     fs:SetJustifyH("CENTER")
                     row._apTagBox = holder
@@ -2175,6 +2194,7 @@ local SS = {
     dsp = { skill = 0, maxSkill = 0, rank = 0, alertOn = true, shards = {}, sessionDust = 0, sessionGained = 0 },
     wb = { cd = {}, names = {}, icons = {}, idx = {}, desc = {}, srvNow = nil, locSnap = nil, loaded = false, lastReq = 0, wvReqAt = 0 },
     vault = { state = 0, quick = 0, curBest = 0, curMap = "", curStage = 0, curIlvl = 0, best = 0, mapName = "", stage = 0, ilvl = 0, claimed = 0, resetIn = 0, resetAt = 0, opts = {}, pending = nil, loaded = false },
+    mkey = { level = 0, best = 0, prevBest = 0, chest = false, runs = 0, dungeon = "", loaded = false },
     ibEq = { pending = false, scheduledAt = 0, inFlightGuid = nil, inFlightAt = 0, inFlightSlot = nil, inFlightSlotId = nil, prevForgeEquip = nil, prevIBWorn = nil, lastSwapAt = 0, lastTryAt = 0, graceUntil = 0, failUntil = {}, bagFailUntil = {}, lastError = nil, lastEquipped = nil, countSession = 0, warmRetries = 0, combatWaitRegen = false, ibCombatBlocked = false, bagNonWeaponCombatBlocked = false, bagAllCombatBlocked = false, lastBagSwapAt = 0, lastBagSwapGrp = nil, lastBagSwapKey = nil, lastBagSwapSlotId = nil, prevBagForgeEquip = nil, prevBagIBWorn = nil, combatNotified = false },
     ibPut = { pending = false, scheduledAt = 0, inFlightBag = nil, inFlightSlot = nil, inFlightKey = nil, inFlightAt = 0, lastTryAt = 0, manualPauseUntil = 0, fullUntil = 0, failUntil = {}, lastError = nil, lastPutName = nil, countSession = 0, warmRetries = 0 },
     ibSplit = { running = false, keepForgeCopy = true, inFlightAt = 0, inFlightKind = nil, inFlightGuid = nil, lastTryAt = 0, pending = false, scheduledAt = 0, failUntil = {}, doneCount = 0, lastError = nil },
@@ -2512,6 +2532,16 @@ local function HandleServerAddon(prefix, msg)
         SS.vault.quick = (p.state == 1) and 1 or ((p.state == 2) and 2 or 0)
         SS.vault.loaded = true
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
+    elseif prefix == "ASMSG_MKEY_STATE" then
+        local a = { strsplit("\t", msg) }
+        SS.mkey.level = tonumber(a[1]) or 0
+        SS.mkey.best = tonumber(a[2]) or 0
+        SS.mkey.prevBest = tonumber(a[3]) or 0
+        SS.mkey.chest = (tonumber(a[4]) or 0) == 1
+        SS.mkey.runs = tonumber(a[5]) or 0
+        SS.mkey.dungeon = a[6] or ""
+        SS.mkey.loaded = true
+        AP:Fire("SERVER_SYNC_UPDATED", prefix)
     end
 end
 
@@ -2550,7 +2580,8 @@ evFrame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
             if p4 == "ASMSG_IB_" or p4 == "ASMSG_WH_" or p4 == "ASMSG_RB_"
                or p2 == "ASMSG_DSP_" or a1 == "ASMSG_WB_CD" or a1 == "ASMSG_WV2_WBOSS"
                or a1 == "ASMSG_WV2_WEEK" or a1 == "ASMSG_WV2_INFO_END"
-               or a1:sub(1, 17) == "ASMSG_MPLUS_VAULT" or a1 == "ASMSG_MPLUS_M_VAULT" then
+               or a1:sub(1, 17) == "ASMSG_MPLUS_VAULT" or a1 == "ASMSG_MPLUS_M_VAULT"
+               or a1 == "ASMSG_MKEY_STATE" then
                 HandleServerAddon(a1, a2)
             elseif a1:sub(1, 12) == "ASMSG_IPROG_" and type(SS.onIProgMsg) == "function" then
                 SS.onIProgMsg(a1, a2)
@@ -2638,6 +2669,19 @@ function AP:GetMPlusVaultSummary()
         claimed = SS.vault.claimed or 0,
         loaded = SS.vault.loaded == true,
         opts = SS.vault.opts or {},
+    }
+end
+
+function AP:GetMKeySummary()
+    local mk = SS.mkey or {}
+    return {
+        level = mk.level or 0,
+        best = mk.best or 0,
+        prevBest = mk.prevBest or 0,
+        chest = mk.chest == true,
+        runs = mk.runs or 0,
+        dungeon = mk.dungeon or "",
+        loaded = mk.loaded == true,
     }
 end
 
@@ -5210,12 +5254,14 @@ function AP.BuildServerSyncTab(parent)
     local leftCard = CreateFrame("Frame", nil, box)
     leftCard:SetPoint("TOPLEFT", box, "TOPLEFT", 0, 0)
     leftCard:SetSize(368, 428)
-    PS.StyleBox(leftCard, 0.50, false)
+    PS.StyleBox(leftCard, 0.46, false)
+    leftCard:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
 
     local rightCard = CreateFrame("Frame", nil, box)
     rightCard:SetPoint("TOPLEFT", leftCard, "TOPRIGHT", 8, 0)
     rightCard:SetSize(368, 428)
-    PS.StyleBox(rightCard, 0.50, false)
+    PS.StyleBox(rightCard, 0.46, false)
+    rightCard:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
 
     local function MakeCheck(p, x, y, w, label, getFn, onClickFn, tip)
         local row = CreateFrame("Button", nil, p)
@@ -5226,8 +5272,10 @@ function AP.BuildServerSyncTab(parent)
         chk:SetSize(16, 16)
         PS.StyleBox(chk, 0.70, false)
         local mk = chk:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if PS.ApplyFont then PS.ApplyFont(mk, "B", 11) end
         mk:SetPoint("CENTER", 0, 0)
         local txt = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(txt, "R", 11.5) end
         txt:SetPoint("LEFT", chk, "RIGHT", 5, 0)
         txt:SetText(label)
         row:SetScript("OnClick", function()
@@ -5260,6 +5308,7 @@ function AP.BuildServerSyncTab(parent)
 
     -- Left Column: AutoAbsorb + AutoSell settings
     local lHdr1 = leftCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS.ApplyFont then PS.ApplyFont(lHdr1, "H", 13.5) end
     lHdr1:SetPoint("TOPLEFT", 10, -8)
     lHdr1:SetText("|cffffd200Автоматическое поглощение|r")
 
@@ -5287,6 +5336,7 @@ function AP.BuildServerSyncTab(parent)
     end, "От слабых вещей к сильным: помогает быстрее разгрузить сумки и начать с недорогих предметов."))
 
     local grpLbl = leftCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if PS.ApplyFont then PS.ApplyFont(grpLbl, "B", 11) end
     grpLbl:SetPoint("TOPLEFT", 10, -72)
     grpLbl:SetText("|cffb0a080Какие слоты проверять:|r")
 
@@ -5302,6 +5352,7 @@ function AP.BuildServerSyncTab(parent)
     end
 
     local qualLbl = leftCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if PS.ApplyFont then PS.ApplyFont(qualLbl, "B", 11) end
     qualLbl:SetPoint("TOPLEFT", 10, -132)
     qualLbl:SetText("|cffb0a080Качество автопоглощения:|r")
 
@@ -5315,23 +5366,32 @@ function AP.BuildServerSyncTab(parent)
         end))
     end
 
+    local lDiv1 = leftCard:CreateTexture(nil, "ARTWORK")
+    lDiv1:SetTexture("Interface\\Buttons\\WHITE8X8")
+    lDiv1:SetVertexColor(0.68, 0.56, 0.28, 0.14)
+    lDiv1:SetHeight(1)
+    lDiv1:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 10, -168)
+    lDiv1:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -10, -168)
+
     local lHdr2 = leftCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    lHdr2:SetPoint("TOPLEFT", 10, -170)
+    if PS.ApplyFont then PS.ApplyFont(lHdr2, "H", 13.5) end
+    lHdr2:SetPoint("TOPLEFT", 10, -172)
     lHdr2:SetText("|cffffd200Автопродажа освоенных дублей|r")
 
-    AddUpd(MakeCheck(leftCard, 10, -190, 148, "Автопродажа", function()
+    AddUpd(MakeCheck(leftCard, 10, -192, 148, "Автопродажа", function()
         return AP:GetAutoSwapSummary().active == true
     end, function()
         AP:SetAutoSellActive(not (AP:GetAutoSwapSummary().active == true))
     end, "При открытии торговца автоматически продает уже полностью освоенные лишние вещи выбранного качества (кроме черного списка)."), true)
 
-    AddUpd(MakeCheck(leftCard, 166, -190, 150, "Подтверждать", function()
+    AddUpd(MakeCheck(leftCard, 166, -192, 150, "Подтверждать", function()
         return AP:GetAutoSwapSummary().confirm == true
     end, function()
         AP:SetAutoSellConfirm(not (AP:GetAutoSwapSummary().confirm == true))
     end, "Показывать диалог подтверждения перед продажей лишних вещей."), true)
 
     local asQualLbl = leftCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if PS.ApplyFont then PS.ApplyFont(asQualLbl, "B", 11) end
     asQualLbl:SetPoint("TOPLEFT", 10, -214)
     asQualLbl:SetText("|cffb0a080Качество для автопродажи:|r")
 
@@ -5351,6 +5411,7 @@ function AP.BuildServerSyncTab(parent)
     end
 
     local asSrcLbl = leftCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if PS.ApplyFont then PS.ApplyFont(asSrcLbl, "B", 11) end
     asSrcLbl:SetPoint("TOPLEFT", 10, -274)
     asSrcLbl:SetText("|cffb0a080Откуда продавать:|r")
 
@@ -5365,6 +5426,13 @@ function AP.BuildServerSyncTab(parent)
     end, function()
         AP:SetAutoSellSrcBit(2)
     end), true)
+
+    local lDiv2 = leftCard:CreateTexture(nil, "ARTWORK")
+    lDiv2:SetTexture("Interface\\Buttons\\WHITE8X8")
+    lDiv2:SetVertexColor(0.68, 0.56, 0.28, 0.14)
+    lDiv2:SetHeight(1)
+    lDiv2:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 10, -311)
+    lDiv2:SetPoint("TOPRIGHT", leftCard, "TOPRIGHT", -10, -311)
 
     AddUpd(MakeCheck(leftCard, 10, -314, 122, "Автонадевание", function()
         return AP:GetSetting("ibAutoEquip") == true
@@ -5453,10 +5521,13 @@ function AP.BuildServerSyncTab(parent)
 
     -- Right Column: Storage, Disperse, Vault & World Boss Cooldowns
     local rHdr1 = rightCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS.ApplyFont then PS.ApplyFont(rHdr1, "H", 13.5) end
     rHdr1:SetPoint("TOPLEFT", 10, -8)
     rHdr1:SetText("|cffffd200Хранилища, Расщепление и Ключи M+|r")
 
     local statusTxt = rightCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if PS.ApplyFont then PS.ApplyFont(statusTxt, "R", 11.5) end
+    if statusTxt.SetSpacing then statusTxt:SetSpacing(2) end
     statusTxt:SetPoint("TOPLEFT", 10, -28)
     statusTxt:SetSize(348, 102)
     statusTxt:SetJustifyH("LEFT")
@@ -5571,16 +5642,27 @@ function AP.BuildServerSyncTab(parent)
         AP.After(0.35, function() box.RefreshData() end, "ap_wb_ref")
     end)
 
+    local rDiv = rightCard:CreateTexture(nil, "ARTWORK")
+    rDiv:SetTexture("Interface\\Buttons\\WHITE8X8")
+    rDiv:SetVertexColor(0.68, 0.56, 0.28, 0.14)
+    rDiv:SetHeight(1)
+    rDiv:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 10, -189)
+    rDiv:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -10, -189)
+
     local wbHdr = rightCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if PS.ApplyFont then PS.ApplyFont(wbHdr, "H", 13.5) end
     wbHdr:SetPoint("TOPLEFT", 10, -194)
     wbHdr:SetText("|cffffd200Мировые боссы и таймеры|r")
 
     local wbListBox = CreateFrame("Frame", nil, rightCard)
     wbListBox:SetPoint("TOPLEFT", 10, -214)
     wbListBox:SetSize(348, 204)
-    PS.StyleBox(wbListBox, 0.36, false)
+    PS.StyleBox(wbListBox, 0.34, false)
+    wbListBox:SetBackdropBorderColor(0.48, 0.44, 0.34, 0.09)
 
     local srvEmptyTxt = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if PS.ApplyFont then PS.ApplyFont(srvEmptyTxt, "R", 12) end
+    if srvEmptyTxt.SetSpacing then srvEmptyTxt:SetSpacing(3) end
     srvEmptyTxt:SetPoint("CENTER", box, "CENTER", 0, 10)
     srvEmptyTxt:SetText("|cff94a3b8Все блоки вкладки «События и Боссы» скрыты.\nВключить их можно в Настройках или командой /ap blocks.|r")
     srvEmptyTxt:Hide()
@@ -5624,10 +5706,12 @@ function AP.BuildServerSyncTab(parent)
                 wbHdr:ClearAllPoints()
                 wbListBox:ClearAllPoints()
                 if banksOn then
+                    rDiv:Show()
                     wbHdr:SetPoint("TOPLEFT", 10, -194)
                     wbListBox:SetPoint("TOPLEFT", 10, -214)
                     wbListBox:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -10, 10)
                 else
+                    rDiv:Hide()
                     wbHdr:SetPoint("TOPLEFT", 10, -10)
                     wbListBox:SetPoint("TOPLEFT", 10, -30)
                     wbListBox:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -10, 10)
@@ -5636,6 +5720,7 @@ function AP.BuildServerSyncTab(parent)
                     wbSyncBtn:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -10, -6)
                 end
             else
+                rDiv:Hide()
                 wbHdr:Hide()
                 wbListBox:Hide()
             end
@@ -5723,11 +5808,13 @@ function AP.BuildServerSyncTab(parent)
         r.por:SetPoint("BOTTOMRIGHT", pf, "BOTTOMRIGHT", -1, 1)
 
         r.cd = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(r.cd, "B", 11.5) end
         r.cd:SetPoint("RIGHT", r, "RIGHT", -6, 0)
         r.cd:SetSize(66, 16)
         r.cd:SetJustifyH("RIGHT")
 
         r.nm = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(r.nm, "R", 11.5) end
         r.nm:SetPoint("LEFT", pf, "RIGHT", 7, 0)
         r.nm:SetPoint("RIGHT", r.cd, "LEFT", -6, 0)
         r.nm:SetHeight(18)
@@ -5825,6 +5912,7 @@ function AP.BuildServerSyncTab(parent)
         local st = AP:GetForgeMaterialStock()
         local dsp = AP:GetDisperseSummary()
         local vt = AP:GetMPlusVaultSummary()
+        local mk = (type(AP.GetMKeySummary) == "function") and AP:GetMKeySummary() or { loaded = false }
         local ibSum = AP:GetItemBankEquipSummary(true)
         local ibPutSum = AP:GetItemBankPutSummary(true)
         local ibCnt = ibSum.itemCount or 0
@@ -5838,7 +5926,22 @@ function AP.BuildServerSyncTab(parent)
         elseif vt.quick == 2 then
             vtStr = "|cff94a3b8Получена на этой неделе|r"
         elseif vt.loaded then
-            vtStr = string.format("Лучший ключ: |cff38bdf8+%d|r (ilvl %d)", vt.curBest or 0, vt.curIlvl or 0)
+            vtStr = string.format("Лучший: |cff38bdf8+%d|r (ilvl %d)", vt.curBest or 0, vt.curIlvl or 0)
+        end
+        if mk.loaded then
+            local kParts = {}
+            if (mk.level or 0) > 0 then
+                local dName = (mk.dungeon and mk.dungeon ~= "") and (" " .. mk.dungeon) or ""
+                kParts[#kParts + 1] = string.format("|cff38bdf8+%d|r%s", mk.level, dName)
+            elseif (mk.best or 0) > 0 then
+                kParts[#kParts + 1] = string.format("лучший |cff38bdf8+%d|r", mk.best)
+            end
+            if mk.chest then
+                kParts[#kParts + 1] = "|cff40ff40Ежедн. сундук!|r"
+            end
+            if #kParts > 0 then
+                vtStr = (vt.loaded and (vtStr .. " | ") or "") .. table.concat(kParts, " · ")
+            end
         end
 
         local shardStr = (dsp.activeShards > 0)
@@ -5853,7 +5956,7 @@ function AP.BuildServerSyncTab(parent)
             or "|cff94a3b8ВЫКЛ|r"
 
         statusTxt:SetText(string.format(
-            "Банк вещей: |cffffffff%d / %d|r | Автонадевание: %s (%d) | Склад: %s (%d)\nБанк ресурсов: |cffffffff%d / %d|r | Пыль: %d Мерц. / %d Пыл. / %d Астр.\nРасщепление: навык |cff38bdf8%d / %d|r (ранг %d) | Осколки: %s\nДобыто за сессию: +%d пыли (+%d навык)\nСундук ключей M+: %s",
+            "Банк вещей: |cffffffff%d / %d|r | Автонадевание: %s (%d) | Склад: %s (%d)\nБанк ресурсов: |cffffffff%d / %d|r | Пыль: %d Мерц. / %d Пыл. / %d Астр.\nРасщепление: навык |cff38bdf8%d / %d|r (ранг %d) | Осколки: %s\nДобыто за сессию: +%d пыли (+%d навык)\nСундук и ключ M+: %s",
             ibCnt, SS.ib.cap or 0, ibAutoStr, ibSum.eligibleCount or 0, ibPutStr, ibPutSum.eligibleCount or 0,
             st.rbUsed or 0, st.rbMax or 0, st.rbDustEpic or 0, st.rbDustLeg or 0, st.rbDustTit or 0,
             dsp.skill or 0, dsp.maxSkill or 0, dsp.rank or 0, shardStr,
@@ -5861,7 +5964,7 @@ function AP.BuildServerSyncTab(parent)
             vtStr
         ))
 
-        PS.PaintBtn(vaultBtn, (vt.quick == 1) and "green" or "dark")
+        PS.PaintBtn(vaultBtn, (vt.quick == 1 or mk.chest) and "green" or "dark")
         PS.PaintBtn(dspAlertBtn, dsp.alertOn and "green" or "dark")
         dspAlertBtn.label:SetText("Осколки: " .. (dsp.alertOn and "ВКЛ" or "ВЫКЛ"))
         if SS.ibSplit and SS.ibSplit.running then
@@ -8297,11 +8400,13 @@ do
         m:EnableMouse(true)
         m:SetClampedToScreen(true)
         m:Hide()
-        PS.StyleBox(m, 0.97, true)
+        PS.StyleBox(m, 0.94, true)
+        m:SetBackdropBorderColor(0.78, 0.64, 0.32, 0.24)
         bgDismiss:SetScript("OnClick", function() m:Hide() end)
         m.dismissOverlay = bgDismiss
 
         local hdr = m:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if PS.ApplyFont then PS.ApplyFont(hdr, "H", 12) end
         hdr:SetPoint("TOPLEFT", 8, -7)
         hdr:SetText("|cffffd200Порядок ковки и списка|r")
 
@@ -8424,7 +8529,8 @@ do
         pf:EnableMouse(true)
         pf:SetClampedToScreen(true)
         pf:Hide()
-        PS.StyleBox(pf, 0.96, true)
+        PS.StyleBox(pf, 0.94, true)
+        pf:SetBackdropBorderColor(0.78, 0.64, 0.32, 0.24)
 
         if PS and PS.MakeMedallion then
             local vpEmb = PS.MakeMedallion(pf, 20, "ii_forge", DEFAULT_PICK_ICON, false)
@@ -8433,6 +8539,7 @@ do
         end
 
         local title = pf:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        if PS.ApplyFont then PS.ApplyFont(title, "H", 13.5) end
         title:SetPoint("TOPLEFT", (PS and PS.MakeMedallion) and 35 or 10, -8)
         title:SetText("|cffffd200Выбор предмета для улучшения|r")
 
@@ -8484,29 +8591,48 @@ do
         srchBg:SetPoint("LEFT", prevTab, "RIGHT", 6, 0)
         srchBg:SetPoint("RIGHT", pf, "RIGHT", -10, 0)
         srchBg:SetHeight(20)
-        PS.StyleBox(srchBg, 0.75, false)
-        if srchBg.EnableMouse then srchBg:EnableMouse(true) end
+        if PS.StyleInput then PS.StyleInput(srchBg) else PS.StyleBox(srchBg, 0.75, false) end
         local srch = CreateFrame("EditBox", nil, srchBg)
         srch:SetAllPoints(srchBg)
         if srch.SetTextInsets then srch:SetTextInsets(6, 6, 0, 0) end
-        if srch.EnableMouse then srch:EnableMouse(true) end
-        if srch.SetAutoFocus then srch:SetAutoFocus(false) end
-        if srch.SetFontObject and GameFontHighlightSmall then srch:SetFontObject(GameFontHighlightSmall) end
-        if srch.SetTextColor then srch:SetTextColor(0.95, 0.96, 0.98, 1) end
+        if PS.WireEditBox then
+            PS.WireEditBox(srch, srchBg)
+        else
+            if srchBg.EnableMouse then srchBg:EnableMouse(true) end
+            if srch.EnableMouse then srch:EnableMouse(true) end
+            if srch.SetAutoFocus then srch:SetAutoFocus(false) end
+            if srch.SetFontObject and GameFontHighlightSmall then srch:SetFontObject(GameFontHighlightSmall) end
+            if srch.SetTextColor then srch:SetTextColor(0.95, 0.96, 0.98, 1) end
+            srchBg:SetScript("OnMouseDown", function() if srch.SetFocus then srch:SetFocus() end end)
+            srch:SetScript("OnMouseDown", function(self) if self.SetFocus then self:SetFocus() end end)
+        end
+        if PS.ApplyFont then PS.ApplyFont(srch, "R", 11.5) end
         if srch.SetFrameLevel and srchBg.GetFrameLevel then
             srch:SetFrameLevel((srchBg:GetFrameLevel() or 1) + 2)
         end
-        srchBg:SetScript("OnMouseDown", function() if srch.SetFocus then srch:SetFocus() end end)
-        srch:SetScript("OnMouseDown", function(self) if self.SetFocus then self:SetFocus() end end)
+        local srchPh = srchBg:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        if PS.ApplyFont then PS.ApplyFont(srchPh, "R", 11.5) end
+        srchPh:SetPoint("LEFT", srchBg, "LEFT", 7, 0)
+        srchPh:SetText("|cff64748bПоиск предмета...|r")
+        local function UpdateSrchPh()
+            local t = srch.GetText and srch:GetText() or ""
+            if t ~= "" or (srch.HasFocus and srch:HasFocus()) then srchPh:Hide() else srchPh:Show() end
+        end
+        if srch.HookScript then
+            srch:HookScript("OnEditFocusGained", UpdateSrchPh)
+            srch:HookScript("OnEditFocusLost", UpdateSrchPh)
+        end
         srch:SetScript("OnEscapePressed", function(self) self:ClearFocus(); pf:Hide() end)
         srch:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
         srch:SetScript("OnTextChanged", function()
+            UpdateSrchPh()
             pf.offset = 0
             RefreshValdrisPicker()
         end)
         pf.searchBox = srch
 
         local emptyFs = pf:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        if PS.ApplyFont then PS.ApplyFont(emptyFs, "R", 12) end
         emptyFs:SetPoint("CENTER", 0, -10)
         emptyFs:SetText("Нет подходящих вещей")
         emptyFs:Hide()
@@ -8560,6 +8686,7 @@ do
             r.absChk = ac
 
             local nm = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            if PS.ApplyFont then PS.ApplyFont(nm, "B", 11.5) end
             nm:SetPoint("TOPLEFT", icBox, "TOPRIGHT", 6, -1)
             nm:SetSize(294, 14)
             nm:SetJustifyH("LEFT")
@@ -8567,6 +8694,7 @@ do
             r.nameFs = nm
 
             local sub = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            if PS.ApplyFont then PS.ApplyFont(sub, "R", 10.5) end
             sub:SetPoint("BOTTOMLEFT", icBox, "BOTTOMRIGHT", 6, 1)
             sub:SetSize(294, 12)
             sub:SetJustifyH("LEFT")
@@ -8574,13 +8702,13 @@ do
             r.subFs = sub
 
             local st = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            if PS.ApplyFont then PS.ApplyFont(st, "B", 11) end
             st:SetPoint("RIGHT", r, "RIGHT", -6, 0)
             st:SetSize(104, 26)
             st:SetJustifyH("RIGHT")
             r.statusFs = st
 
             r:SetScript("OnEnter", function(self)
-                PS.StyleBox(self, 0.85, true)
                 local d = self.itemData
                 if not d or not GameTooltip then return end
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -8607,8 +8735,7 @@ do
                 end
                 GameTooltip:Show()
             end)
-            r:SetScript("OnLeave", function(self)
-                PS.StyleBox(self, 0.55, false)
+            r:SetScript("OnLeave", function()
                 if GameTooltip then GameTooltip:Hide() end
             end)
             r:SetScript("OnClick", function(self)
@@ -8643,11 +8770,13 @@ do
         pf.rows = rows
 
         local footFs = pf:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        if PS.ApplyFont then PS.ApplyFont(footFs, "R", 11) end
         footFs:SetPoint("BOTTOMLEFT", 10, 8)
         footFs:SetText("Колесо / ползунок: прокрутка | Alt+ЛКМ: сумка или слот")
         pf.footFs = footFs
 
         local pageFs = pf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(pageFs, "B", 11) end
         pageFs:SetPoint("BOTTOMRIGHT", -10, 8)
         pf.pageFs = pageFs
 
@@ -8733,6 +8862,7 @@ do
         f:SetFrameStrata("HIGH")
         f:SetFrameLevel((ipf.GetFrameLevel and ipf:GetFrameLevel() or 1) + 12)
         PS.StyleBox(f, 0.90, true)
+        f:SetBackdropBorderColor(0.78, 0.64, 0.32, 0.24)
 
         local pickBtn = PS.MakeBtn(f, 138, 20, "", "dark")
         pickBtn:SetPoint("LEFT", f, "LEFT", 5, 0)
@@ -8862,8 +8992,10 @@ do
         bBox:SetSize(15, 15)
         PS.StyleBox(bBox, 0.55, false)
         local bmk = bBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if PS.ApplyFont then PS.ApplyFont(bmk, "B", 10.5) end
         bmk:SetPoint("CENTER", 0, 0)
         local blbl = incBkChk:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(blbl, "R", 11) end
         blbl:SetPoint("LEFT", bBox, "RIGHT", 4, 0)
         blbl:SetText("Банк")
         incBkChk._box = bBox
@@ -8888,8 +9020,10 @@ do
         eBox:SetSize(15, 15)
         PS.StyleBox(eBox, 0.55, false)
         local emk = eBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if PS.ApplyFont then PS.ApplyFont(emk, "B", 10.5) end
         emk:SetPoint("CENTER", 0, 0)
         local elbl = incEqChk:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(elbl, "R", 11) end
         elbl:SetPoint("LEFT", eBox, "RIGHT", 4, 0)
         elbl:SetText("Надетые")
         incEqChk._box = eBox
@@ -8914,8 +9048,10 @@ do
         cBox:SetSize(15, 15)
         PS.StyleBox(cBox, 0.55, false)
         local mk = cBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if PS.ApplyFont then PS.ApplyFont(mk, "B", 10.5) end
         mk:SetPoint("CENTER", 0, 0)
         local lbl = autoChk:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        if PS.ApplyFont then PS.ApplyFont(lbl, "R", 11) end
         lbl:SetPoint("LEFT", cBox, "RIGHT", 4, 0)
         lbl:SetText("Авто")
         autoChk._box = cBox

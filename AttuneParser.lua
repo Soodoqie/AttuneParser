@@ -9,7 +9,7 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.3.13"
+AP.VERSION = "1.3.14"
 AP.Data = AP.Data or {}
 
 -- User-confirmed server tier defaults (replaced live when ASMSG_ATTUNE_TIERS arrives)
@@ -3881,33 +3881,54 @@ do
         end
     end
 
+    local function QueueServerReq(p, b)
+        if not p or type(SendServerMessage) ~= "function" then return false end
+        local bStr = b ~= nil and tostring(b) or nil
+        for i = 1, #srvReqQueue do
+            local q = srvReqQueue[i]
+            if q.p == p and q.b == bStr then
+                zoneReqFrame:Show()
+                return false
+            end
+        end
+        table.insert(srvReqQueue, { p = p, b = bStr })
+        zoneReqFrame:Show()
+        return true
+    end
+
     function AP:RequestServerSync(force)
         if type(SendServerMessage) ~= "function" then return end
         local now = GetTime()
         if not force and (now - lastSyncTs) < 8 then return end
         if InCombatLockdown and InCombatLockdown() then return end
         lastSyncTs = now
+        -- Send first lightweight query immediately; pace the remaining queries via
+        -- srvReqQueue (0.35s gap) so server 250ms anti-burst throttles never drop them.
         pcall(SendServerMessage, "ACMSG_ATC_SUMMARY")
-        pcall(SendServerMessage, "ACMSG_ATC_ZONES")
-        pcall(SendServerMessage, "ACMSG_ATM_LIST")
-        pcall(SendServerMessage, "ACMSG_FORGE_SYNC")
+        QueueServerReq("ACMSG_ATC_ZONES")
+        QueueServerReq("ACMSG_ATM_LIST")
+        QueueServerReq("ACMSG_FORGE_SYNC")
         if not _G.ATC_StatsLoaded or _G.ATC_StatsDirty then
-            pcall(SendServerMessage, "ACMSG_ATTUNE_STATS_REQUEST")
+            QueueServerReq("ACMSG_ATTUNE_STATS_REQUEST")
         end
         if force then
-            pcall(SendServerMessage, "ACMSG_ATTUNE_SYNC")
-            pcall(SendServerMessage, "ACMSG_AS_REQ")
-            pcall(SendServerMessage, "ACMSG_AAMASK_REQ")
-            pcall(SendServerMessage, "ACMSG_AAQUAL_REQ")
-            pcall(SendServerMessage, "ACMSG_AABOE_REQ")
-            pcall(SendServerMessage, "ACMSG_FORGE_GSYNC")
+            QueueServerReq("ACMSG_ATTUNE_SYNC")
+            QueueServerReq("ACMSG_AS_REQ")
+            QueueServerReq("ACMSG_AAMASK_REQ")
+            QueueServerReq("ACMSG_AAQUAL_REQ")
+            QueueServerReq("ACMSG_AABOE_REQ")
+            QueueServerReq("ACMSG_FORGE_GSYNC")
             if type(QueryQuestsCompleted) == "function" then
                 pcall(QueryQuestsCompleted)
             end
             if type(SendAddonMessage) == "function" then
                 local me = UnitName and UnitName("player")
                 if me and me ~= "" then
-                    pcall(SendAddonMessage, "ACMSG_PETLOOT", "state", "WHISPER", me)
+                    AP.After(0.5, function()
+                        if not (InCombatLockdown and InCombatLockdown()) then
+                            pcall(SendAddonMessage, "ACMSG_PETLOOT", "state", "WHISPER", me)
+                        end
+                    end, "ap_petloot_force")
                 end
             end
         end
@@ -4633,7 +4654,21 @@ do
     evFrame:RegisterEvent("COMPANION_UPDATE")
     evFrame:RegisterEvent("GUILDBANKFRAME_OPENED")
     evFrame:RegisterEvent("GUILDBANKBAGSLOTS_CHANGED")
-    evFrame:SetScript("OnEvent", function(_, event, a1, a2, _, a4)
+    local PLAYER_DIST = {
+        WHISPER = true, PARTY = true, RAID = true, GUILD = true,
+        OFFICER = true, BATTLEGROUND = true, CHANNEL = true,
+    }
+    local function IsServerAddonMsg(dist, sender)
+        if dist and PLAYER_DIST[dist] and sender and sender ~= "" and type(UnitName) == "function" then
+            local me = UnitName("player")
+            if me and me ~= "" and sender ~= me then
+                return false
+            end
+        end
+        return true
+    end
+
+    evFrame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         if event == "ADDON_LOADED" and a1 == "AttuneParser" then
             AttuneParserDB = AttuneParserDB or {}
             AttuneParserDB.itemStats = AttuneParserDB.itemStats or {}
@@ -4678,22 +4713,33 @@ do
                 AP.questCompleted = {}
                 pcall(GetQuestsCompleted, AP.questCompleted)
             end
-            for k in pairs(sourceCache) do sourceCache[k] = nil end
-            AP._mem.sourceCache = sourceCache
+            local sc = AP._mem and AP._mem.sourceCache
+            if type(sc) == "table" then
+                for k in pairs(sc) do sc[k] = nil end
+            end
+            local hqc = AP._mem and AP._mem.heavyQuestCache and AP._mem.heavyQuestCache()
+            if type(hqc) == "table" then
+                for k in pairs(hqc) do hqc[k] = nil end
+            end
             AP:InvalidateZoneCache(nil)
             AP:Fire("ATTUNE_UPDATED", "QUEST_QUERY_COMPLETE")
         elseif event == "UNIT_AURA" and a1 == "player" then
             AP.After(0.25, function()
-                local prevKey = AP.activeGift and AP.activeGift.key
-                local prevElix = AP.activeGift and AP.activeGift.hasElixir
+                local ag = AP.activeGift
+                local prevKey = ag and ag.key
+                local prevElix = ag and ag.hasElixir
+                local prevExp = ag and ag.hasExpElixir
+                local prevHol = ag and ag.hasExpHoliday
+                local prevNb = ag and ag.hasNewbieBless
                 local g = AP:GetActiveDailyGift(true)
-                if g.key ~= prevKey or g.hasElixir ~= prevElix then
+                if g.key ~= prevKey or g.hasElixir ~= prevElix
+                   or g.hasExpElixir ~= prevExp or g.hasExpHoliday ~= prevHol
+                   or g.hasNewbieBless ~= prevNb then
                     AP:Fire("DAILY_GIFT_UPDATED", g)
                 end
             end, "ap_unit_aura")
         elseif event == "CHAT_MSG_ADDON" then
-            local me = UnitName("player")
-            if a4 == me then
+            if type(a1) == "string" and IsServerAddonMsg(a3, a4) then
                 OnAddonMessage(a1, a2)
             end
         end

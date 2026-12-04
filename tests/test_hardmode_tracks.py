@@ -4352,6 +4352,260 @@ def run_full_ui_harmonization_tests(include_talorian=True):
     print("SUITE 30 FULL UI HARMONIZATION: PASSED (include_talorian=" + str(include_talorian) + ")")
 
 
+def run_audit_bugfixes_and_server_perf_tests(include_talorian=True):
+    """Suite 31: Verify v1.3.14 / v4.3.11 real-client bugfixes, server pacing, M+ key listener, Paragon/PrimeHub sync & single-pass OpenUI."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    files = [
+        r"AttuneParser\AttuneParser_Data.lua",
+        r"AttuneParser\AttuneParser_Data2.lua",
+        r"AttuneParser\AttuneParser.lua",
+        r"AttuneParser\AttuneParser_UI.lua",
+        r"AttuneParser\AttuneParser_Integrations.lua",
+    ]
+    if include_talorian:
+        files.extend([
+            r"TalorianTP\TalorianLootDB.lua",
+            r"TalorianTP\TalorianTP.lua",
+        ])
+    for rel in files:
+        p = resolve_addon_path(rel)
+        with open(p, "r", encoding="utf-8") as fh:
+            lua.execute(fh.read())
+
+    lua.execute(r'''
+    local phReg = {}
+    _G._phRefreshCnt = 0
+    _G.PrimeHub = {
+        Register = function(self, cfg) phReg[cfg.id] = cfg end,
+        Refresh = function(self) _G._phRefreshCnt = _G._phRefreshCnt + 1 end,
+    }
+    local paragonToggled = 0
+    _G.ParagonUI = { Toggle = function() paragonToggled = paragonToggled + 1 end }
+
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    if _G.TalorianTP then _G._FireEvent("ADDON_LOADED", "TalorianTP") end
+    _G._FireEvent("PLAYER_LOGIN")
+
+    -- 31.1: QUEST_QUERY_COMPLETE must NOT crash on nil global sourceCache and must clear AP._mem caches
+    AttuneParser._mem.sourceCache[99991] = { dummy = true }
+    AttuneParser._mem.heavyQuestCache()[99991] = true
+    local attUpdReason = nil
+    AttuneParser:RegisterCallback("ATTUNE_UPDATED", function(_, r) attUpdReason = r end)
+    _G._FireEvent("QUEST_QUERY_COMPLETE")
+    assert(AttuneParser._mem.sourceCache[99991] == nil and AttuneParser._mem.heavyQuestCache()[99991] == nil,
+        "31.1: QUEST_QUERY_COMPLETE must clear AP._mem.sourceCache and heavyQuestCache without error!")
+    assert(attUpdReason == "QUEST_QUERY_COMPLETE", "31.1b: QUEST_QUERY_COMPLETE must fire ATTUNE_UPDATED!")
+
+    -- 31.2: CHAT_MSG_ADDON accepts empty-sender server packets and blocks spoofed WHISPER packets
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATC_SUMMARY", "12:100:3:20:2", "UNKNOWN", "")
+    assert(AttuneParser.serverSummary and AttuneParser.serverSummary.doneBase == 12,
+        "31.2: Empty-sender server ASMSG_ATC_SUMMARY must be accepted!")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATC_SUMMARY", "99:100:9:20:2", "WHISPER", "EvilSpoofer")
+    assert(AttuneParser.serverSummary.doneBase == 12,
+        "31.2b: Spoofed WHISPER ASMSG_ATC_SUMMARY from another player must be ignored!")
+
+    -- 31.3: UNIT_AURA detects Elixir of Double XP (900211) and fires DAILY_GIFT_UPDATED
+    local giftFired = 0
+    AttuneParser:RegisterCallback("DAILY_GIFT_UPDATED", function() giftFired = giftFired + 1 end)
+    local origUnitAura = _G.UnitAura
+    _G.UnitAura = function(unit, idx, flt)
+        if unit == "player" and idx == 1 then
+            return "Эликсир двойного опыта", "", "", 0, nil, 3600, (_G._TIME or 0) + 1800, "player", nil, nil, 900211
+        end
+        return nil
+    end
+    _G._FireEvent("UNIT_AURA", "player")
+    _G._TIME = (_G._TIME or 0) + 0.30
+    for _, fr in ipairs(_G._FRAMES) do
+        if fr._scripts and fr._scripts.OnUpdate then fr._scripts.OnUpdate(fr, 0.30) end
+    end
+    _G.UnitAura = origUnitAura
+    assert(giftFired >= 1 and AttuneParser.activeGift and AttuneParser.activeGift.hasExpElixir == true,
+        "31.3: Drinking Elixir of Double XP must fire DAILY_GIFT_UPDATED!")
+
+    -- 31.4: RequestServerSync(true) paces secondary packets through queue (no 12-packet 1-frame burst)
+    local sentBurst = {}
+    local origSSM = _G.SendServerMessage
+    _G.SendServerMessage = function(p, b) table.insert(sentBurst, p) end
+    AttuneParser:RequestServerSync(true)
+    assert(#sentBurst <= 3 and sentBurst[1] == "ACMSG_ATC_SUMMARY",
+        "31.4: RequestServerSync(true) must pace secondary packets via queue (no 12-packet burst)! Got " .. tostring(#sentBurst))
+    for step = 1, 14 do
+        _G._TIME = (_G._TIME or 0) + 0.40
+        for _, fr in ipairs(_G._FRAMES) do
+            if fr._scripts and fr._scripts.OnUpdate then fr._scripts.OnUpdate(fr, 0.40) end
+        end
+    end
+    _G.SendServerMessage = origSSM
+    assert(#sentBurst >= 10, "31.4b: Queued sync packets must drain cleanly over OnUpdate ticks! Got " .. tostring(#sentBurst))
+
+    -- 31.5: TopTab empty-state reset button uses GetScript("OnClick"), NOT ._scripts.OnClick
+    AttuneParser:OpenUI("top")
+    local tp = _G.AttuneParserFrame.tabPanels.top
+    local srch = _G.AttuneParserTopSearchBox
+    srch:SetText("несуществующийинст999")
+    srch:GetScript("OnTextChanged")(srch)
+    _G._TIME = (_G._TIME or 0) + 0.25
+    for _, fr in ipairs(_G._FRAMES) do
+        if fr._scripts and fr._scripts.OnUpdate then fr._scripts.OnUpdate(fr, 0.25) end
+    end
+    assert(tp._emptyBox and tp._emptyBox:IsShown(), "31.5: Empty search must show TopTab _emptyBox")
+    local emptyResetBtn = nil
+    for _, ch in ipairs(_G._FRAMES or {}) do
+        if ch._parent == tp._emptyBox and ch.GetScript and type(ch:GetScript("OnClick")) == "function" then
+            emptyResetBtn = ch
+            break
+        end
+    end
+    assert(emptyResetBtn ~= nil, "31.5b: _emptyBox must contain reset CTA button")
+    emptyResetBtn:GetScript("OnClick")(emptyResetBtn)
+    assert(srch:GetText() == "" and not tp._emptyBox:IsShown(),
+        "31.5c: Clicking _emptyBox reset CTA via GetScript('OnClick') must clear search and restore rows!")
+
+    -- 31.6: Passive ASMSG_MKEY_STATE listener + PrimeHub avail/badge/Refresh + ParagonUI.Toggle button
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_MKEY_STATE", "14\t16\t12\t1\t5\tКузня Крови", "UNKNOWN", "")
+    local mk = AttuneParser:GetMKeySummary()
+    assert(mk.loaded == true and mk.level == 14 and mk.chest == true and mk.dungeon == "Кузня Крови",
+        "31.6: Passive ASMSG_MKEY_STATE must populate AP:GetMKeySummary()!")
+
+    local apTile = phReg["attune_parser"]
+    assert(apTile and type(apTile.avail) == "function" and apTile.avail() == true,
+        "31.6b: PrimeHub attune_parser tile must expose avail() returning true by default!")
+    assert((apTile.badge() or 0) >= 1,
+        "31.6c: PrimeHub attune_parser badge must include daily M+ key chest!")
+    AttuneParser:SetSetting("showPrimeHub", false)
+    assert(apTile.avail() == false, "31.6d: Disabling showPrimeHub must make PrimeHub avail() return false!")
+    AttuneParser:SetSetting("showPrimeHub", true)
+
+    local phBefore = _G._phRefreshCnt
+    AttuneParser:Fire("MILESTONES_UPDATED")
+    _G._TIME = (_G._TIME or 0) + 0.30
+    for _, fr in ipairs(_G._FRAMES) do
+        if fr._scripts and fr._scripts.OnUpdate then fr._scripts.OnUpdate(fr, 0.30) end
+    end
+    assert(_G._phRefreshCnt > phBefore, "31.6e: MILESTONES_UPDATED must trigger debounced PrimeHub:Refresh()!")
+
+    AttuneParser:OpenUI("summary")
+    local c3 = _G.AttuneParserFrame.tabPanels.summary._c3
+    assert(c3 and c3._paragonBtn and c3._paragonBtn:IsShown(),
+        "31.6f: Summary Card 3 must display Paragon quick button when ParagonUI.Toggle exists!")
+    c3._paragonBtn:GetScript("OnClick")(c3._paragonBtn)
+    assert(paragonToggled == 1, "31.6g: Clicking Paragon button must invoke ParagonUI.Toggle()!")
+
+    -- 31.7: Sets tab RenderLeft preserves PS.StyleScrollRow via _selBg / _selBar
+    AttuneParser:OpenUI("sets")
+    local setsP = _G.AttuneParserFrame.tabPanels.sets
+    assert(setsP and setsP.lRows and setsP.lRows[1] and setsP.lRows[1]._selBg and setsP.lRows[1]._selBar,
+        "31.7: Sets left rows must use persistent _selBg/_selBar instead of clobbering SetBackdrop!")
+    ''')
+
+    if not include_talorian:
+        lua.execute(r'''
+        -- 31.8: Standalone AttuneParserInstanceFrame keeps 100%-completed instances in zone list
+        local origGZA = AttuneParser.GetZoneAnalysis
+        AttuneParser.GetZoneAnalysis = function(self, zid, opts)
+            local r = origGZA(self, zid, opts)
+            if zid == 4812 and r then
+                r.newCount = 0; r.forgeCount = 0; r.completedCount = r.totalPool; r.totalRemainStats = 0
+            end
+            return r
+        end
+        AttuneParser:OpenInstanceItems(4812, { status = "all" })
+        local instF = _G.AttuneParserInstanceFrame
+        local foundIcc = false
+        for _, zr in ipairs(instF.zoneRows or {}) do
+            if zr:IsShown() and zr.zoneRec and zr.zoneRec.zoneId == 4812 then foundIcc = true end
+        end
+        AttuneParser.GetZoneAnalysis = origGZA
+        assert(foundIcc, "31.8: Standalone InstanceFrame must keep completed (0 new, 0 forge) zones visible!")
+        ''')
+    else:
+        lua.execute(r'''
+        -- 31.9: TalorianTP per-difficulty lockout accuracy (10-arg GetSavedInstanceInfo)
+        local origGNSI = _G.GetNumSavedInstances
+        local origGSII = _G.GetSavedInstanceInfo
+        _G.GetNumSavedInstances = function() return 2 end
+        _G.GetSavedInstanceInfo = function(idx)
+            if idx == 1 then
+                -- ICC 10-man normal lock (7th arg = instanceIDMostSig)
+                return "Цитадель Ледяной Короны", 101, 86400, 1, true, false, 0, true, 10, "10 игроков"
+            else
+                -- Forge of Souls Heroic lock
+                return "Кузня Душ", 102, 43200, 2, true, false, 0, false, 5, "Героический"
+            end
+        end
+        TalorianTP.RefreshRaidLocks()
+        assert(TalorianTP.IsInstanceLocked("Цитадель Ледяной Короны", 1, true, "WotLK") == true,
+            "31.9a: ICC 10-man lock must lock 10 об (diff 1)!")
+        assert(TalorianTP.IsInstanceLocked("Цитадель Ледяной Короны", 2, true, "WotLK") == false,
+            "31.9b: ICC 10-man lock must NOT falsely lock 25 об (diff 2)!")
+        assert(TalorianTP.IsInstanceLocked("Кузня Душ", 2, false, "WotLK") == true,
+            "31.9c: 5-man heroic lock must lock Heroic (diff 2)!")
+        assert(TalorianTP.IsInstanceLocked("Кузня Душ", 1, false, "WotLK") == false,
+            "31.9d: 5-man heroic lock must NOT falsely lock Normal (diff 1)!")
+        _G.GetNumSavedInstances = origGNSI
+        _G.GetSavedInstanceInfo = origGSII
+        TalorianTP.RefreshRaidLocks()
+
+        -- 31.10: TalorianTP statusBtn updates TalorianMinimapButton visual state & PrimeHub
+        TalorianTP:OpenUI()
+        local ui = _G.TalorianMainFrame
+        local mm = _G.TalorianMinimapButton
+        assert(mm and TalorianTP._minimapBtn == mm, "31.10a: CreateMinimapButton must store TalorianTP._minimapBtn!")
+        local desatVal = nil
+        mm.icon.SetDesaturated = function(self, v) desatVal = v end
+        local phBeforeT = _G._phRefreshCnt
+        ui.statusBtn:GetScript("OnClick")(ui.statusBtn)
+        assert(TalorianTP_DB.enabled == false and desatVal == true,
+            "31.10b: Clicking statusBtn off must desaturate TalorianMinimapButton!")
+        assert(_G._phRefreshCnt > phBeforeT, "31.10c: Clicking statusBtn must refresh PrimeHub tile!")
+        ui.statusBtn:GetScript("OnClick")(ui.statusBtn)
+        assert(TalorianTP_DB.enabled == true and desatVal == false,
+            "31.10d: Clicking statusBtn back on must restore TalorianMinimapButton!")
+
+        -- 31.11: MakeUiCheck highlight texture is non-nil (WHITE nil global fixed)
+        TalorianTP:OpenUI(4)
+        local foundCheckHl = false
+        for _, fr in ipairs(_G._FRAMES or {}) do
+            if fr.UpdateState and fr._parent and fr._parent._parent == ui.settingsPanel then
+                for _, rg in ipairs(_G._REGIONS or {}) do
+                    if rg._parent == fr and rg._kind == "Texture" and rg._tex == "Interface\\Buttons\\WHITE8X8" then
+                        foundCheckHl = true
+                        break
+                    end
+                end
+            end
+        end
+        assert(foundCheckHl, "31.11: Tab 4 MakeUiCheck highlight texture must be WHITE8X8 (not nil WHITE)!")
+
+        -- 31.12: SC:CaptureBuildPreset resolves real spec name (not nil GetSpecName)
+        local origGTTI = _G.GetTalentTabInfo
+        local origGPSI = AttuneParser.GetPlayerSpecInfo
+        AttuneParser.GetPlayerSpecInfo = function() return { specName = "Неистовство" } end
+        local pr = TalorianTP.serverCtrl:CaptureBuildPreset(1)
+        AttuneParser.GetPlayerSpecInfo = origGPSI
+        _G.GetTalentTabInfo = origGTTI
+        assert(pr and pr.name and pr.name:find("Неистовство", 1, true),
+            "31.12: CaptureBuildPreset must resolve real spec name instead of fallback 'Спек 1'! Got: " .. tostring(pr and pr.name))
+
+        -- 31.13: OpenUI single-pass performance (no redundant UpdateDiffButtonCounts double/triple scan)
+        ui:Hide()
+        local udbcCalls = 0
+        local origUDBC = ui.UpdateDiffButtonCounts
+        ui.UpdateDiffButtonCounts = function(self, ...)
+            udbcCalls = udbcCalls + 1
+            return origUDBC(self, ...)
+        end
+        TalorianTP:OpenUI(1)
+        ui.UpdateDiffButtonCounts = origUDBC
+        assert(udbcCalls == 1,
+            "31.13: OpenUI(1) must run UpdateDiffButtonCounts exactly once (got " .. tostring(udbcCalls) .. ")!")
+        ''')
+
+    print("SUITE 31 AUDIT BUGFIXES & SERVER PERF: PASSED (include_talorian=" + str(include_talorian) + ")")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
@@ -4366,6 +4620,7 @@ if __name__ == "__main__":
         run_world_boss_portraits_and_timers_tests()
         run_prime_clarity_ui_tests(include_talorian=True)
         run_full_ui_harmonization_tests(include_talorian=True)
+        run_audit_bugfixes_and_server_perf_tests(include_talorian=True)
     else:
         print("TalorianTP not found at", TALORIAN_DIR, "-> running standalone AttuneParser suites only")
         check_lua51_scopes(include_talorian=False)
@@ -4376,3 +4631,4 @@ if __name__ == "__main__":
         run_world_boss_portraits_and_timers_tests()
         run_prime_clarity_ui_tests(include_talorian=False)
         run_full_ui_harmonization_tests(include_talorian=False)
+        run_audit_bugfixes_and_server_perf_tests(include_talorian=False)
