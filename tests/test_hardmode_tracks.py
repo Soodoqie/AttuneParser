@@ -4252,6 +4252,106 @@ def run_prime_clarity_ui_tests(include_talorian=True):
     print("SUITE 29 PRIME CLARITY UI: PASSED (include_talorian=" + str(include_talorian) + ")")
 
 
+def run_full_ui_harmonization_tests(include_talorian=True):
+    """Suite 30: Verify unified Prime skin across secondary tabs/drawers, button hierarchy, empty-state resets & Talorian onlyNeeded filter."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    files = [
+        r"AttuneParser\AttuneParser_Data.lua",
+        r"AttuneParser\AttuneParser_Data2.lua",
+        r"AttuneParser\AttuneParser.lua",
+        r"AttuneParser\AttuneParser_UI.lua",
+        r"AttuneParser\AttuneParser_Integrations.lua",
+    ]
+    if include_talorian:
+        files.extend([
+            r"TalorianTP\TalorianLootDB.lua",
+            r"TalorianTP\TalorianTP.lua",
+        ])
+    for rel in files:
+        p = resolve_addon_path(rel)
+        with open(p, "r", encoding="utf-8") as fh:
+            lua.execute(fh.read())
+
+    lua.execute(r'''
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    if _G.TalorianTP then _G._FireEvent("ADDON_LOADED", "TalorianTP") end
+    _G._FireEvent("PLAYER_LOGIN")
+
+    -- 30.1: Button visual hierarchy (tabs vs filter pills vs action buttons) & empty-state in Top tab
+    AttuneParser:OpenUI("top")
+    local apF = _G.AttuneParserFrame
+    assert(apF.tabBtns.top._psIsTab == true and apF.ejBtn._psIsPill ~= true,
+        "30.1: Main tabs must carry _psIsTab while header action buttons remain full action weight!")
+    local tp = apF.tabPanels.top
+    assert(tp._kindBtn and tp._kindBtn._psIsPill == true,
+        "30.1b: Secondary filter pills must carry _psIsPill hierarchy flag!")
+    assert(tp._emptyBox and not tp._emptyBox:IsShown(), "30.1c: Top empty-state must start hidden when rows exist")
+
+    local srch = _G.AttuneParserTopSearchBox
+    srch:SetText("несуществующийтест999")
+    srch._scripts.OnTextChanged(srch)
+    _G._TIME = (_G._TIME or 0) + 0.25
+    for _, fr in ipairs(_G._FRAMES) do
+        if fr._scripts and fr._scripts.OnUpdate then fr._scripts.OnUpdate(fr, 0.25) end
+    end
+    assert(#(tp.data or {}) == 0 and tp._emptyBox:IsShown(),
+        "30.1d: Empty search in Top must display empty-state box with reset CTA!")
+    srch:SetText("")
+    srch._scripts.OnTextChanged(srch)
+    _G._TIME = (_G._TIME or 0) + 0.25
+    for _, fr in ipairs(_G._FRAMES) do
+        if fr._scripts and fr._scripts.OnUpdate then fr._scripts.OnUpdate(fr, 0.25) end
+    end
+    assert(#(tp.data or {}) > 0 and not tp._emptyBox:IsShown(),
+        "30.1e: Clearing search must restore rows and hide empty-state box!")
+    ''')
+
+    if not include_talorian:
+        lua.execute(r'''
+        AttuneParser:OpenInstanceItems(4812)
+        local instF = _G.AttuneParserInstanceFrame
+        assert(instF and instF:IsShown() and instF._emptyBox, "30.2: Standalone InstanceFrame must build _emptyBox!")
+        assert(instF.statusBtns[1]._psIsPill == true, "30.2b: Standalone status filter must use pill weight!")
+        assert(instF.itemRows and instF.itemRows[1] and instF.itemRows[1].bar,
+            "30.2c: Standalone item rows must have left color status bar!")
+        ''')
+    else:
+        lua.execute(r'''
+        TalorianTP:OpenUI()
+        local ui = _G.TalorianMainFrame
+        assert(ui._navDiv and ui.raidDiffBtns[1]._psIsPill == true and ui.needRaidBtn and ui.needDungBtn and ui._emptyBox,
+            "30.3: TalorianMainFrame must include navigation divider, pill diffs, onlyNeeded toggles, and emptyBox!")
+        local fullCount = #AttuneParser and 0
+        local origGZA = AttuneParser.GetZoneAnalysis
+        AttuneParser.GetZoneAnalysis = function(self, zid, opts)
+            return { totalPool = 10, completedCount = 10, newCount = 0, forgeCount = 0, randomSuffixNew = 0, randomSuffixForge = 0, modeAvailable = true }
+        end
+        ui.needRaidBtn._scripts.OnClick(ui.needRaidBtn)
+        assert(TalorianTP_DB.onlyNeeded == true and ui._emptyBox:IsShown(),
+            "30.3b: Turning on onlyNeeded when all zones are 100% done must filter list & show empty-state box!")
+        ui.needRaidBtn._scripts.OnClick(ui.needRaidBtn)
+        AttuneParser.GetZoneAnalysis = origGZA
+        ui:RefreshButtons()
+        assert(TalorianTP_DB.onlyNeeded == false and not ui._emptyBox:IsShown(),
+            "30.3c: Toggling onlyNeeded off must restore raid cards cleanly!")
+
+        TalorianTP_ToggleAnalysisWindow()
+        local af = _G.TalorianAnalysisFrame
+        assert(af and af.kindBtns and af.kindBtns[1]._psIsPill == true and af._emptyBox,
+            "30.4: TalorianAnalysisFrame must use pill filters and build empty-state box!")
+        assert(af.itemRows and af.itemRows[1] and af.itemRows[1].bar,
+            "30.4b: Explorer item rows must include left color status bar!")
+        local ae = _G.TalorianExplorerSearchBox
+        ae:SetText("несуществующаявещь999")
+        ae._scripts.OnTextChanged(ae)
+        assert(af._emptyBox:IsShown(), "30.4c: Empty search in Explorer must show _emptyBox reset CTA!")
+        af.clearSearchBtn._scripts.OnClick(af.clearSearchBtn)
+        assert(not af._emptyBox:IsShown(), "30.4d: Clearing Explorer search must restore items and hide _emptyBox!")
+        ''')
+    print("SUITE 30 FULL UI HARMONIZATION: PASSED (include_talorian=" + str(include_talorian) + ")")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
@@ -4265,6 +4365,7 @@ if __name__ == "__main__":
         run_search_and_instance_explorer_tests(include_talorian=True)
         run_world_boss_portraits_and_timers_tests()
         run_prime_clarity_ui_tests(include_talorian=True)
+        run_full_ui_harmonization_tests(include_talorian=True)
     else:
         print("TalorianTP not found at", TALORIAN_DIR, "-> running standalone AttuneParser suites only")
         check_lua51_scopes(include_talorian=False)
@@ -4274,3 +4375,4 @@ if __name__ == "__main__":
         run_search_and_instance_explorer_tests(include_talorian=False)
         run_world_boss_portraits_and_timers_tests()
         run_prime_clarity_ui_tests(include_talorian=False)
+        run_full_ui_harmonization_tests(include_talorian=False)

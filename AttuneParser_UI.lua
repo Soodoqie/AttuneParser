@@ -306,6 +306,28 @@ do
             end
             if tint then
                 b._psP3:SetVertexColor(tint[1], tint[2], tint[3])
+            elseif b._psIsTab then
+                if kind == "gold" then
+                    b._psP3:SetVertexColor(0.86, 0.74, 0.48)
+                elseif kind == "green" then
+                    b._psP3:SetVertexColor(0.42, 0.88, 0.52)
+                else
+                    b._psP3:SetVertexColor(0.56, 0.58, 0.65)
+                end
+            elseif b._psIsPill then
+                if kind == "gold" then
+                    b._psP3:SetVertexColor(0.90, 0.78, 0.48)
+                    b._psP3:SetAlpha(0.86)
+                elseif kind == "green" then
+                    b._psP3:SetVertexColor(0.42, 0.88, 0.52)
+                    b._psP3:SetAlpha(0.86)
+                elseif kind == "gray" then
+                    b._psP3:SetVertexColor(0.48, 0.50, 0.56)
+                    b._psP3:SetAlpha(0.62)
+                else
+                    b._psP3:SetVertexColor(0.60, 0.64, 0.72)
+                    b._psP3:SetAlpha(0.68)
+                end
             elseif kind == "green" then
                 b._psP3:SetVertexColor(0.46, 0.98, 0.56)
             elseif kind == "gray" then
@@ -315,6 +337,7 @@ do
             else
                 b._psP3:SetVertexColor(0.96, 0.96, 0.98)
             end
+            if not b._psIsPill then b._psP3:SetAlpha(1.0) end
         elseif b._psSlices then
             local r = ATLAS[KIND_KEY[kind] or "BTN_DARK"]
             local u = CAP / (r[3] - r[1])
@@ -429,6 +452,11 @@ do
         b._psIsTab = true
         PS.StyleBtn(b, kind or "dark")
     end
+    function PS.StylePill(b, kind)
+        if not b then return end
+        b._psIsPill = true
+        PS.StyleBtn(b, kind or "dark")
+    end
     function PS.MakeBtn(parent, w, h, text, kind, fontObj)
         local b = CreateFrame("Button", nil, parent)
         b:SetSize(w, h)
@@ -488,13 +516,14 @@ do
     end
     function PS.StyleInput(wrap)
         if not wrap then return end
+        wrap:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+        wrap:SetBackdropColor(0.025, 0.030, 0.042, 0.78)
+        wrap:SetBackdropBorderColor(0.42, 0.46, 0.56, 0.20)
         if PS.CheckPbgTex("row") then
-            wrap:SetBackdrop(nil)
             local h = (wrap.GetHeight and wrap:GetHeight()) or 20
             wrap._psInBg = PS.MakeSlice3(wrap, PBG_TEX_DIR .. "row", "BACKGROUND", h, 0.25)
-            wrap._psInBg:SetAlpha(0.92)
-        else
-            PS.StyleBox(wrap, 0.72, false)
+            wrap._psInBg:SetVertexColor(0.34, 0.38, 0.46)
+            wrap._psInBg:SetAlpha(0.30)
         end
     end
     function PS.WireEditBox(eb, wrap)
@@ -954,15 +983,19 @@ do
             chk._primeChkTex = ct
         end
         if on then
-            PS.StyleBox(chk, 0.78, true)
+            chk:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+            chk:SetBackdropColor(0.06, 0.20, 0.11, 0.85)
+            chk:SetBackdropBorderColor(0.28, 0.80, 0.44, 0.60)
             if chk._primeChkTex then
                 chk._primeChkTex:Show()
                 if mark then mark:SetText("") end
             elseif mark then
-                mark:SetText("|cff40ff40V|r")
+                mark:SetText("|cff4ade80V|r")
             end
         else
-            PS.StyleBox(chk, 0.55, false)
+            chk:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+            chk:SetBackdropColor(0.03, 0.035, 0.048, 0.72)
+            chk:SetBackdropBorderColor(0.45, 0.48, 0.58, 0.20)
             if chk._primeChkTex then chk._primeChkTex:Hide() end
             if mark then mark:SetText("") end
         end
@@ -1583,6 +1616,8 @@ local function BuildTopTab(parent)
     end)
 
     local scopeBtn = PS.MakeBtn(filterBar, 96, 22, "Персонаж", "dark")
+    scopeBtn._psIsPill = true
+    PS.PaintBtn(scopeBtn, "dark")
     scopeBtn:SetPoint("RIGHT", syncBtn, "LEFT", -5, 0)
     scopeBtn:SetScript("OnClick", function()
         local cur = AP:GetSetting("scope")
@@ -1743,6 +1778,10 @@ local function BuildTopTab(parent)
     end)
     sortBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
+    for _, pb in ipairs({ kindBtn, eraBtn, diffBtn, locBtn, cdBtn, hqBtn, sortBtn }) do
+        PS.StylePill(pb, "dark")
+    end
+
     local searchWrap = CreateFrame("Frame", nil, filterBar)
     searchWrap:SetPoint("LEFT", sortBtn, "RIGHT", 4, 0)
     searchWrap:SetPoint("RIGHT", filterBar, "RIGHT", -6, 0)
@@ -1835,6 +1874,27 @@ local function BuildTopTab(parent)
     statusFoot:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 4, 3)
     statusFoot:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -4, 3)
     statusFoot:SetJustifyH("LEFT")
+
+    do
+        local eb = CreateFrame("Frame", nil, listBox)
+        eb:SetSize(360, 78)
+        eb:SetPoint("CENTER", listBox, "CENTER", 0, 8)
+        eb:Hide()
+        local et = eb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        et:SetPoint("TOP", eb, "TOP", 0, -4)
+        et:SetWidth(350)
+        et:SetJustifyH("CENTER")
+        PS.ApplyFont(et, "R", 12)
+        et:SetText("|cff94a3b8По выбранным фильтрам ничего не найдено.|r")
+        local rb = PS.MakeBtn(eb, 148, 24, "Сбросить фильтры", "dark")
+        rb:SetPoint("BOTTOM", eb, "BOTTOM", 0, 4)
+        rb:SetScript("OnClick", function()
+            if resetBtn and resetBtn._scripts and resetBtn._scripts.OnClick then
+                resetBtn._scripts.OnClick(resetBtn)
+            end
+        end)
+        box._emptyBox = eb
+    end
 
     local VIS = 10
     local ROW_H = 38
@@ -2230,22 +2290,25 @@ local function BuildTopTab(parent)
             end
             local lockedCnt = 0
             for _, r in ipairs(rows) do if r.zone.isLocked then lockedCnt = lockedCnt + 1 end end
-            local diffNote = (diffF > 0) and (" | Слож.: " .. FormatTopDiffLabel(diffF, kindF)) or ""
-            statusFoot:SetText(string.format("|cffb0a080Найдено инстов: %d|r (с КД: %d)%s | ЛКМ: Вещи инста%s",
-                #rows, lockedCnt, diffNote, AP:IsTalorianBridgeActive() and ", ПКМ/ТП: Талориан" or ""))
-        end
-
-        local sortedZones = {}
-        for _, ze in pairs(zoneCounts) do table.insert(sortedZones, ze) end
-        table.sort(sortedZones, function(a, b)
-            if a.count ~= b.count then return a.count > b.count end
-            return (a.name or "") < (b.name or "")
-        end)
-        box.lastZones = sortedZones
-
-        box.data = rows
-        sf:SetTotal(#rows, false)
+        local diffNote = (diffF > 0) and ("  |cff475569·|r  Слож.: " .. FormatTopDiffLabel(diffF, kindF)) or ""
+        statusFoot:SetText(string.format("|cff94a3b8Найдено инстов: %d|r (с КД: %d)%s  |cff475569·|r  ЛКМ: Вещи инста%s",
+            #rows, lockedCnt, diffNote, AP:IsTalorianBridgeActive() and "  ·  ПКМ / ТП: Талориан" or ""))
     end
+
+    local sortedZones = {}
+    for _, ze in pairs(zoneCounts) do table.insert(sortedZones, ze) end
+    table.sort(sortedZones, function(a, b)
+        if a.count ~= b.count then return a.count > b.count end
+        return (a.name or "") < (b.name or "")
+    end)
+    box.lastZones = sortedZones
+
+    box.data = rows
+    sf:SetTotal(#rows, false)
+    if box._emptyBox then
+        if #rows == 0 then box._emptyBox:Show() else box._emptyBox:Hide() end
+    end
+end
 
     box:SetScript("OnHide", function()
         if locMenu then locMenu:Hide() end
@@ -2263,22 +2326,25 @@ local function BuildSummaryTab(parent)
         local c = CreateFrame("Frame", nil, box)
         c:SetPoint("TOPLEFT", box, "TOPLEFT", x, y)
         c:SetSize(w, h)
-        PS.StyleBox(c, 0.50, false)
+        c:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        c:SetBackdropColor(0.025, 0.030, 0.042, 0.36)
+        c:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.09)
         local hd = c:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         hd:SetPoint("TOPLEFT", c, "TOPLEFT", 10, -8)
         hd:SetText("|cffffd200" .. title .. "|r")
+        PS.ApplyFont(hd, "H", 13.5)
         local dv = c:CreateTexture(nil, "ARTWORK")
         dv:SetTexture("Interface\\Buttons\\WHITE8X8")
-        dv:SetVertexColor(1, 1, 1, 0.08)
+        dv:SetVertexColor(0.62, 0.52, 0.28, 0.16)
         dv:SetHeight(1)
-        dv:SetPoint("TOPLEFT", c, "TOPLEFT", 10, -24)
-        dv:SetPoint("TOPRIGHT", c, "TOPRIGHT", -10, -24)
+        dv:SetPoint("TOPLEFT", c, "TOPLEFT", 10, -25)
+        dv:SetPoint("TOPRIGHT", c, "TOPRIGHT", -10, -25)
         c.body = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        c.body:SetPoint("TOPLEFT", c, "TOPLEFT", 10, -30)
+        c.body:SetPoint("TOPLEFT", c, "TOPLEFT", 10, -31)
         c.body:SetPoint("BOTTOMRIGHT", c, "BOTTOMRIGHT", -10, 34)
         c.body:SetJustifyH("LEFT")
         c.body:SetJustifyV("TOP")
-        if c.body.SetSpacing then c.body:SetSpacing(3) end
+        if c.body.SetSpacing then c.body:SetSpacing(3.5) end
         return c
     end
 
@@ -2355,37 +2421,16 @@ local function BuildSummaryTab(parent)
         hf:RegisterForDrag("LeftButton")
         hf:SetScript("OnDragStart", function(self) self:StartMoving() end)
         hf:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
-        hf:SetBackdrop({
-            bgFile = "Interface\\Buttons\\WHITE8X8",
-            edgeFile = "Interface\\Buttons\\WHITE8X8",
-            edgeSize = 1,
-            insets = { left = 1, right = 1, top = 1, bottom = 1 },
-        })
-        hf:SetBackdropColor(0.04, 0.05, 0.08, 0.99)
-        hf:SetBackdropBorderColor(0.78, 0.62, 0.24, 0.95)
+        PS.ApplyWindow(hf)
         hf:Hide()
         if type(UISpecialFrames) == "table" then
             table.insert(UISpecialFrames, "AP_XPHelpFrame")
         end
 
-        local hbg = hf:CreateTexture(nil, "BORDER")
-        hbg:SetTexture("Interface\\Buttons\\WHITE8X8")
-        hbg:SetVertexColor(0.11, 0.09, 0.06, 0.98)
-        hbg:SetPoint("TOPLEFT", hf, "TOPLEFT", 1, -1)
-        hbg:SetPoint("TOPRIGHT", hf, "TOPRIGHT", -1, -1)
-        hbg:SetHeight(28)
-
-        local sep = hf:CreateTexture(nil, "ARTWORK")
-        sep:SetTexture("Interface\\Buttons\\WHITE8X8")
-        sep:SetVertexColor(0.78, 0.62, 0.24, 0.55)
-        sep:SetHeight(1)
-        sep:SetPoint("TOPLEFT", hf, "TOPLEFT", 1, -29)
-        sep:SetPoint("TOPRIGHT", hf, "TOPRIGHT", -1, -29)
-
         hf.title = hf:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        hf.title:SetPoint("TOPLEFT", hf, "TOPLEFT", 12, -8)
+        hf.title:SetPoint("TOPLEFT", hf, "TOPLEFT", 16, -12)
         hf.title:SetText("|cffffd200Как складывается опыт на сервере (WoW Prime)|r")
-        PS.ApplyFont(hf.title, "H", 14)
+        PS.ApplyFont(hf.title, "H", 14.5)
 
         local closeBtn = CreateFrame("Button", nil, hf)
         closeBtn:SetSize(20, 20)
@@ -2638,11 +2683,11 @@ local function BuildSummaryTab(parent)
         local catLbl = cat.v2 and "Коллекция класса" or "Коллекция"
 
         c1.body:SetText(string.format(
-            "%s: |cffffffff%d / %d|r (%d%%)\nПоглощено аккаунтом: |cff40ff40%d|r  |  Героем: |cff38bdf8%d|r\n\nВехи: всего |cffffffff%d|r | Наград ждет: %s%d|r%s\n\nПроверка базы: %s (%d/%d)\nТалориан: %s",
+            "%s  |cffffffff%d / %d|r (%d%%)\nПоглощено аккаунтом: |cff4ade80%d|r  ·  Героем: |cff38bdf8%d|r\n\nВехи: всего |cffffffff%d|r  ·  Наград ждет: %s%d|r%s\n\nПроверка базы: %s (%d/%d)\nТалориан: %s",
             catLbl, cat.doneBase or 0, cat.totalBase or 0, cat.pctBase or 0,
             cat.acc or 0, cat.hero or 0,
             ms.done or 0,
-            (ms.claimable or 0) > 0 and "|cff40ff40" or "|cff94a3b8", ms.claimable or 0,
+            (ms.claimable or 0) > 0 and "|cff4ade80" or "|cff94a3b8", ms.claimable or 0,
             ms.nextNeed and string.format("\nСледующая веха на %d (ост. %d)", ms.nextNeed, ms.nextRemain or 0) or "",
             active and "идет" or "готова", done or 0, tot or 0,
             talTxt
@@ -2694,7 +2739,7 @@ local function BuildSummaryTab(parent)
             and string.format("Прокачка надетых (%d шт.): ~%d обычн. кв. или %d в данже", eq.count or 0, eq.questsToFinishAllNormal or 0, eq.questsToFinishAllDungeon or 0)
             or "|cff94a3b8Надетые: все поглощены на 100% (в текущем тире ковки)|r"
         c2.body:SetText(string.format(
-            "Бонус дня: %s\n%s\nОпыт поглощения: |cff40ff40x%s|r (%s)\nОпыт Paragon (мобы): |cff38bdf8x%s|r (%s)\nПыль (обмен %d:1 / %d:1)%s:\n  Мерц.: |cffa335ee%d|r (+%d Пыл.) | Пыл.: |cffff8000%d|r (+%d Астр.) | Астр.: |cff38bdf8%d|r\n  Всего на Титан: |cff40ff40%d|r (%d зол.) | Сундуки: %d | Лед: %d (+%d)\n%s",
+            "Бонус дня: %s\n%s\nОпыт поглощения: |cff4ade80x%s|r (%s)\nОпыт Paragon (мобы): |cff38bdf8x%s|r (%s)\nПыль (обмен %d:1 / %d:1)%s:\n  Мерц. |cffc084fc%d|r (+%d Пыл.) · Пыл. |cffff8000%d|r (+%d Астр.) · Астр. |cff38bdf8%d|r\n  На Титан: |cff4ade80%d|r (%d зол.) · Сундуки: %d · Лед: %d (+%d)\n%s",
             g.active and ("|cffa855f7" .. (g.name or "Бонус") .. "|r (" .. (g.remText or "?") .. ")") or "|cff94a3b8нет|r",
             (g.desc and g.desc ~= "") and ("|cffb0a080" .. g.desc .. "|r") or (g.active and "|cff94a3b8Наведите на бафф дня у миникарты для подробностей|r" or "|cff94a3b8Бафф дня пока не активен|r"),
             fmtMult(eq.xpMult or 1), table.concat(attParts, ", "),
@@ -2725,7 +2770,7 @@ local function BuildSummaryTab(parent)
         local vt = (type(AP.GetMPlusVaultSummary) == "function") and AP:GetMPlusVaultSummary() or {}
         local vStr = (vt.quick == 1) and "|cff40ff40Награда!|r" or ((vt.quick == 2) and "получено" or "ожидание")
         c3.body:SetText(string.format(
-            "Доп. уровень: |cffffd200ур. %d|r (%d / %d, %d%%) | Огран. 80 в мире: %s\nСпециализация: |cff38bdf8%s|r%s\nАвтопоглощение: %s | Вещи BoE (не перс.): %s\nАвтопродажа дублей: %s | В черном списке: |cffffd200%d|r\nРасщепление: навык %d | Осколки: %d | Сундук M+: %s",
+            "Доп. уровень: |cfffbbf24ур. %d|r (%d / %d, %d%%)  ·  Огран. 80: %s\nСпециализация: |cff38bdf8%s|r%s\nАвтопоглощение: %s  ·  Вещи BoE: %s\nАвтопродажа дублей: %s  ·  Черный список: |cfffbbf24%d|r\nРасщепление: навык %d  ·  Осколки: %d  ·  Сундук M+: %s",
             par.level or 0, par.curXP or 0, par.maxXP or 0, par.pct or 0,
             par.worldLocked80 and "|cffff6060Да|r" or "|cff40ff40Нет|r",
             sp.specName or "?", sp.isCustomLegion and " [Legion]" or "",
@@ -2832,6 +2877,7 @@ local function BuildBagsTab(parent)
     end
 
     local blBtn = PS.MakeBtn(topBar, 86, 22, "Скрыть ЧС", "dark")
+    PS.StylePill(blBtn, "dark")
     blBtn:SetPoint("LEFT", wx + 4, 0)
     blBtn:SetScript("OnClick", function()
         box.hideBlacklist = not box.hideBlacklist
@@ -2862,18 +2908,27 @@ local function BuildBagsTab(parent)
     listBox:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.09)
 
     local sparseHint = listBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    sparseHint:SetPoint("BOTTOMLEFT", listBox, "BOTTOMLEFT", 16, 12)
-    sparseHint:SetPoint("BOTTOMRIGHT", listBox, "BOTTOMRIGHT", -24, 12)
+    sparseHint:SetPoint("BOTTOMLEFT", listBox, "BOTTOMLEFT", 16, 42)
+    sparseHint:SetPoint("BOTTOMRIGHT", listBox, "BOTTOMRIGHT", -24, 42)
     sparseHint:SetJustifyH("CENTER")
     PS.ApplyFont(sparseHint, "R", 11.5)
     sparseHint:Hide()
 
+    local bagsResetBtn = PS.MakeBtn(listBox, 136, 22, "Показать все", "dark")
+    bagsResetBtn:SetPoint("TOP", sparseHint, "BOTTOM", 0, -6)
+    bagsResetBtn:SetScript("OnClick", function()
+        box.filterWhere = "all"
+        box.hideBlacklist = false
+        box.RefreshData()
+    end)
+    bagsResetBtn:Hide()
+
     local actBar = CreateFrame("Frame", nil, box)
     actBar:SetPoint("TOPLEFT", listBox, "BOTTOMLEFT", 0, -4)
     actBar:SetPoint("TOPRIGHT", listBox, "BOTTOMRIGHT", 0, -4)
-    actBar:SetHeight(50)
+    actBar:SetHeight(54)
 
-    local sweepBtn = PS.MakeBtn(actBar, 190, 22, "Продать поглощенные", "dark")
+    local sweepBtn = PS.MakeBtn(actBar, 174, 22, "Продать поглощенные", "dark")
     sweepBtn:SetPoint("TOPLEFT", actBar, "TOPLEFT", 0, 0)
     sweepBtn:SetScript("OnClick", function()
         local as = AP:GetAutoSwapSummary()
@@ -2911,7 +2966,7 @@ local function BuildBagsTab(parent)
     end)
     sweepBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    local junkBtn = PS.MakeBtn(actBar, 190, 22, "Расщепить лишний лут", "dark")
+    local junkBtn = PS.MakeBtn(actBar, 182, 22, "Расщепить лишний лут", "dark")
     junkBtn:SetPoint("LEFT", sweepBtn, "RIGHT", 8, 0)
     junkBtn:SetScript("OnClick", function()
         if AP.petLootJunk and AP.petLootJunk.running then
@@ -2928,16 +2983,8 @@ local function BuildBagsTab(parent)
     end)
     junkBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    local autoTabBtn = PS.MakeBtn(actBar, 210, 22, "Автопоглощение: ?", "dark")
-    autoTabBtn:SetPoint("LEFT", junkBtn, "RIGHT", 8, 0)
-    autoTabBtn:SetScript("OnClick", function()
-        local as = AP:GetAutoSwapSummary()
-        AP:SetAutoAbsorb(not (as.on == true))
-        AP.After(0.25, function() box.RefreshData() end, "ap_ui_as_bags")
-    end)
-
-    local rbIbBtn = PS.MakeBtn(actBar, 190, 22, "Банки ресурсов / вещей", "dark")
-    rbIbBtn:SetPoint("TOPLEFT", actBar, "TOPLEFT", 0, -26)
+    local rbIbBtn = PS.MakeBtn(actBar, 182, 22, "Банки ресурсов / вещей", "dark")
+    rbIbBtn:SetPoint("LEFT", junkBtn, "RIGHT", 8, 0)
     rbIbBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     rbIbBtn:SetScript("OnClick", function(_, mBtn)
         if mBtn == "RightButton" then
@@ -2947,8 +2994,27 @@ local function BuildBagsTab(parent)
         end
     end)
 
-    local ibAutoBtn = PS.MakeBtn(actBar, 236, 22, "Автонадевание из банка: ?", "dark")
-    ibAutoBtn:SetPoint("LEFT", rbIbBtn, "RIGHT", 8, 0)
+    do
+        local ad = actBar:CreateTexture(nil, "ARTWORK")
+        ad:SetTexture("Interface\\Buttons\\WHITE8X8")
+        ad:SetVertexColor(0.55, 0.48, 0.30, 0.14)
+        ad:SetHeight(1)
+        ad:SetPoint("TOPLEFT", actBar, "TOPLEFT", 2, -25)
+        ad:SetPoint("TOPRIGHT", actBar, "TOPRIGHT", -2, -25)
+    end
+
+    local autoTabBtn = PS.MakeBtn(actBar, 196, 21, "Автопоглощение: ?", "dark")
+    PS.StylePill(autoTabBtn, "dark")
+    autoTabBtn:SetPoint("TOPLEFT", actBar, "TOPLEFT", 0, -30)
+    autoTabBtn:SetScript("OnClick", function()
+        local as = AP:GetAutoSwapSummary()
+        AP:SetAutoAbsorb(not (as.on == true))
+        AP.After(0.25, function() box.RefreshData() end, "ap_ui_as_bags")
+    end)
+
+    local ibAutoBtn = PS.MakeBtn(actBar, 226, 21, "Автонадевание из банка: ?", "dark")
+    PS.StylePill(ibAutoBtn, "dark")
+    ibAutoBtn:SetPoint("LEFT", autoTabBtn, "RIGHT", 8, 0)
     ibAutoBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     ibAutoBtn:SetScript("OnClick", function(_, mBtn)
         if mBtn == "RightButton" then
@@ -2977,7 +3043,8 @@ local function BuildBagsTab(parent)
     end)
     ibAutoBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    local ibPutBtn = PS.MakeBtn(actBar, 214, 22, "Автосклад в банк: ?", "dark")
+    local ibPutBtn = PS.MakeBtn(actBar, 206, 21, "Автосклад в банк: ?", "dark")
+    PS.StylePill(ibPutBtn, "dark")
     ibPutBtn:SetPoint("LEFT", ibAutoBtn, "RIGHT", 8, 0)
     ibPutBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     ibPutBtn:SetScript("OnClick", function(_, mBtn)
@@ -3228,13 +3295,18 @@ local function BuildBagsTab(parent)
         sf:SetTotal(#filtered, false)
         if sparseHint then
             if #filtered == 0 then
-                sparseHint:SetText("|cff8e9aabПодходящих вещей по выбранному фильтру сейчас нет - попробуйте вкладку «Все» или включите Сборщик/Банк.|r")
+                sparseHint:SetText("|cff94a3b8Подходящих вещей по выбранному фильтру сейчас нет.|r")
                 sparseHint:Show()
+                if bagsResetBtn then
+                    if box.filterWhere ~= "all" or box.hideBlacklist then bagsResetBtn:Show() else bagsResetBtn:Hide() end
+                end
             elseif #filtered <= 4 then
-                sparseHint:SetText("|cff7c899eПоказано " .. #filtered .. " шт. Откройте вкладку «Банк» или «Сборщик», чтобы забрать и поглотить остальные запасы.|r")
+                sparseHint:SetText("|cff64748bПоказано " .. #filtered .. " шт. Откройте «Банк» или «Сборщик» для просмотра остальных запасов.|r")
                 sparseHint:Show()
+                if bagsResetBtn then bagsResetBtn:Hide() end
             else
                 sparseHint:Hide()
+                if bagsResetBtn then bagsResetBtn:Hide() end
             end
         end
         local as = AP:GetAutoSwapSummary()
@@ -3252,14 +3324,14 @@ local function BuildBagsTab(parent)
             junkBtn.label:SetText("Расщепить лишний лут")
         end
         PS.PaintBtn(autoTabBtn, as.on == true and "green" or "dark")
-        autoTabBtn.label:SetText("Автопоглощение: " .. (as.on == true and "ВКЛ" or "ВЫКЛ"))
+        autoTabBtn.label:SetText("Автопоглощение: " .. (as.on == true and "|cff4ade80ВКЛ|r" or "|cff94a3b8ВЫКЛ|r"))
         local ibOn = (AP:GetSetting("ibAutoEquip") == true)
         PS.PaintBtn(ibAutoBtn, ibOn and "green" or "dark")
-        ibAutoBtn.label:SetText("Автонадевание из банка: " .. (ibOn and "ВКЛ" or "ВЫКЛ"))
+        ibAutoBtn.label:SetText("Автонадевание из банка: " .. (ibOn and "|cff4ade80ВКЛ|r" or "|cff94a3b8ВЫКЛ|r"))
         local putOn = (AP:GetSetting("ibAutoPut") == true)
         PS.PaintBtn(ibPutBtn, putOn and "green" or "dark")
-        ibPutBtn.label:SetText("Автосклад в банк: " .. (putOn and "ВКЛ" or "ВЫКЛ"))
-        foot:SetText(string.format("|cffb0a080Надеть сейчас: |cff40ff40%d|r (+%d стат) | Ковка: |cffffd200%d|r | Сборщик: %d | ЧС: %d  |cff7c899e(ЛКМ: Путеводитель, ПКМ: в ЧС)|r",
+        ibPutBtn.label:SetText("Автосклад в банк: " .. (putOn and "|cff4ade80ВКЛ|r" or "|cff94a3b8ВЫКЛ|r"))
+        foot:SetText(string.format("|cff94a3b8Надеть сейчас: |cff4ade80%d|r (+%d стат)  ·  Ковка: |cfffbbf24%d|r  ·  Сборщик: %d  ·  ЧС: %d  |cff64748b(ЛКМ: Путеводитель · ПКМ: в ЧС)|r",
             readyCnt, totGain, forgeCnt, petCnt, blCnt))
     end
 
@@ -3347,21 +3419,34 @@ local function BuildSetsTab(parent)
     end)
 
     local leftPane = CreateFrame("Frame", nil, box)
-    leftPane:SetPoint("TOPLEFT", topBar, "BOTTOMLEFT", 0, -6)
+    leftPane:SetPoint("TOPLEFT", topBar, "BOTTOMLEFT", 0, -4)
     leftPane:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 0, 24)
     leftPane:SetWidth(272)
-    PS.StyleBox(leftPane, 0.36, false)
+    leftPane:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    leftPane:SetBackdropColor(0.022, 0.026, 0.036, 0.28)
+    leftPane:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.09)
 
     local rightPane = CreateFrame("Frame", nil, box)
     rightPane:SetPoint("TOPLEFT", leftPane, "TOPRIGHT", 8, 0)
     rightPane:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", 0, 24)
-    PS.StyleBox(rightPane, 0.40, false)
+    rightPane:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    rightPane:SetBackdropColor(0.022, 0.026, 0.036, 0.28)
+    rightPane:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.09)
 
     local rHdr = CreateFrame("Frame", nil, rightPane)
-    rHdr:SetPoint("TOPLEFT", rightPane, "TOPLEFT", 6, -6)
-    rHdr:SetPoint("TOPRIGHT", rightPane, "TOPRIGHT", -6, -6)
+    rHdr:SetPoint("TOPLEFT", rightPane, "TOPLEFT", 6, -4)
+    rHdr:SetPoint("TOPRIGHT", rightPane, "TOPRIGHT", -6, -4)
     rHdr:SetHeight(48)
-    PS.StyleBox(rHdr, 0.55, false)
+    rHdr:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
+    rHdr:SetBackdropColor(0.035, 0.040, 0.055, 0.42)
+    do
+        local rLine = rHdr:CreateTexture(nil, "BORDER")
+        rLine:SetHeight(1)
+        rLine:SetPoint("BOTTOMLEFT", 4, 0)
+        rLine:SetPoint("BOTTOMRIGHT", -4, 0)
+        rLine:SetTexture("Interface\\Buttons\\WHITE8X8")
+        rLine:SetVertexColor(0.62, 0.52, 0.28, 0.16)
+    end
 
     local rTitle = rHdr:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     rTitle:SetPoint("TOPLEFT", rHdr, "TOPLEFT", 8, -6)
@@ -3443,7 +3528,9 @@ local function BuildSetsTab(parent)
         local icBox = CreateFrame("Frame", nil, r)
         icBox:SetSize(34, 34)
         icBox:SetPoint("LEFT", r, "LEFT", 6, 0)
-        PS.StyleBox(icBox, 0.75, false)
+        icBox:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        icBox:SetBackdropColor(0.02, 0.025, 0.035, 0.85)
+        icBox:SetBackdropBorderColor(0.45, 0.48, 0.56, 0.22)
         local ic = icBox:CreateTexture(nil, "ARTWORK")
         ic:SetPoint("TOPLEFT", 2, -2)
         ic:SetPoint("BOTTOMRIGHT", -2, 2)
@@ -3711,8 +3798,13 @@ local function BuildSettingsTab(parent)
         local row = CreateFrame("Button", nil, card)
         row:SetPoint("TOPLEFT", card, "TOPLEFT", xOff, yOff)
         row:SetSize(w, h)
+        local hl = row:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints(row)
+        hl:SetTexture("Interface\\Buttons\\WHITE8X8")
+        hl:SetVertexColor(0.95, 0.78, 0.36, 0.08)
+        row:SetHighlightTexture(hl)
         local chk = CreateFrame("Frame", nil, row)
-        chk:SetPoint("LEFT", row, "LEFT", 0, 0)
+        chk:SetPoint("LEFT", row, "LEFT", 2, 0)
         chk:SetSize(16, 16)
         PS.StyleBox(chk, 0.70, false)
         local mark = chk:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -4172,10 +4264,21 @@ do
                     r.gain:SetText((it.remainStats > 0) and ("|cff38bdf8+" .. FormatShortStat(it.remainStats) .. "|r") or "")
                 end
                 local isHl = (st.hlItemId and it.id == st.hlItemId)
+                if r.bar then
+                    if isHl then
+                        r.bar:SetVertexColor(0.96, 0.78, 0.28, 0.95)
+                    elseif it.cat == "new" then
+                        r.bar:SetVertexColor(0.28, 0.86, 0.48, 0.78)
+                    elseif it.cat == "forge" then
+                        r.bar:SetVertexColor(0.96, 0.72, 0.22, 0.72)
+                    else
+                        r.bar:SetVertexColor(0.24, 0.68, 0.90, 0.55)
+                    end
+                end
                 if isHl then
-                    r.bg:SetTexture(0.32, 0.24, 0.08, 0.65)
+                    r.bg:SetVertexColor(0.24, 0.18, 0.06, 0.72)
                 else
-                    r.bg:SetTexture(0.00, 0.00, 0.00, (i % 2 == 0) and 0.44 or 0.24)
+                    r.bg:SetVertexColor(0.055, 0.062, 0.085, (i % 2 == 1) and 0.44 or 0.16)
                 end
                 r:Show()
             else
@@ -4237,6 +4340,9 @@ do
             sf:SetTotal(#items, true)
         else
             RenderStandaloneItemRows()
+        end
+        if instFrame._emptyBox then
+            if #items == 0 then instFrame._emptyBox:Show() else instFrame._emptyBox:Hide() end
         end
     end
 
@@ -4338,6 +4444,7 @@ do
         local sx = 16
         for _, fd in ipairs(INST_STATUS_BTNS) do
             local b = PS.MakeBtn(f, fd.w, 20, fd.label, "dark")
+            PS.StylePill(b, "dark")
             b:SetPoint("TOPLEFT", sx, -52)
             b.id = fd.id
             b:SetScript("OnClick", function()
@@ -4394,7 +4501,9 @@ do
         local leftBox = CreateFrame("Frame", nil, f)
         leftBox:SetPoint("TOPLEFT", 16, -78)
         leftBox:SetSize(252, 404)
-        PS.StyleBox(leftBox, 0.42, false)
+        leftBox:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        leftBox:SetBackdropColor(0.022, 0.026, 0.036, 0.30)
+        leftBox:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.10)
         local zsf = PS.AttachScroll(leftBox, INST_VIS_Z * INST_ROW_Z, INST_ROW_Z, INST_VIS_Z, function() RenderStandaloneZoneRows() end)
         zsf:SetPoint("TOPLEFT", leftBox, "TOPLEFT", 2, -3)
         zsf:SetPoint("BOTTOMRIGHT", leftBox, "BOTTOMRIGHT", -4, 3)
@@ -4451,7 +4560,16 @@ do
         banner:SetPoint("TOPLEFT", leftBox, "TOPRIGHT", 8, 0)
         banner:SetPoint("RIGHT", f, "RIGHT", -16, 0)
         banner:SetHeight(44)
-        PS.StyleBox(banner, 0.52, false)
+        banner:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
+        banner:SetBackdropColor(0.035, 0.040, 0.055, 0.44)
+        do
+            local bl = banner:CreateTexture(nil, "BORDER")
+            bl:SetHeight(1)
+            bl:SetPoint("BOTTOMLEFT", 6, 0)
+            bl:SetPoint("BOTTOMRIGHT", -6, 0)
+            bl:SetTexture("Interface\\Buttons\\WHITE8X8")
+            bl:SetVertexColor(0.62, 0.52, 0.28, 0.16)
+        end
         f.selIcon = banner:CreateTexture(nil, "ARTWORK")
         f.selIcon:SetSize(30, 30)
         f.selIcon:SetPoint("LEFT", 8, 0)
@@ -4460,15 +4578,44 @@ do
         f.selTitle:SetPoint("TOPLEFT", f.selIcon, "TOPRIGHT", 8, -2)
         f.selTitle:SetPoint("RIGHT", banner, "RIGHT", -8, 0)
         f.selTitle:SetJustifyH("LEFT")
+        PS.ApplyFont(f.selTitle, "H", 14)
         f.selSub = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         f.selSub:SetPoint("BOTTOMLEFT", f.selIcon, "BOTTOMRIGHT", 8, 2)
         f.selSub:SetPoint("RIGHT", banner, "RIGHT", -8, 0)
         f.selSub:SetJustifyH("LEFT")
+        PS.ApplyFont(f.selSub, "R", 11.5)
 
         local rightBox = CreateFrame("Frame", nil, f)
         rightBox:SetPoint("TOPLEFT", banner, "BOTTOMLEFT", 0, -6)
         rightBox:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 38)
-        PS.StyleBox(rightBox, 0.42, false)
+        rightBox:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        rightBox:SetBackdropColor(0.022, 0.026, 0.036, 0.24)
+        rightBox:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.09)
+        do
+            local eb = CreateFrame("Frame", nil, rightBox)
+            eb:SetSize(320, 74)
+            eb:SetPoint("CENTER", rightBox, "CENTER", 0, 8)
+            eb:Hide()
+            local et = eb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            et:SetPoint("TOP", eb, "TOP", 0, -4)
+            et:SetWidth(310)
+            et:SetJustifyH("CENTER")
+            PS.ApplyFont(et, "R", 11.5)
+            et:SetText("|cff94a3b8В выбранном фильтре предметов нет.|r")
+            local rb = PS.MakeBtn(eb, 146, 22, "Сбросить фильтры", "dark")
+            rb:SetPoint("BOTTOM", eb, "BOTTOM", 0, 4)
+            rb:SetScript("OnClick", function()
+                st.status = "need"
+                st.query = ""
+                f._suppressSearch = true
+                if f.searchEdit then f.searchEdit:SetText("") end
+                f._suppressSearch = false
+                if f.searchPh then f.searchPh:Show() end
+                if f.searchClr then f.searchClr:Hide() end
+                RefreshStandaloneAll()
+            end)
+            f._emptyBox = eb
+        end
         local isf = PS.AttachScroll(rightBox, INST_VIS_I * INST_ROW_I, INST_ROW_I, INST_VIS_I, function() RenderStandaloneItemRows() end)
         isf:SetPoint("TOPLEFT", rightBox, "TOPLEFT", 2, -3)
         isf:SetPoint("BOTTOMRIGHT", rightBox, "BOTTOMRIGHT", -4, 3)
@@ -4482,11 +4629,27 @@ do
             r:SetPoint("TOPLEFT", 4, -(i - 1) * INST_ROW_I - 4)
             r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
             r.bg = r:CreateTexture(nil, "BACKGROUND")
-            r.bg:SetAllPoints(r)
-            r.bg:SetTexture(0, 0, 0, 0.25)
+            r.bg:SetPoint("TOPLEFT", 1, -1)
+            r.bg:SetPoint("BOTTOMRIGHT", -1, 1)
+            r.bg:SetTexture("Interface\\Buttons\\WHITE8X8")
+            r.bg:SetVertexColor(0.055, 0.062, 0.085, (i % 2 == 1) and 0.44 or 0.16)
+            local sep = r:CreateTexture(nil, "BORDER")
+            sep:SetHeight(1)
+            sep:SetPoint("BOTTOMLEFT", 6, 0)
+            sep:SetPoint("BOTTOMRIGHT", -6, 0)
+            sep:SetTexture("Interface\\Buttons\\WHITE8X8")
+            sep:SetVertexColor(0.42, 0.46, 0.56, 0.09)
+            local bar = r:CreateTexture(nil, "OVERLAY")
+            bar:SetWidth(2)
+            bar:SetPoint("TOPLEFT", r, "TOPLEFT", 1, -4)
+            bar:SetPoint("BOTTOMLEFT", r, "BOTTOMLEFT", 1, 4)
+            bar:SetTexture("Interface\\Buttons\\WHITE8X8")
+            bar:SetVertexColor(0.38, 0.72, 0.92, 0.65)
+            r.bar = bar
             local hl = r:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints(r)
-            hl:SetTexture(0.92, 0.74, 0.28, 0.14)
+            hl:SetTexture("Interface\\Buttons\\WHITE8X8")
+            hl:SetVertexColor(0.95, 0.78, 0.36, 0.14)
             r:SetHighlightTexture(hl)
             r.icon = r:CreateTexture(nil, "ARTWORK")
             r.icon:SetSize(24, 24)
@@ -4553,7 +4716,7 @@ do
 
         local foot = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         foot:SetPoint("BOTTOMLEFT", 16, 14)
-        foot:SetText("|cff94a3b8Подсказка: наведите или ЛКМ: осмотр вещи | Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить|r")
+        foot:SetText("|cff64748bЛКМ: осмотр вещи  ·  Shift+ЛКМ: в чат  ·  Ctrl+ЛКМ: примерить|r")
 
         f:SetScript("OnShow", function(self) RaiseFrameFront(self) end)
         f:SetScript("OnHide", function()
