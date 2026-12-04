@@ -5832,7 +5832,7 @@ do
         local url = tostring(AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser")
         if not linkFrame then
             local f = CreateFrame("Frame", "AttuneParserLinkDialogFrame", UIParent)
-            f:SetSize(432, 152)
+            f:SetSize(436, 162)
             f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
             f:SetFrameStrata("DIALOG")
             f:SetToplevel(true)
@@ -5842,17 +5842,17 @@ do
             f:SetScript("OnDragStart", f.StartMoving)
             f:SetScript("OnDragStop", f.StopMovingOrSizing)
             f:SetClampedToScreen(true)
-            PS.ApplyWindow(f)
+            PS.ApplyWindow(f, 38)
             table.insert(UISpecialFrames, "AttuneParserLinkDialogFrame")
 
             local cl = CreateFrame("Button", nil, f)
-            cl:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -10)
+            cl:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -9)
             PS.StyleClose(cl, 22)
             cl:SetScript("OnClick", function() f:Hide() end)
 
             if PS.MakeMedallion then
                 local emb = PS.MakeMedallion(f, 24, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
-                emb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
+                emb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -9)
             end
 
             local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -5862,13 +5862,13 @@ do
 
             f.sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             PS.ApplyFont(f.sub, "R", 11.5)
-            f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -42)
-            f.sub:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -42)
+            f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -52)
+            f.sub:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -52)
             f.sub:SetJustifyH("LEFT")
 
             local eb = CreateFrame("EditBox", "AttuneParserLinkDialogEditBox", f)
-            eb:SetSize(400, 26)
-            eb:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -72)
+            eb:SetSize(404, 26)
+            eb:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -84)
             PS.StyleInput(eb)
             PS.WireEditBox(eb)
             PS.ApplyFont(eb, "B", 12)
@@ -5941,7 +5941,7 @@ do
 
         if not promptFrame then
             local f = CreateFrame("Frame", "AttuneParserUpdatePromptFrame", UIParent)
-            f:SetSize(400, 174)
+            f:SetSize(408, 184)
             f:SetPoint("CENTER", UIParent, "CENTER", 0, 70)
             f:SetFrameStrata("DIALOG")
             f:SetToplevel(true)
@@ -5951,17 +5951,17 @@ do
             f:SetScript("OnDragStart", f.StartMoving)
             f:SetScript("OnDragStop", f.StopMovingOrSizing)
             f:SetClampedToScreen(true)
-            PS.ApplyWindow(f)
+            PS.ApplyWindow(f, 38)
             table.insert(UISpecialFrames, "AttuneParserUpdatePromptFrame")
 
             local cl = CreateFrame("Button", nil, f)
-            cl:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -10)
+            cl:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -9)
             PS.StyleClose(cl, 22)
             cl:SetScript("OnClick", function() f:Hide() end)
 
             if PS.MakeMedallion then
                 local emb = PS.MakeMedallion(f, 24, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
-                emb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
+                emb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -9)
             end
 
             local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -5972,8 +5972,8 @@ do
             f.body = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             PS.ApplyFont(f.body, "R", 12)
             if f.body.SetSpacing then f.body:SetSpacing(3) end
-            f.body:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -44)
-            f.body:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -44)
+            f.body:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -54)
+            f.body:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -54)
             f.body:SetJustifyH("LEFT")
 
             local yesBtn = PS.MakeBtn(f, 168, 26, "Да - открыть ссылку", "green")
