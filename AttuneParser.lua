@@ -9,7 +9,8 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.3.17"
+AP.VERSION = "1.3.18"
+AP.GITHUB_URL = "https://github.com/Soodoqie/AttuneParser"
 AP.Data = AP.Data or {}
 
 -- User-confirmed server tier defaults (replaced live when ASMSG_ATTUNE_TIERS arrives)
@@ -4908,6 +4909,23 @@ do
                 AP:ShowOnboardingWizard(true)
                 return
             end
+        elseif msg == "ver" or msg == "version" or msg == "github" or msg == "update" then
+            if type(AP.CheckForUpdates) == "function" then
+                AP:CheckForUpdates(true)
+            end
+            local rem = (type(AP.GetAvailableUpdateVersion) == "function") and AP:GetAvailableUpdateVersion() or nil
+            DEFAULT_CHAT_FRAME:AddMessage(string.format(
+                "|cff38bdf8[AttuneParser]|r Версия: |cffffffffv%s|r%s | GitHub: |cff38bdf8%s|r",
+                tostring(AP.VERSION),
+                rem and (" (|cff40ff40доступна v" .. tostring(rem) .. "|r)") or " (актуально)",
+                tostring(AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser")
+            ))
+            if rem and type(AP.ShowUpdatePrompt) == "function" then
+                AP:ShowUpdatePrompt(rem, true)
+            elseif type(AP.ShowGithubLinkDialog) == "function" then
+                AP:ShowGithubLinkDialog(rem)
+            end
+            return
         elseif msg == "config" or msg == "opt" or msg == "options" then
             if type(AP.OpenUI) == "function" then
                 AP:OpenUI("settings")

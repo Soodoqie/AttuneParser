@@ -4013,18 +4013,18 @@ local function BuildSettingsTab(parent)
     tabWidBtn:SetScript("OnClick", function() box.subTab = "widgets"; UpdateSubTabs() end)
     tabBlkBtn:SetScript("OnClick", function() box.subTab = "blocks"; UpdateSubTabs() end)
 
-    AddToggle(rightCard, 10, -40, 344, 22, "wedAuto", "Приоритет ковки по средам", "По средам (в день скидки на ковку) сразу открывает список недокованных вещей.")
-    AddToggle(rightCard, 10, -68, 344, 22, "excludeHeavyQuests", "Скрывать долгие квест-цепочки", "Убирает из рейтинга подземелий предметы из слишком длинных квестовых цепочек.")
-    AddToggle(rightCard, 10, -96, 344, 22, "autoWarmStats", "Тихая дозагрузка характеристик", "Плавно подгружает редкие вещи в фоне после входа в игру, чтобы интерфейс не тормозил.")
+    AddToggle(rightCard, 10, -38, 344, 22, "wedAuto", "Приоритет ковки по средам", "По средам (в день скидки на ковку) сразу открывает список недокованных вещей.")
+    AddToggle(rightCard, 10, -62, 344, 22, "excludeHeavyQuests", "Скрывать долгие квест-цепочки", "Убирает из рейтинга подземелий предметы из слишком длинных квестовых цепочек.")
+    AddToggle(rightCard, 10, -86, 344, 22, "autoWarmStats", "Тихая дозагрузка характеристик", "Плавно подгружает редкие вещи в фоне после входа в игру, чтобы интерфейс не тормозил.")
 
-    AddSetDiv(rightCard, -126)
+    AddSetDiv(rightCard, -112)
     local talHdr = rightCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    PS.ApplyFont(talHdr, "H", 13.5)
-    talHdr:SetPoint("TOPLEFT", 12, -134)
+    PS.ApplyFont(talHdr, "H", 13)
+    talHdr:SetPoint("TOPLEFT", 12, -118)
     talHdr:SetText("|cffffd200Взаимодействие с питомцем Талориан|r")
 
-    local talModeBtn = PS.MakeBtn(rightCard, 344, 24, "Режим Талориана: Авто", "dark")
-    talModeBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -156)
+    local talModeBtn = PS.MakeBtn(rightCard, 344, 22, "Режим Талориана: Авто", "dark")
+    talModeBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -138)
     talModeBtn:SetScript("OnClick", function()
         local cur = AP:GetSetting("talorianMode")
         AP:SetSetting("talorianMode", (cur == "off") and "auto" or "off")
@@ -4032,24 +4032,24 @@ local function BuildSettingsTab(parent)
     end)
 
     local talInfo = rightCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    PS.ApplyFont(talInfo, "R", 11.5)
-    if talInfo.SetSpacing then talInfo:SetSpacing(2.5) end
-    talInfo:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -188)
+    PS.ApplyFont(talInfo, "R", 11)
+    if talInfo.SetSpacing then talInfo:SetSpacing(2) end
+    talInfo:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -165)
     talInfo:SetPoint("RIGHT", rightCard, "RIGHT", -12, 0)
     talInfo:SetJustifyH("LEFT")
 
-    local testTalBtn = PS.MakeBtn(rightCard, 188, 24, "Открыть окно Талориана", "green")
-    testTalBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -268)
+    local testTalBtn = PS.MakeBtn(rightCard, 188, 22, "Открыть окно Талориана", "green")
+    testTalBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -228)
     testTalBtn:SetScript("OnClick", function() AP:OpenTalorianUI() end)
 
-    AddSetDiv(rightCard, -300)
+    AddSetDiv(rightCard, -256)
     local srvHdr = rightCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    PS.ApplyFont(srvHdr, "H", 13.5)
-    srvHdr:SetPoint("TOPLEFT", 12, -308)
+    PS.ApplyFont(srvHdr, "H", 13)
+    srvHdr:SetPoint("TOPLEFT", 12, -262)
     srvHdr:SetText("|cffffd200Автопоглощение и автопродажа|r")
 
     local srvAutoBtn = PS.MakeBtn(rightCard, 206, 22, "Автопоглощение: ?", "dark")
-    srvAutoBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -330)
+    srvAutoBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -282)
     srvAutoBtn:SetScript("OnClick", function()
         local as = AP:GetAutoSwapSummary()
         AP:SetAutoAbsorb(not (as.on == true))
@@ -4065,7 +4065,7 @@ local function BuildSettingsTab(parent)
     end)
 
     local srvSellBtn = PS.MakeBtn(rightCard, 344, 22, "Автопродажа поглощенных: ?", "dark")
-    srvSellBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -358)
+    srvSellBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -308)
     srvSellBtn:SetScript("OnClick", function()
         local as = AP:GetAutoSwapSummary()
         if not as.unlocked then
@@ -4075,6 +4075,60 @@ local function BuildSettingsTab(parent)
         AP:SetAutoSellActive(not (as.active == true))
         AP.After(0.25, function() box.RefreshData() end, "ap_ui_srv_ref")
     end)
+
+    AddSetDiv(rightCard, -336)
+    local infoHdr = rightCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    PS.ApplyFont(infoHdr, "H", 13)
+    infoHdr:SetPoint("TOPLEFT", 12, -342)
+    infoHdr:SetText("|cffffd200О проекте AttuneParser|r |cff38bdf8v" .. tostring(AP.VERSION) .. "|r")
+
+    local verStatusFs = rightCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(verStatusFs, "B", 11)
+    verStatusFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -12, -344)
+    verStatusFs:SetJustifyH("RIGHT")
+    verStatusFs:SetText("|cff4ade80Актуально|r")
+
+    local ghLbl = rightCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    PS.ApplyFont(ghLbl, "R", 11)
+    ghLbl:SetPoint("TOPLEFT", 12, -362)
+    ghLbl:SetText("Ссылка на аддон (GitHub, Ctrl+C):")
+
+    local ghUrl = tostring(AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser")
+    local ghEdit = CreateFrame("EditBox", "AttuneParserGithubLinkEditBox", rightCard)
+    ghEdit:SetSize(256, 22)
+    ghEdit:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -378)
+    PS.StyleInput(ghEdit)
+    PS.WireEditBox(ghEdit)
+    PS.ApplyFont(ghEdit, "R", 11)
+    if ghEdit.SetTextInsets then ghEdit:SetTextInsets(6, 6, 0, 0) end
+    ghEdit:SetText(ghUrl)
+    ghEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
+    ghEdit:SetScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+    ghEdit:SetScript("OnChar", function(self)
+        self:SetText(ghUrl)
+        if self.HighlightText then self:HighlightText() end
+    end)
+
+    local ghOpenBtn = PS.MakeBtn(rightCard, 82, 22, "Ссылка", "dark")
+    ghOpenBtn:SetPoint("LEFT", ghEdit, "RIGHT", 6, 0)
+    ghOpenBtn:SetScript("OnClick", function()
+        local rem = (type(AP.GetAvailableUpdateVersion) == "function") and AP:GetAvailableUpdateVersion() or nil
+        if type(AP.ShowGithubLinkDialog) == "function" then
+            AP:ShowGithubLinkDialog(rem)
+        end
+    end)
+    ghOpenBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("|cffffd200Ссылка на GitHub|r")
+        GameTooltip:AddLine("Открывает отдельное окно с выделенной ссылкой на страницу аддона для удобного копирования (Ctrl+C).", 0.9, 0.9, 0.9, true)
+        GameTooltip:Show()
+    end)
+    ghOpenBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    local ghHint = rightCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    PS.ApplyFont(ghHint, "R", 10.5)
+    ghHint:SetPoint("BOTTOMLEFT", rightCard, "BOTTOMLEFT", 12, 8)
+    ghHint:SetText("|cff8896a8Проверка версий идет в гильдии и группе (/ap ver).|r")
 
     function box.RefreshData()
         UpdateSubTabs()
@@ -4117,6 +4171,17 @@ local function BuildSettingsTab(parent)
         else
             PS.PaintBtn(srvSellBtn, "gray")
             srvSellBtn.label:SetText("Автопродажа: не разблокирована")
+        end
+
+        local remVer = (type(AP.GetAvailableUpdateVersion) == "function") and AP:GetAvailableUpdateVersion() or nil
+        if remVer then
+            verStatusFs:SetText("|cfffbbf24Есть v" .. tostring(remVer) .. "!|r")
+            PS.PaintBtn(ghOpenBtn, "green")
+            ghOpenBtn.label:SetText("Обновить")
+        else
+            verStatusFs:SetText("|cff4ade80Актуально|r")
+            PS.PaintBtn(ghOpenBtn, "dark")
+            ghOpenBtn.label:SetText("Ссылка")
         end
     end
 
@@ -5149,6 +5214,8 @@ local function CreateMainWindow()
         AP:RefreshUI()
     end)
     f:SetScript("OnHide", function()
+        local eb = rawget(_G, "AttuneParserGithubLinkEditBox")
+        if eb and eb.ClearFocus then eb:ClearFocus() end
         PlaySound("igCharacterInfoClose")
     end)
     return f
@@ -5157,6 +5224,10 @@ end
 function AP:RefreshUI()
     if not mainFrame or not mainFrame:IsShown() then return end
     RefreshHeaderAndFooter()
+    if mainFrame.activeTab ~= "settings" then
+        local eb = rawget(_G, "AttuneParserGithubLinkEditBox")
+        if eb and eb.ClearFocus then eb:ClearFocus() end
+    end
     for k, panel in pairs(mainFrame.tabPanels) do
         if k == mainFrame.activeTab then
             panel:Show()
@@ -5685,6 +5756,339 @@ do
             RegisterPrimeHubTile()
         elseif event == "ADDON_LOADED" and a1 == "PrimeHub" then
             RegisterPrimeHubTile()
+        end
+    end)
+end
+
+---------------------------------------------------------------------------
+-- 5. P2P проверка версий (AP_VER), окно предложения обновить и копируемая ссылка
+---------------------------------------------------------------------------
+do
+    local VER_PREFIX = "AP_VER"
+    local ADDON_TITLE = "AttuneParser"
+    local CHANNEL_COOLDOWN = 45
+    local REPLY_COOLDOWN = 10
+
+    local remoteBestVer = nil
+    local remoteBestSender = nil
+    local promptedDay = nil
+    local pendingPrompt = false
+    local lastSentAt = {}
+    local lastReplyAt = {}
+    local promptFrame, linkFrame
+
+    local function ParseVersion(v)
+        if type(v) ~= "string" then return nil end
+        local maj, min, pat = v:match("^%s*[vV]?(%d+)%.(%d+)%.?(%d*)%s*$")
+        maj = tonumber(maj)
+        min = tonumber(min)
+        pat = tonumber(pat) or 0
+        if not maj or not min or maj > 99 or min > 999 or pat > 9999 then return nil end
+        return maj, min, pat
+    end
+
+    function AP:CompareVersions(a, b)
+        local a1, a2, a3 = ParseVersion(a)
+        local b1, b2, b3 = ParseVersion(b)
+        if not a1 or not b1 then return 0 end
+        if a1 ~= b1 then return (a1 > b1) and 1 or -1 end
+        if a2 ~= b2 then return (a2 > b2) and 1 or -1 end
+        if a3 ~= b3 then return (a3 > b3) and 1 or -1 end
+        return 0
+    end
+
+    function AP:GetUpdateTodayKey()
+        if type(AP._GetTodayKey) == "function" then
+            return tostring(AP._GetTodayKey())
+        end
+        if type(date) == "function" then
+            local ok, s = pcall(date, "%Y-%m-%d")
+            if ok and type(s) == "string" and s ~= "" then return s end
+        end
+        if type(time) == "function" then
+            return tostring(math.floor((tonumber(time()) or 0) / 86400))
+        end
+        return "day-0"
+    end
+
+    local function EnsureUpdateDB()
+        AttuneParserDB = AttuneParserDB or {}
+        return AttuneParserDB
+    end
+
+    function AP:GetAvailableUpdateVersion()
+        if remoteBestVer and AP:CompareVersions(remoteBestVer, AP.VERSION) > 0 then
+            return remoteBestVer, remoteBestSender
+        end
+        return nil, nil
+    end
+
+    function AP:IsUpdateDismissedToday()
+        local db = EnsureUpdateDB()
+        return db.updateDismissDay == AP:GetUpdateTodayKey()
+    end
+
+    function AP:ShowGithubLinkDialog(remoteVer)
+        local url = tostring(AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser")
+        if not linkFrame then
+            local f = CreateFrame("Frame", "AttuneParserLinkDialogFrame", UIParent)
+            f:SetSize(432, 152)
+            f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+            f:SetFrameStrata("DIALOG")
+            f:SetToplevel(true)
+            f:EnableMouse(true)
+            f:SetMovable(true)
+            f:RegisterForDrag("LeftButton")
+            f:SetScript("OnDragStart", f.StartMoving)
+            f:SetScript("OnDragStop", f.StopMovingOrSizing)
+            f:SetClampedToScreen(true)
+            PS.ApplyWindow(f)
+            table.insert(UISpecialFrames, "AttuneParserLinkDialogFrame")
+
+            local cl = CreateFrame("Button", nil, f)
+            cl:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -10)
+            PS.StyleClose(cl, 22)
+            cl:SetScript("OnClick", function() f:Hide() end)
+
+            if PS.MakeMedallion then
+                local emb = PS.MakeMedallion(f, 24, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
+                emb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
+            end
+
+            local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            PS.ApplyFont(title, "H", 14)
+            title:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 42 or 14, -13)
+            title:SetText("|cffffd200Ссылка на " .. ADDON_TITLE .. " (GitHub)|r")
+
+            f.sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            PS.ApplyFont(f.sub, "R", 11.5)
+            f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -42)
+            f.sub:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -42)
+            f.sub:SetJustifyH("LEFT")
+
+            local eb = CreateFrame("EditBox", "AttuneParserLinkDialogEditBox", f)
+            eb:SetSize(400, 26)
+            eb:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -72)
+            PS.StyleInput(eb)
+            PS.WireEditBox(eb)
+            PS.ApplyFont(eb, "B", 12)
+            if eb.SetTextInsets then eb:SetTextInsets(8, 8, 0, 0) end
+            eb:SetText(url)
+            eb:SetScript("OnEscapePressed", function(self)
+                if self.ClearFocus then self:ClearFocus() end
+                f:Hide()
+            end)
+            eb:SetScript("OnEnterPressed", function(self)
+                if self.HighlightText then self:HighlightText() end
+            end)
+            eb:SetScript("OnEditFocusGained", function(self)
+                if self.HighlightText then self:HighlightText() end
+            end)
+            eb:SetScript("OnChar", function(self)
+                self:SetText(url)
+                if self.HighlightText then self:HighlightText() end
+            end)
+            f.editBox = eb
+
+            local selBtn = PS.MakeBtn(f, 152, 24, "Выделить ссылку", "gold")
+            selBtn:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 14)
+            selBtn:SetScript("OnClick", function()
+                eb:SetText(url)
+                if eb.SetFocus then eb:SetFocus() end
+                if eb.HighlightText then eb:HighlightText() end
+            end)
+
+            local closeBtn = PS.MakeBtn(f, 110, 24, "Закрыть", "dark")
+            closeBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 14)
+            closeBtn:SetScript("OnClick", function() f:Hide() end)
+
+            f:SetScript("OnHide", function()
+                if eb.ClearFocus then eb:ClearFocus() end
+            end)
+            linkFrame = f
+        end
+
+        local rVer = remoteVer or AP:GetAvailableUpdateVersion()
+        if rVer then
+            linkFrame.sub:SetText(string.format(
+                "Доступна версия |cff4ade80v%s|r (у вас v%s). Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку:",
+                tostring(rVer), tostring(AP.VERSION)
+            ))
+        else
+            linkFrame.sub:SetText("Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на страницу аддона на GitHub:")
+        end
+        linkFrame.editBox:SetText(url)
+        linkFrame:Show()
+        RaiseFrameFront(linkFrame)
+        if linkFrame.editBox.SetFocus then linkFrame.editBox:SetFocus() end
+        if linkFrame.editBox.HighlightText then linkFrame.editBox:HighlightText() end
+        return linkFrame
+    end
+
+    function AP:ShowUpdatePrompt(remoteVer, force)
+        local rVer = remoteVer or AP:GetAvailableUpdateVersion()
+        if not rVer or AP:CompareVersions(rVer, AP.VERSION) <= 0 then return nil end
+        local today = AP:GetUpdateTodayKey()
+        if not force then
+            if promptedDay == today or AP:IsUpdateDismissedToday() then return nil end
+            if InCombatLockdown and InCombatLockdown() then
+                pendingPrompt = true
+                return nil
+            end
+        end
+        promptedDay = today
+        pendingPrompt = false
+
+        if not promptFrame then
+            local f = CreateFrame("Frame", "AttuneParserUpdatePromptFrame", UIParent)
+            f:SetSize(400, 174)
+            f:SetPoint("CENTER", UIParent, "CENTER", 0, 70)
+            f:SetFrameStrata("DIALOG")
+            f:SetToplevel(true)
+            f:EnableMouse(true)
+            f:SetMovable(true)
+            f:RegisterForDrag("LeftButton")
+            f:SetScript("OnDragStart", f.StartMoving)
+            f:SetScript("OnDragStop", f.StopMovingOrSizing)
+            f:SetClampedToScreen(true)
+            PS.ApplyWindow(f)
+            table.insert(UISpecialFrames, "AttuneParserUpdatePromptFrame")
+
+            local cl = CreateFrame("Button", nil, f)
+            cl:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -10)
+            PS.StyleClose(cl, 22)
+            cl:SetScript("OnClick", function() f:Hide() end)
+
+            if PS.MakeMedallion then
+                local emb = PS.MakeMedallion(f, 24, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
+                emb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -10)
+            end
+
+            local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            PS.ApplyFont(title, "H", 14)
+            title:SetPoint("TOPLEFT", f, "TOPLEFT", PS.MakeMedallion and 42 or 14, -13)
+            title:SetText("|cffffd200Доступно обновление " .. ADDON_TITLE .. "|r")
+
+            f.body = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            PS.ApplyFont(f.body, "R", 12)
+            if f.body.SetSpacing then f.body:SetSpacing(3) end
+            f.body:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -44)
+            f.body:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -44)
+            f.body:SetJustifyH("LEFT")
+
+            local yesBtn = PS.MakeBtn(f, 168, 26, "Да - открыть ссылку", "green")
+            yesBtn:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 16)
+            yesBtn:SetScript("OnClick", function()
+                local v = f._remoteVer
+                f:Hide()
+                AP:ShowGithubLinkDialog(v)
+            end)
+            f.yesBtn = yesBtn
+
+            local noBtn = PS.MakeBtn(f, 168, 26, "Нет - не сегодня", "dark")
+            noBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 16)
+            noBtn:SetScript("OnClick", function()
+                local db = EnsureUpdateDB()
+                db.updateDismissDay = AP:GetUpdateTodayKey()
+                f:Hide()
+            end)
+            f.noBtn = noBtn
+
+            promptFrame = f
+        end
+
+        promptFrame._remoteVer = rVer
+        promptFrame.body:SetText(string.format(
+            "Обнаружена более новая версия аддона %s!\nТекущая: |cff94a3b8v%s|r   ->   Новая: |cff4ade80v%s|r\n\nОткрыть окно с копируемой ссылкой на GitHub?",
+            ADDON_TITLE, tostring(AP.VERSION), tostring(rVer)
+        ))
+        promptFrame:Show()
+        RaiseFrameFront(promptFrame)
+        return promptFrame
+    end
+
+    local function SendVerOnChannel(ch, kind, force)
+        if type(SendAddonMessage) ~= "function" then return false end
+        local now = GetTime()
+        if not force and lastSentAt[ch] and (now - lastSentAt[ch]) < CHANNEL_COOLDOWN then
+            return false
+        end
+        lastSentAt[ch] = now
+        return pcall(SendAddonMessage, VER_PREFIX, kind .. ":" .. tostring(AP.VERSION), ch)
+    end
+
+    function AP:CheckForUpdates(forceBroadcast)
+        local kind = "Q"
+        if type(IsInGuild) == "function" and IsInGuild() then
+            SendVerOnChannel("GUILD", kind, forceBroadcast)
+        end
+        local inBG = (type(UnitInBattleground) == "function" and UnitInBattleground("player") ~= nil)
+        local nRaid = (type(GetNumRaidMembers) == "function" and GetNumRaidMembers()) or 0
+        local nParty = (type(GetNumPartyMembers) == "function" and GetNumPartyMembers()) or 0
+        if inBG then
+            SendVerOnChannel("BATTLEGROUND", kind, forceBroadcast)
+        elseif nRaid > 0 then
+            SendVerOnChannel("RAID", kind, forceBroadcast)
+        elseif nParty > 0 then
+            SendVerOnChannel("PARTY", kind, forceBroadcast)
+        end
+    end
+
+    local function OnVersionAddonMessage(prefix, msg, dist, sender)
+        if prefix ~= VER_PREFIX or type(msg) ~= "string" then return end
+        local me = type(UnitName) == "function" and UnitName("player") or nil
+        if me and sender then
+            local baseSender = tostring(sender):match("^([^%-]+)") or tostring(sender)
+            if baseSender == me then return end
+        end
+        local kind, ver = msg:match("^([VQ]):([%d%.]+)$")
+        if not kind or not ver then return end
+        local cmp = AP:CompareVersions(ver, AP.VERSION)
+        if cmp > 0 then
+            if not remoteBestVer or AP:CompareVersions(ver, remoteBestVer) > 0 then
+                remoteBestVer = ver
+                remoteBestSender = sender
+                local db = EnsureUpdateDB()
+                db.lastSeenRemoteVer = ver
+            end
+            if mainFrame and mainFrame:IsShown() then
+                AP.After(0.05, function() AP:RefreshUI() end, "ap_ver_ui_ref")
+            end
+            if promptedDay ~= AP:GetUpdateTodayKey() and not AP:IsUpdateDismissedToday() then
+                if InCombatLockdown and InCombatLockdown() then
+                    pendingPrompt = true
+                else
+                    AP:ShowUpdatePrompt(remoteBestVer, false)
+                end
+            end
+        elseif kind == "Q" and cmp < 0 and dist and dist ~= "" and dist ~= "WHISPER" then
+            local now = GetTime()
+            if not lastReplyAt[dist] or (now - lastReplyAt[dist]) >= REPLY_COOLDOWN then
+                lastReplyAt[dist] = now
+                if type(SendAddonMessage) == "function" then
+                    pcall(SendAddonMessage, VER_PREFIX, "V:" .. tostring(AP.VERSION), dist)
+                end
+            end
+        end
+    end
+
+    local verEv = CreateFrame("Frame")
+    verEv:RegisterEvent("CHAT_MSG_ADDON")
+    verEv:RegisterEvent("PLAYER_ENTERING_WORLD")
+    verEv:RegisterEvent("PARTY_MEMBERS_CHANGED")
+    verEv:RegisterEvent("RAID_ROSTER_UPDATE")
+    verEv:RegisterEvent("PLAYER_REGEN_ENABLED")
+    verEv:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
+        if event == "CHAT_MSG_ADDON" then
+            OnVersionAddonMessage(a1, a2, a3, a4)
+        elseif event == "PLAYER_ENTERING_WORLD" then
+            AP.After(4.0, function() AP:CheckForUpdates(false) end, "ap_ver_enter")
+        elseif event == "PARTY_MEMBERS_CHANGED" or event == "RAID_ROSTER_UPDATE" then
+            AP.After(2.0, function() AP:CheckForUpdates(false) end, "ap_ver_group")
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            if pendingPrompt and remoteBestVer and promptedDay ~= AP:GetUpdateTodayKey() and not AP:IsUpdateDismissedToday() then
+                AP:ShowUpdatePrompt(remoteBestVer, false)
+            end
         end
     end)
 end

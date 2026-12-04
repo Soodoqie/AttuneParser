@@ -4892,6 +4892,139 @@ def run_suite_32_auction_autobuy():
     print("SUITE 32 AUCTION SCANNER & AUTO-BUY: PASSED")
 
 
+def run_suite_33_version_check_and_github(include_talorian=True):
+    """Suite 33: P2P version checking (AP_VER / TTP_VER), copyable GitHub links in settings/info,
+    Yes/No update prompt, Yes -> copyable link dialog, No -> snooze until next calendar day,
+    and combat deferral."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
+               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+        lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
+    if include_talorian:
+        for fn in ("TalorianLootDB.lua", "TalorianTP.lua"):
+            lua.execute(open(os.path.join(TALORIAN_DIR, fn), encoding="utf-8").read())
+
+    lua.execute(r'''
+    local AP = AttuneParser
+    local sentVer = {}
+    local inCombat = false
+    local mockDay = "2026-12-04"
+    _G.InCombatLockdown = function() return inCombat end
+    _G.IsInGuild = function() return true end
+    _G.GetNumPartyMembers = function() return 2 end
+    _G.GetNumRaidMembers = function() return 0 end
+    _G.SendAddonMessage = function(p, m, ch)
+        table.insert(sentVer, { p = p, m = m, ch = ch })
+    end
+    AP._GetTodayKey = function() return mockDay end
+
+    -- 33.1: Semver comparison & sanity checks
+    assert(AP:CompareVersions("1.3.19", "1.3.18") == 1, "33.1a: 1.3.19 > 1.3.18")
+    assert(AP:CompareVersions("1.4.0", "1.3.99") == 1, "33.1b: 1.4.0 > 1.3.99")
+    assert(AP:CompareVersions("1.3.18", "1.3.18") == 0, "33.1c: equal versions")
+    assert(AP:CompareVersions("1.3.17", "1.3.18") == -1, "33.1d: older version")
+    assert(AP:CompareVersions("999999.0.0", "1.3.18") == 0, "33.1e: reject absurd spoof version")
+    assert(AP:CompareVersions("bad", "1.3.18") == 0, "33.1f: reject garbage string")
+
+    -- 33.2: Copyable GitHub link in AttuneParser Settings/Info tab + OnChar protection
+    AP:OpenUI("settings")
+    local apGh = _G.AttuneParserGithubLinkEditBox
+    assert(apGh and apGh:GetText() == "https://github.com/Soodoqie/AttuneParser",
+        "33.2a: AttuneParserGithubLinkEditBox must contain repo URL! got=" .. tostring(apGh and apGh:GetText()))
+    apGh:SetText("tampered")
+    if apGh._scripts and apGh._scripts.OnChar then apGh._scripts.OnChar(apGh, "x") end
+    assert(apGh:GetText() == "https://github.com/Soodoqie/AttuneParser",
+        "33.2b: OnChar must immediately restore exact GitHub URL!")
+
+    -- 33.3: Peer asking with older version gets V:<MY_VERSION> reply; self packet ignored
+    local beforeRep = #sentVer
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "Q:1.0.0", "GUILD", "OldGuildmate")
+    assert(#sentVer == beforeRep + 1 and sentVer[#sentVer].p == "AP_VER" and sentVer[#sentVer].m == ("V:" .. AP.VERSION) and sentVer[#sentVer].ch == "GUILD",
+        "33.3a: Outdated guild peer Q:1.0.0 must receive V:" .. AP.VERSION .. " reply!")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:9.9.9", "GUILD", "TestHero") -- self!
+    assert(AP:GetAvailableUpdateVersion() == nil, "33.3b: Self broadcast must be ignored!")
+
+    -- 33.4: Newer version arriving in combat defers prompt until PLAYER_REGEN_ENABLED
+    inCombat = true
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:9.9.9", "GUILD", "NewerMate")
+    assert(AP:GetAvailableUpdateVersion() == "9.9.9", "33.4a: Newer peer version must be recorded")
+    assert(not (_G.AttuneParserUpdatePromptFrame and _G.AttuneParserUpdatePromptFrame:IsShown()),
+        "33.4b: Prompt must NOT appear during combat!")
+    inCombat = false
+    _G._FireEvent("PLAYER_REGEN_ENABLED")
+    local pr = _G.AttuneParserUpdatePromptFrame
+    assert(pr and pr:IsShown(), "33.4c: Deferred update prompt must appear right after leaving combat!")
+
+    -- 33.5: Clicking 'Нет' closes prompt, stores today's date, suppresses same-day prompts, re-asks next day!
+    pr.noBtn._scripts.OnClick(pr.noBtn, "LeftButton")
+    assert(not pr:IsShown(), "33.5a: Clicking No must hide update prompt")
+    assert(AttuneParserDB.updateDismissDay == "2026-12-04" and AP:IsUpdateDismissedToday() == true,
+        "33.5b: Clicking No must persist dismiss day in AttuneParserDB!")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:9.9.10", "GUILD", "AnotherMate")
+    assert(not pr:IsShown(), "33.5c: Same-day newer broadcast must NOT re-open prompt after No!")
+
+    -- Advance to next calendar day -> must prompt again!
+    mockDay = "2026-12-05"
+    assert(AP:IsUpdateDismissedToday() == false, "33.5d: Next day must expire dismiss snooze!")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:9.9.10", "GUILD", "AnotherMate")
+    assert(pr:IsShown(), "33.5e: Next-day broadcast must re-open update prompt!")
+
+    -- 33.6: Clicking 'Да' closes prompt and opens copyable GitHub link dialog!
+    pr.yesBtn._scripts.OnClick(pr.yesBtn, "LeftButton")
+    local ld = _G.AttuneParserLinkDialogFrame
+    assert(not pr:IsShown() and ld and ld:IsShown(), "33.6a: Clicking Yes must close prompt and open LinkDialog!")
+    assert(ld.editBox and ld.editBox:GetText() == "https://github.com/Soodoqie/AttuneParser",
+        "33.6b: LinkDialog EditBox must show AttuneParser GitHub URL!")
+    ld:Hide()
+    ''')
+
+    if include_talorian:
+        lua.execute(r'''
+        local TTP = TalorianTP
+        local sentTtp = {}
+        local mockDay = "2026-12-04"
+        local inCombat = false
+        _G.InCombatLockdown = function() return inCombat end
+        _G.IsInGuild = function() return true end
+        _G.SendAddonMessage = function(p, m, ch)
+            table.insert(sentTtp, { p = p, m = m, ch = ch })
+        end
+        TTP._GetTodayKey = function() return mockDay end
+
+        -- 33.7: Copyable GitHub link in TalorianTP Settings/Info card + focus clear on tab switch
+        TTP:OpenUI(4)
+        local tGh = _G.TalorianGithubLinkEditBox
+        assert(tGh and tGh:GetText() == "https://github.com/Soodoqie/TalorianTP",
+            "33.7a: TalorianGithubLinkEditBox must contain TalorianTP GitHub URL! got=" .. tostring(tGh and tGh:GetText()))
+        tGh:SetFocus()
+        TTP:OpenUI(1)
+        assert(tGh:HasFocus() == false, "33.7b: Leaving Tab 4 must clear focus on TalorianGithubLinkEditBox!")
+
+        -- 33.8: Peer update detection -> Prompt -> No snoozes until next day -> Next day prompts -> Yes opens link dialog
+        _G._FireEvent("CHAT_MSG_ADDON", "TTP_VER", "V:9.0.1", "GUILD", "GuildLead")
+        local tpr = _G.TalorianUpdatePromptFrame
+        assert(tpr and tpr:IsShown(), "33.8a: TalorianUpdatePromptFrame must open on newer TTP_VER!")
+        tpr.noBtn._scripts.OnClick(tpr.noBtn, "LeftButton")
+        assert(not tpr:IsShown() and TalorianTP_DB.updateDismissDay == "2026-12-04",
+            "33.8b: Clicking No in TalorianTP must close prompt and save today's date!")
+        _G._FireEvent("CHAT_MSG_ADDON", "TTP_VER", "V:9.0.2", "GUILD", "GuildLead")
+        assert(not tpr:IsShown(), "33.8c: Same-day TalorianTP broadcast must NOT re-prompt!")
+
+        mockDay = "2026-12-05"
+        _G._FireEvent("CHAT_MSG_ADDON", "TTP_VER", "V:9.0.2", "GUILD", "GuildLead")
+        assert(tpr:IsShown(), "33.8d: Next-day TalorianTP broadcast must prompt again!")
+        tpr.yesBtn._scripts.OnClick(tpr.yesBtn, "LeftButton")
+        local tld = _G.TalorianLinkDialogFrame
+        assert(not tpr:IsShown() and tld and tld:IsShown(), "33.8e: Clicking Yes must open TalorianLinkDialogFrame!")
+        assert(tld.editBox and tld.editBox:GetText() == "https://github.com/Soodoqie/TalorianTP",
+            "33.8f: TalorianLinkDialogFrame EditBox must hold TalorianTP GitHub URL!")
+        tld:Hide()
+        ''')
+
+    print("SUITE 33 VERSION CHECK & GITHUB LINK: PASSED (include_talorian=" + str(include_talorian) + ")")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
@@ -4908,6 +5041,7 @@ if __name__ == "__main__":
         run_full_ui_harmonization_tests(include_talorian=True)
         run_audit_bugfixes_and_server_perf_tests(include_talorian=True)
         run_suite_32_auction_autobuy()
+        run_suite_33_version_check_and_github(include_talorian=True)
     else:
         print("TalorianTP not found at", TALORIAN_DIR, "-> running standalone AttuneParser suites only")
         check_lua51_scopes(include_talorian=False)
@@ -4920,3 +5054,4 @@ if __name__ == "__main__":
         run_full_ui_harmonization_tests(include_talorian=False)
         run_audit_bugfixes_and_server_perf_tests(include_talorian=False)
         run_suite_32_auction_autobuy()
+        run_suite_33_version_check_and_github(include_talorian=False)
