@@ -4737,7 +4737,7 @@ def run_suite_32_auction_autobuy():
 
     -- Pass 4 (Jewelry/Cloaks/Shields + ASMSG_AUCTION_FORGE for 98103 tier 2!)
     _G._TickAll(0.35)
-    assert(#sent == 5 and sent[5].m:find("4:0:-1", 1, true), "32.2i: Pass 4 must scan Jewelry/Cloaks/Shields")
+    assert(#sent == 5 and sent[5].m:find("4:0:2", 1, true) and sent[5].m:find("4:1:16", 1, true), "32.2i: Pass 4 must scan Jewelry/Cloaks/Shields (excluding shirts/tabards)")
     local seq4 = tonumber(sent[5].m:match("^(%d+)\t"))
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AUCTION_FORGE", "98103:800000:1:2", "WHISPER", "TestHero")
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seq4 .. "\t98103\t0\t800000\t1\t0\t4\t80\t232\t4\t0\tКольцо ковки подтв.", "WHISPER", "TestHero")
@@ -5025,6 +5025,1306 @@ def run_suite_33_version_check_and_github(include_talorian=True):
     print("SUITE 33 VERSION CHECK & GITHUB LINK: PASSED (include_talorian=" + str(include_talorian) + ")")
 
 
+def run_suite_34_companions_morkel_xp(include_talorian=True):
+    """Suite 34: TalorianTP Retinue-aware anti-spam summon + Kladbosha auto-summon,
+    AttuneParser ASMSG_MORKEL_* live/cached upgrade cost totals in Sets tab,
+    and Attunement XP stacking + worldLocked80 clarity."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
+               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+        lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
+    if include_talorian:
+        for fn in ("TalorianLootDB.lua", "TalorianTP.lua"):
+            lua.execute(open(os.path.join(TALORIAN_DIR, fn), encoding="utf-8").read())
+
+    lua.execute(r'''
+    local AP = AttuneParser
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    _G._FireEvent("PLAYER_LOGIN")
+
+    -- 34.1: Attunement XP formula & Saturday + Elixir + Guild (+25%) exact 1.5x ratio
+    local hasElixirMock = false
+    _G.UnitAura = function(unit, idx)
+        if unit ~= "player" then return nil end
+        if idx == 1 then return "Дар Субботы", nil, "ic_sat", nil, nil, nil, nil, nil, nil, nil, 900206 end
+        if idx == 2 and hasElixirMock then return "Эликсир поглощения предметов", nil, "ic_el", nil, nil, nil, nil, nil, nil, nil, 900210 end
+        return nil
+    end
+    _G.IsInGuild = function() return true end
+    -- ASMSG_LILY_WHERE v2: f[12]=3 worldLocked80 items, f[18]=gift:1,elixir:0,guild:25
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_LILY_WHERE",
+        "16\t12\t75\t450\tw2\t16\t50094\t60\t1200\t1200\t3600\t3\t8\t10,0,0,0,0,0\t200\t100\t10,20,30,40\t1,0,25\t1\t100\t500",
+        "WHISPER", UnitName("player"))
+    assert(AP.worldLocked80 == true and AP.worldLocked80Count == 3,
+        "34.1a: ASMSG_LILY_WHERE must store worldLocked80Count=3! got=" .. tostring(AP.worldLocked80Count))
+    local eqSatOnly = AP:GetEquippedAttuneProgress()
+    assert(math.abs((eqSatOnly.xpMult or 0) - 2.50) < 0.001,
+        "34.1b: Saturday + 25% guild must give x2.50! got=" .. tostring(eqSatOnly.xpMult))
+    hasElixirMock = true
+    local eqSatElix = AP:GetEquippedAttuneProgress()
+    assert(math.abs((eqSatElix.xpMult or 0) - 3.75) < 0.001,
+        "34.1c: Saturday + Elixir + 25% guild must give x3.75 (exact 1.5x ratio)! got=" .. tostring(eqSatElix.xpMult))
+
+    -- 34.2: Overview Card 2 uses +100% additive notation & worldLocked80 warning; Card 3 has NO cryptic 'Огран. 80:'
+    AP:OpenUI("summary")
+    local sp = AttuneParserFrame.tabPanels.summary
+    local c2Txt = sp._c2 and sp._c2.body and sp._c2.body:GetText() or ""
+    local c3Txt = sp._c3 and sp._c3.body and sp._c3.body:GetText() or ""
+    assert(c2Txt:find("Дар Сб +100%", 1, true) and c2Txt:find("Эликс. погл. +100%", 1, true),
+        "34.2a: Card 2 must clarify additive +100% notation! got=" .. c2Txt)
+    assert(not c3Txt:find("Огран. 80", 1, true),
+        "34.2b: Card 3 must NOT show confusing 'Огран. 80' next to Доп. уровень! got=" .. c3Txt)
+
+    -- 34.3: Mor'Kel ASMSG_MORKEL_SET live listener, persistent cache, per-set & grand-total cost calculation
+    AttuneParserDB.morkelCostCache = nil
+    local pClass = select(2, UnitClass("player"))
+    local sampleSet = nil
+    for _, s in ipairs(AP.MORKEL_SETS or {}) do
+        if s.cls == pClass and s.tier == "T10" then sampleSet = s; break end
+    end
+    assert(sampleSet and #sampleSet.items >= 5, "34.3a: Must find a T10 set for test hero class")
+    -- Pick 5 T10.1 items (first 5 in set or ilvl 251)
+    local t10_1 = {}
+    for _, eid in ipairs(sampleSet.items) do
+        local _, _, _, ilvl = GetItemInfo(eid)
+        if not ilvl or ilvl < 258 then t10_1[#t10_1 + 1] = eid end
+        if #t10_1 >= 5 then break end
+    end
+    -- Feed ASMSG_MORKEL_OPEN + ASMSG_MORKEL_SET with exact server costs for step 0 (buy base), step 2 (Epic->Leg), step 3 (Leg->Tit)
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_MORKEL_OPEN", "1", "WHISPER", UnitName("player"))
+    local slotsPayload = string.format(
+        "1:%d:-1:1:0:49426,60|70000,1;3:%d:1:2:1:49426,30|70000,2;5:%d:2:3:1:49426,50|70000,3",
+        t10_1[1], t10_1[2], t10_1[3]
+    )
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_MORKEL_SET",
+        "0\t" .. tostring(sampleSet.id) .. "\tДПС\tT10.1\t" .. slotsPayload,
+        "WHISPER", UnitName("player"))
+
+    assert(AttuneParserDB.morkelCostCache and AttuneParserDB.morkelCostCache.byGrade["T10.1"],
+        "34.3b: ASMSG_MORKEL_SET must cache grade step costs in AttuneParserDB.morkelCostCache!")
+    local prog = AP:GetMorKelSetsProgress({ tierFilter = "T10", classFilter = "HERO", onlyIncomplete = false })
+    assert(prog and prog.morkelCost and (prog.morkelCost.knownSteps or 0) > 0,
+        "34.3c: GetMorKelSetsProgress must compute knownSteps > 0 from Morkel cost cache!")
+    local g1 = nil
+    for _, g in ipairs(prog.groups or {}) do
+        if g.setId == sampleSet.id and g.grade == 1 then g1 = g; break end
+    end
+    assert(g1 and g1.morkelCost and (g1.morkelCost.totals[49426] or 0) > 0 and (g1.morkelCost.totals[70000] or 0) > 0,
+        "34.3d: T10.1 group must aggregate Emblems of Frost (49426) and Mastery Tokens (70000)!")
+    -- 5 unowned pieces x (step0: 60 frost + 1 tok, step2: 30 frost + 2 tok, step3: 50 frost + 3 tok) = 700 frost, 30 tok!
+    assert(g1.morkelCost.complete == true and g1.morkelCost.totals[49426] == 700 and g1.morkelCost.totals[70000] == 30,
+        "34.3e: Exact 5-piece T10.1 total must be 700 Frost & 30 Tokens! got frost="
+        .. tostring(g1.morkelCost.totals[49426]) .. " tok=" .. tostring(g1.morkelCost.totals[70000]))
+
+    -- Verify Sets UI renders Morkel total cost in rCost and footer
+    AP:OpenUI("sets")
+    local stTab = AttuneParserFrame.tabPanels.sets
+    stTab.tierFilter = "T10"
+    stTab.selectedKey = g1.key
+    stTab.RefreshData()
+    local rCostTxt = stTab.rCost and stTab.rCost:GetText() or ""
+    local footTxt = stTab.foot and stTab.foot:GetText() or ""
+    assert(rCostTxt:find("700", 1, true) and rCostTxt:find("30", 1, true),
+        "34.3f: Sets tab rCost must display Morkel set total (700 / 30)! got=" .. rCostTxt)
+    assert(footTxt:find("Итого Мор'Кел", 1, true),
+        "34.3g: Sets tab footer must display grand total Morkel cost! got=" .. footTxt)
+    ''')
+
+    if include_talorian:
+        lua.execute(r'''
+        local TTP = TalorianTP
+        _G._FireEvent("ADDON_LOADED", "TalorianTP")
+        _G._FireEvent("PLAYER_LOGIN")
+
+        local callLog = {}
+        local fakeNow = 100.0
+        local gcdActive = false
+        _G.GetTime = function() return fakeNow end
+        _G.InCombatLockdown = function() return false end
+        _G.UnitAffectingCombat = function() return false end
+        _G.IsMounted = function() return false end
+        _G.IsStealthed = function() return false end
+        _G.UnitInVehicle = function() return false end
+        _G.UnitUsingVehicle = function() return false end
+        _G.UnitOnTaxi = function() return false end
+        _G.UnitIsDeadOrGhost = function() return false end
+        _G.UnitCastingInfo = function() return nil end
+        _G.UnitChannelInfo = function() return nil end
+        _G.IsInInstance = function() return true, "raid" end
+        _G.GetNumCompanions = function(t) return (t == "CRITTER") and 2 or 0 end
+        _G.GetCompanionInfo = function(t, idx)
+            if t ~= "CRITTER" then return nil end
+            -- Simulate WoW Prime Retinue quirk: isCurrent == nil even though Talorian is out!
+            if idx == 1 then return 500031, "Талориан", 91200, "ic_tal", nil end
+            if idx == 2 then return 512001, "Кладбоша", 92026, "ic_kl", nil end
+        end
+        _G.GetCompanionCooldown = function() return 0, 0, 1 end
+        _G.GetSpellCooldown = function(sid)
+            if gcdActive and (sid == 61304 or sid == 91200 or sid == 92026) then
+                return fakeNow - 0.2, 1.5, 1
+            end
+            return 0, 0, 1
+        end
+        _G.CallCompanion = function(t, idx)
+            table.insert(callLog, { t = t, idx = idx, at = fakeNow })
+        end
+
+        -- 34.4: Server ASMSG_PRIMERET says Talorian near=1, Kladbosha near=0, resummon=1, knownTal=1, knownKl=1
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PRIMERET", "4\t1\t0\t2\t1\t0\t1\t1\t0\t1\t1", "WHISPER", UnitName("player"))
+        assert(TTP.IsTalorianSummoned() == true, "34.4a: IsTalorianSummoned must trust ASMSG_PRIMERET near[2]==1 even when Blizzard isCurrent is nil!")
+        assert(TTP.IsKladboshaSummoned() == false, "34.4b: IsKladboshaSummoned must report false when ASMSG_PRIMERET near[3]==0!")
+
+        -- 34.5: PLAYER_REGEN_ENABLED must NOT call CallCompanion synchronously (no combat-exit GCD spam!)
+        callLog = {}
+        _G._FireEvent("PLAYER_REGEN_ENABLED")
+        assert(#callLog == 0, "34.5a: PLAYER_REGEN_ENABLED must never fire synchronous CallCompanion! got=" .. tostring(#callLog))
+        assert(TTP.SummonKladboshaIfNeeded(true) == false and #callLog == 0,
+            "34.5b: Combat defer must hold auto-summon for 1.8s after combat ends!")
+
+        -- 34.6: GCD active blocks Kladbosha auto-summon even after defer expires
+        fakeNow = 120.0
+        gcdActive = true
+        assert(TTP.SummonKladboshaIfNeeded(true) == false and #callLog == 0,
+            "34.6: Active GCD (61304) must block CallCompanion to prevent 'Способность пока недоступна.'!")
+
+        -- 34.7: Once GCD is clear, Talorian stays silent (already near[2]==1) and Kladbosha (idx 2, spell 92026) summons ONCE!
+        gcdActive = false
+        assert(TalorianTP_SummonIfNeeded(true) == true and #callLog == 0,
+            "34.7a: Already-summoned Talorian must trigger 0 CallCompanion calls!")
+        assert(TTP.SummonKladboshaIfNeeded(true) == true and #callLog == 1 and callLog[1].idx == 2,
+            "34.7b: Kladbosha auto-summon must call CallCompanion('CRITTER', 2) cleanly! got=" .. tostring(#callLog))
+
+        -- 34.8: Immediate retry is blocked by 6s cooldown; UI_ERROR_MESSAGE triggers 15s error backoff
+        assert(TTP.SummonKladboshaIfNeeded(true) == false and #callLog == 1,
+            "34.8a: 6s cooldown must block immediate second Kladbosha call!")
+        fakeNow = 120.2
+        _G._FireEvent("UI_ERROR_MESSAGE", "Способность пока недоступна.")
+        fakeNow = 128.0
+        assert(TTP.SummonKladboshaIfNeeded(true) == false and #callLog == 1,
+            "34.8b: 15s UI_ERROR_MESSAGE backoff must suppress retries until t >= 135.2!")
+
+        -- 34.9: After server confirms near[3]==1, IsKladboshaSummoned() returns true and 0 calls happen even after backoff expires
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PRIMERET", "4\t1\t0\t2\t1\t0\t1\t1\t1\t1\t1", "WHISPER", UnitName("player"))
+        fakeNow = 150.0
+        assert(TTP.IsKladboshaSummoned() == true, "34.9a: ASMSG_PRIMERET near[3]==1 must mark Kladbosha summoned!")
+        assert(TTP.SummonKladboshaIfNeeded(true) == true and #callLog == 1,
+            "34.9b: Summoned Kladbosha must trigger 0 CallCompanion calls!")
+        ''')
+
+    print("SUITE 34 COMPANION ANTI-SPAM, MORKEL COST & XP: PASSED (include_talorian=" + str(include_talorian) + ")")
+
+
+def run_suite_35_valdris_refund_and_ah_suffixes():
+    """Suite 35:
+    (1) Valdris auto-upgrade skips items with an active vendor refund timer (tooltip & server status==26)
+        and automatically unlocks them once the timer disappears.
+    (2) Auction House scanner & auto-buy properly parse, price, warm, deduplicate, and buy
+        green random-suffix items (positive ItemRandomProperties AND negative ItemRandomSuffix like
+        'со знаком духа' / 'с меткой победителя')."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
+               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+        lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
+
+    lua.execute(r'''
+    local AP = AttuneParser
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    _G._FireEvent("PLAYER_LOGIN")
+
+    -- =========================================================================
+    -- PART A: Valdris vendor refund timer check (tooltip + status 26 + expiry)
+    -- =========================================================================
+    local fakeNow = 500.0
+    _G.GetTime = function() return fakeNow end
+    _G.InCombatLockdown = function() return false end
+    _G.UnitAffectingCombat = function() return false end
+    _G.UnitIsDeadOrGhost = function() return false end
+
+    local refundActive = true
+    local bagItems = {
+        [1] = { eid = 40684, link = "|cffa335ee|Hitem:40684:0:0:0:0:0:0:0|h[Солнечные часы изгнанника]|h|r", name = "Солнечные часы изгнанника" },
+        [2] = { eid = 40685, link = "|cffa335ee|Hitem:40685:0:0:0:0:0:0:0|h[Обычный тринкет без возврата]|h|r", name = "Обычный тринкет без возврата" },
+    }
+    _G.GetContainerNumSlots = function(b) return (b == 0) and 2 or 0 end
+    _G.GetContainerItemLink = function(b, s)
+        if b == 0 and bagItems[s] then return bagItems[s].link end
+        return nil
+    end
+    _G.GetContainerItemInfo = function(b, s)
+        if b == 0 and bagItems[s] then return "ic_trinket", 1, false, 4, false, false, bagItems[s].link end
+        return nil
+    end
+    _G.GetItemInfo = function(q)
+        local eid = tonumber(tostring(q or ""):match("item:(%d+)")) or tonumber(q)
+        if eid == 40684 then return "Солнечные часы изгнанника", bagItems[1].link, 4, 200, 80, "Доспехи", "Разное", 1, "INVTYPE_TRINKET", "ic_t1" end
+        if eid == 40685 then return "Обычный тринкет без возврата", bagItems[2].link, 4, 200, 80, "Доспехи", "Разное", 1, "INVTYPE_TRINKET", "ic_t2" end
+        return nil
+    end
+    _G.CustomAttuneItemStatus = function(eid, tier, sfx)
+        if eid == 40684 or eid == 40685 then
+            return (tier == 0), false, nil, true
+        end
+        return false, false, nil, false
+    end
+
+    -- Hook refund tooltip SetBagItem on the created AP_ValdrisRefundScanTip
+    local origCreateFrame = _G.CreateFrame
+    _G.CreateFrame = function(ft, nm, parent, tmpl)
+        local fr = origCreateFrame(ft, nm, parent, tmpl)
+        if nm == "AP_ValdrisRefundScanTip" then
+            fr.SetBagItem = function(self, bag, slot)
+                self.lines = {}
+                if bag == 0 and slot == 1 and refundActive then
+                    self.lines = {
+                        "Солнечные часы изгнанника",
+                        "Предмет можно вернуть торговцу в течение 39 мин и получить |cffff333350%|r от его стоимости. Токены возврату не подлежат.",
+                        "Поглощен: 100%",
+                    }
+                else
+                    self.lines = { "Обычный предмет", "Поглощен: 100%" }
+                end
+            end
+            fr.NumLines = function(self) return #(self.lines or {}) end
+        end
+        return fr
+    end
+
+    -- 35.1: Item 40684 (39 min refund timer) MUST be excluded from GetValdrisCandidates & marked in Picker
+    local isRef1, remSec1, lbl1 = AP:GetItemRefundRemaining(0, 1, nil, bagItems[1].link, 40684)
+    assert(isRef1 == true and remSec1 == 39 * 60 and lbl1 == "39м",
+        "35.1a: Refund scanner must detect 39 min vendor refund timer! got=" .. tostring(isRef1) .. "," .. tostring(remSec1) .. "," .. tostring(lbl1))
+    local cands1, total1 = AP:GetValdrisCandidates(3)
+    assert(#cands1 == 1 and total1 == 1 and cands1[1].eid == 40685,
+        "35.1b: Valdris auto-upgrade candidates must exclude refundable item 40684 and keep 40685! got=" .. tostring(#cands1) .. " first=" .. tostring(cands1[1] and cands1[1].eid))
+    local pickItems = AP:GetValdrisPickerItems("bags")
+    local p40684 = nil
+    for _, it in ipairs(pickItems) do if it.eid == 40684 then p40684 = it; break end end
+    assert(p40684 and p40684.statusKey == "refund_timer" and p40684.statusTag:find("39м", 1, true),
+        "35.1c: Valdris picker must show 'Возврат (39м)' tag for refundable item! got=" .. tostring(p40684 and p40684.statusTag))
+
+    -- 35.2: Manual PickBagItemForValdris must also reject refundable item
+    _G.ItemProgressFrame = origCreateFrame("Frame", "ItemProgressFrame", UIParent)
+    _G.ItemProgressFrame:Show()
+    local okPick, errPick = AP:PickBagItemForValdris(0, 1)
+    assert(okPick == false and tostring(errPick):find("возврат", 1, true),
+        "35.2: PickBagItemForValdris must block refundable item with clear message! got=" .. tostring(errPick))
+
+    -- 35.3: Once refund timer expires on tooltip (and cache check window passes), 40684 unlocks automatically!
+    refundActive = false
+    fakeNow = fakeNow + 20.0
+    local isRef2 = AP:GetItemRefundRemaining(0, 1, nil, bagItems[1].link, 40684)
+    assert(isRef2 == false, "35.3a: Expired refund timer must automatically unlock item!")
+    local cands2, total2 = AP:GetValdrisCandidates(3)
+    assert(#cands2 == 2 and total2 == 2,
+        "35.3b: Both 40684 and 40685 must become eligible once refund timer expires! got=" .. tostring(#cands2))
+
+    -- 35.4: Server status == 26 (ASMSG_IPROG_INFO) must skip item temporarily without saving to permanent valdrisKnownSkip
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:1:777:40684:0:0:1:0:26", "WHISPER", UnitName("player"))
+    assert(not (AttuneParserDB.valdrisKnownSkip and AttuneParserDB.valdrisKnownSkip[40684]),
+        "35.4a: status==26 is temporary and must NOT be saved in permanent valdrisKnownSkip!")
+    local isRefSrv = AP:GetItemRefundRemaining(0, 1, nil, bagItems[1].link, 40684)
+    assert(isRefSrv == true, "35.4b: status==26 from server must mark slot temporarily refund-blocked!")
+    _G.ItemProgressFrame:Hide()
+    _G.CreateFrame = origCreateFrame
+
+    -- =========================================================================
+    -- PART B: Auction House green random-suffix items (positive & negative randProp)
+    -- =========================================================================
+    local cachedGreens = {}
+    local warmRequested = {}
+    local sentAH = {}
+    _G.UnitClass = function() return "Паладин", "PALADIN" end
+    _G.GetMoney = function() return 5000 * 10000 end -- 5000g
+    _G.SendAddonMessage = function(p, m, ch)
+        table.insert(sentAH, { p = p, m = m, ch = ch })
+    end
+    _G.PrimeAuctionHouseFrame = origCreateFrame("Frame", "PrimeAuctionHouseFrame", UIParent)
+    _G.PrimeAuctionHouseFrame:Show()
+    _G.PrimeAH = {
+        serverOk = true,
+        frame = _G.PrimeAuctionHouseFrame,
+        panels = {},
+        CacheItem = function(entry)
+            warmRequested[entry] = true
+            cachedGreens[entry] = true
+        end,
+    }
+    -- Simulate real 3.3.5a client behavior:
+    --   Item 99501 (randProp = +601 "со знаком духа"): uncached initially -> warms -> returns stats!
+    --   Item 99502 (randProp = -39  "с меткой победителя"): negative ItemRandomSuffix!
+    --     GetItemStats returns 0 if uniqueId == 0, and real stats (>0) ONLY when uniqueId > 0!
+    --   Also pre-populate a poisoned 0-stat entry in AttuneParserDB.seenSuffixes[99502][-39] to test auto-repair!
+    AttuneParserDB.seenSuffixes = AttuneParserDB.seenSuffixes or {}
+    AttuneParserDB.seenSuffixes[99502] = { [-39] = { stats = {}, coreSum = 0 } }
+    cachedGreens[99502] = true -- already cached, negative randProp
+    cachedGreens[99501] = false -- NOT cached during initial scan!
+
+    _G.GetItemInfo = function(q)
+        local s = tostring(q or "")
+        local eid = tonumber(s:match("item:(%d+)")) or tonumber(q)
+        local rp = tonumber(s:match("item:%d+:%-?%d*:%-?%d*:%-?%d*:%-?%d*:%-?%d*:(%-?%d+)")) or 0
+        if eid == 99501 and cachedGreens[99501] then
+            local nm = (rp == 601) and "Латы рыцаря со знаком духа" or "Латы рыцаря"
+            return nm, "|cff1eff00|H" .. (s:find("item:", 1, true) and s or ("item:99501:0:0:0:0:0:" .. rp .. ":0")) .. "|h[" .. nm .. "]|h|r",
+                2, 65, 60, "Доспехи", "Латы", 1, "INVTYPE_CHEST", "ic_green1"
+        end
+        if eid == 99502 and cachedGreens[99502] then
+            local nm = (rp == -39) and "Кираса стража с меткой победителя"
+                or ((rp == -40) and "Кираса стража с меткой медведя" or "Кираса стража")
+            return nm, "|cff1eff00|H" .. (s:find("item:", 1, true) and s or ("item:99502:0:0:0:0:0:" .. rp .. ":0")) .. "|h[" .. nm .. "]|h|r",
+                2, 162, 72, "Доспехи", "Латы", 1, "INVTYPE_CHEST", "ic_green2"
+        end
+        return nil
+    end
+    _G.GetItemStats = function(link)
+        local s = tostring(link or "")
+        local eid = tonumber(s:match("item:(%d+)")) or 0
+        local rp = tonumber(s:match("item:%d+:%-?%d*:%-?%d*:%-?%d*:%-?%d*:%-?%d*:(%-?%d+)")) or 0
+        local uid = tonumber(s:match("item:%d+:%-?%d*:%-?%d*:%-?%d*:%-?%d*:%-?%d*:%-?%d+:(%-?%d+)")) or 0
+        if eid == 99501 and rp == 601 and cachedGreens[99501] then
+            return { ITEM_MOD_SPIRIT_SHORT = 25, ITEM_MOD_STAMINA_SHORT = 20 }
+        end
+        if eid == 99502 and rp == -39 and cachedGreens[99502] then
+            -- Realistic 3.3.5a ItemRandomSuffix behavior: uid==0 yields ZERO stats, uid>0 yields real stats!
+            if uid <= 0 then return {} end
+            local strVal = math.floor(uid * 0.52)
+            local staVal = math.floor(uid * 0.52)
+            return { ITEM_MOD_STRENGTH_SHORT = strVal, ITEM_MOD_STAMINA_SHORT = staVal }
+        end
+        if eid == 99502 and rp == -40 and cachedGreens[99502] then
+            if uid <= 0 then return {} end
+            return { ITEM_MOD_STAMINA_SHORT = math.floor(uid * 0.60), ITEM_MOD_STRENGTH_SHORT = math.floor(uid * 0.45) }
+        end
+        return {}
+    end
+    -- Simulate real Custom_Attune.lua CustomAttuneItemStatus: returns attun=false when GetItemInfo(eid)==nil!
+    _G.CustomAttuneItemStatus = function(eid, tier, sfx)
+        local nm, _, q, _, _, _, _, _, eq = GetItemInfo(eid)
+        if not nm or not eq or eq == "" then
+            return false, false, nil, false
+        end
+        return false, false, nil, true
+    end
+    -- Player already owns 99502 with suffix -40 in bag (must NOT block 99502 with suffix -39!)
+    _G.GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end
+    _G.GetContainerItemLink = function(b, s)
+        if b == 0 and s == 1 then return "|cff1eff00|Hitem:99502:0:0:0:0:0:-40:110|h[Кираса стража с меткой медведя]|h|r" end
+        return nil
+    end
+    _G.GetItemCount = function(eid) return (eid == 99502) and 1 or 0 end
+
+    -- 35.5: Negative randProp (-39) MUST estimate suffixFactor, repair poisoned 0-stat cache, and NOT be falsely flagged owned!
+    AP:SetSetting("aucMaxPriceGold", 100)
+    AP:SetSetting("aucMaxPerStatGold", 5)
+    AP:SetSetting("aucSkipOwned", true)
+    local candNeg = AP:BuildAuctionCandidate(99502, -39, 150000, 1, false, "Кираса стража с меткой победителя", 2, { ilvl = 162 })
+    assert(candNeg ~= nil, "35.5a: Negative ItemRandomSuffix green item (-39) must NOT be dropped!")
+    assert((candNeg.coreStatsSum or 0) > 50 and (candNeg.gainNowStats or 0) >= 10,
+        "35.5b: Negative suffix item must compute real stats (repairing poisoned 0-cache)! got core=" .. tostring(candNeg.coreStatsSum) .. " gain=" .. tostring(candNeg.gainNowStats))
+    assert(candNeg.isOwned == false and candNeg.ownedWhere == nil,
+        "35.5c: Owning suffix -40 must NOT falsely mark suffix -39 as owned! got=" .. tostring(candNeg.ownedWhere))
+    assert(candNeg.dedupKey == "99502:-39", "35.5d: dedupKey must include randProp! got=" .. tostring(candNeg.dedupKey))
+    assert(candNeg.name:find("победителя", 1, true), "35.5e: Candidate name must keep full suffix! got=" .. tostring(candNeg.name))
+    local okBuyNeg, codeNeg = AP:EvaluateAuctionAutoBuy(candNeg, AP.aucEngine.GetAutoBuyOpts())
+    assert(okBuyNeg == true, "35.5f: Negative suffix green item must pass EvaluateAuctionAutoBuy! code=" .. tostring(codeNeg))
+
+    -- 35.6: Owning suffix -40 MUST still mark suffix -40 itself as owned!
+    local candOwnedSfx = AP:BuildAuctionCandidate(99502, -40, 150000, 1, false, "Кираса стража с меткой медведя", 2, { ilvl = 162 })
+    assert(candOwnedSfx and candOwnedSfx.isOwned == true and candOwnedSfx.ownedWhere == "Сумки",
+        "35.6: Exact owned suffix -40 must still be detected as owned!")
+
+    -- 35.7: Uncached green item (99501, randProp=+601 "со знаком духа") MUST survive CanHeroAbsorb, warm via CacheItem, and pass auto-buy after warm!
+    local candUncached = AP:BuildAuctionCandidate(99501, 601, 100000, 1, false, "Латы рыцаря со знаком духа", 2, { ilvl = 65 })
+    assert(candUncached ~= nil, "35.7a: Uncached green suffix item must NOT be killed by CustomAttuneItemStatus cache-miss attun==false!")
+    assert(candUncached.name == "Латы рыцаря со знаком духа" and candUncached.dedupKey == "99501:601",
+        "35.7b: Uncached green suffix item must preserve server name & dedupKey!")
+
+    -- Full 4-pass scan simulation returning both 99501 (uncached) and 99502 (-39)
+    assert(AP:StartAuctionScan() == true, "35.7c: StartAuctionScan must start")
+    for p = 1, 4 do
+        fakeNow = fakeNow + 0.4
+        _G._TickAll(0.4)
+        local lastSent = sentAH[#sentAH]
+        assert(lastSent and lastSent.p == "ACMSG_AH_SEARCH", "35.7d: Expected ACMSG_AH_SEARCH pass " .. p)
+        local seq = tonumber(lastSent.m:match("^(%d+)\t"))
+        if p == 3 then
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR",
+                seq .. "\t99501\t601\t100000\t1\t0\t2\t60\t65\t4\t0\tЛаты рыцаря со знаком духа",
+                "WHISPER", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR",
+                seq .. "\t99502\t-39\t150000\t1\t0\t2\t72\t162\t4\t0\tКираса стража с меткой победителя",
+                "WHISPER", UnitName("player"))
+        end
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SE", seq .. "\t2\t2\tok", "WHISPER", UnitName("player"))
+    end
+    assert(warmRequested[99501] == true, "35.7e: Scan completion must automatically warm uncached green item 99501!")
+    -- Advance 0.8s so scheduled warm rebuild fires and populates real stats for 99501!
+    fakeNow = fakeNow + 0.8
+    _G._TickAll(0.8)
+    local eligAfterWarm = AP:GetAuctionAutoBuyPreview()
+    local found99501, found99502 = nil, nil
+    for _, c in ipairs(eligAfterWarm) do
+        if c.itemId == 99501 and c.randProp == 601 then found99501 = c end
+        if c.itemId == 99502 and c.randProp == -39 then found99502 = c end
+    end
+    assert(found99501 and (found99501.gainNowStats or 0) == 9,
+        "35.7f: After cache warm, 99501 ('со знаком духа', 45 stats -> 20% = +9) must be eligible for auto-buy! got=" .. tostring(found99501 and found99501.gainNowStats))
+    assert(found99502 and (found99502.gainNowStats or 0) >= 10,
+        "35.7g: 99502 ('с меткой победителя', -39) must be eligible for auto-buy! got=" .. tostring(found99502 and found99502.gainNowStats))
+
+    -- 35.8: Live Auto-Buy step (ASMSG_AH_IT with exact server lot.suffix=120) must upgrade estimated stats to exact server stats and send BID!
+    assert(AP:StartAuctionAutoBuy() == true, "35.8a: StartAuctionAutoBuy must start for green suffix items")
+    fakeNow = fakeNow + 0.4
+    _G._TickAll(0.4)
+    local lastItReq = sentAH[#sentAH]
+    assert(lastItReq and lastItReq.p == "ACMSG_AH_ITEMS", "35.8b: Expected ACMSG_AH_ITEMS")
+    local itSeq = tonumber(lastItReq.m:match("^(%d+)\t"))
+    local reqEntry = tonumber(lastItReq.m:match("^%d+\t(%d+)\t"))
+    local reqRp = tonumber(lastItReq.m:match("^%d+\t%d+\t(%-?%d+)"))
+    local lotPrice = (reqEntry == 99501) and 100000 or 150000
+    local lotSuffix = (reqEntry == 99502) and 120 or 0
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IT",
+        itSeq .. "\t88001\t1\t0\t" .. lotPrice .. "\t" .. lotPrice .. "\t4\t0\t" .. reqRp .. "\t" .. lotSuffix .. "\t0",
+        "WHISPER", UnitName("player"))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IE", itSeq .. "\t1\t1\tok", "WHISPER", UnitName("player"))
+    fakeNow = fakeNow + 0.4
+    _G._TickAll(0.4)
+    local bidMsg = sentAH[#sentAH]
+    assert(bidMsg and bidMsg.p == "ACMSG_AH_BID" and bidMsg.m == ("88001\t" .. lotPrice),
+        "35.8c: Live auto-buy must send ACMSG_AH_BID for green random-suffix lot! got=" .. tostring(bidMsg and bidMsg.p) .. " " .. tostring(bidMsg and bidMsg.m))
+
+    -- 35.9: Automatic priority sorting: missing items bubble UP, owned/bought/skipped sink to BOTTOM in all sort modes!
+    -- Confirm the live BID succeeded for reqEntry (99501 or 99502:-39)
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_R", "BID\t1\tВы купили предмет.", "WHISPER", UnitName("player"))
+    AP:StopAuctionEngine("test done", true)
+    -- Inject a super-cheap owned item (99502:-40 at 1g, higher stats) + a super-cheap skipped missing item into scanResults
+    local ownedCheap = AP:BuildAuctionCandidate(99502, -40, 10000, 1, false, "Кираса стража с меткой медведя", 2, { ilvl = 162 })
+    assert(ownedCheap and ownedCheap.isOwned == true, "35.9a: Owned cheap item must be built")
+    ownedCheap.gainNowStats = 999
+    ownedCheap.goldPerStat = 0.001
+    table.insert(AP.aucEngine.scanResults, 1, ownedCheap)
+    local boughtKey = reqEntry .. ":" .. reqRp
+    local otherKey = (reqEntry == 99501) and "99502:-39" or "99501:601"
+    for _, mode in ipairs({ "gps", "price", "stats" }) do
+        AP:SetSetting("aucSortBy", mode)
+        local ordered = AP:GetActiveAuctionCandidates()
+        assert(#ordered == 3, "35.9b: Expected 3 scan items for mode=" .. mode .. ", got=" .. tostring(#ordered))
+        assert(ordered[1].dedupKey == otherKey,
+            "35.9c (" .. mode .. "): Unbought/unowned missing item (" .. otherKey .. ") MUST bubble to #1! got=" .. tostring(ordered[1].dedupKey))
+        assert(ordered[2].dedupKey == "99502:-40",
+            "35.9d (" .. mode .. "): Already-owned [Есть] item MUST sink below missing items despite 1g price & +999 stats! got=" .. tostring(ordered[2].dedupKey))
+        assert(ordered[3].dedupKey == boughtKey,
+            "35.9e (" .. mode .. "): Just-bought [Купл.] item (" .. boughtKey .. ") MUST sink to the very bottom! got=" .. tostring(ordered[3].dedupKey))
+    end
+    -- Verify AP_AuctionFrame UI reflects the new top item immediately after refresh!
+    AP:SetSetting("aucSortBy", "gps")
+    AP:RefreshAuctionHelper()
+    local af = _G.AP_AuctionFrame
+    if af and af:IsShown() and af.rows and af.rows[1] and af.rows[1]._it then
+        assert(af.rows[1]._it.dedupKey == otherKey,
+            "35.9f: AP_AuctionFrame row #1 must display the next missing item, not the bought one! got=" .. tostring(af.rows[1]._it.dedupKey))
+    end
+    -- Verify right-click skip immediately sinks the remaining missing item below unskipped missing items
+    AP:ToggleAuctionSessionSkip(AP:GetActiveAuctionCandidates()[1])
+    local skippedItem = AP:GetActiveAuctionCandidates()[1]
+    assert(skippedItem and AP.aucEngine.sessionSkipped[skippedItem.dedupKey] == true,
+        "35.9g: Skipped item sits above [Есть]/[Купл.] when no unskipped missing items remain")
+    -- Reset session restores bought item to top (unowned) while [Есть] stays at the bottom!
+    AP:ResetAuctionSession()
+    local afterReset = AP:GetActiveAuctionCandidates()
+    assert(afterReset[#afterReset].dedupKey == "99502:-40",
+        "35.9h: After session reset, already-owned [Есть] item MUST stay at the bottom! got=" .. tostring(afterReset[#afterReset].dedupKey))
+
+    _G.PrimeAuctionHouseFrame:Hide()
+    ''')
+
+    print("SUITE 35 VALDRIS REFUND TIMER & AH GREEN SUFFIXES: PASSED")
+
+
+def run_suite_36_ibput_refund_and_valdris_perf():
+    """Suite 36:
+    (1) ItemBank Auto-Put skips vendor-refundable & raid-tradeable items (eliminates UIErrorsFrame + error sound spam)
+        and backs off properly on server rejection (no 30s spam loop).
+    (2) Valdris Auto-Upgrader bugfixes & speed-ups: full-bag relocation without 2.5s freeze, smart st=13 rule vs
+        zero-stock blocking, st=25 handling, ItemBank 160ms throttle spacing & transient retry, adaptive margin
+        recovery, and zero candidate rescans during OnUpdate button countdown."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
+               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+        lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
+
+    lua.execute(r'''
+    local AP = AttuneParser
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    _G._FireEvent("PLAYER_LOGIN")
+
+    local fakeNow = 1000.0
+    local inCombat = false
+    local sentAddon = {}
+    local sentSrv = {}
+    _G.GetTime = function() return fakeNow end
+    _G.InCombatLockdown = function() return inCombat end
+    _G.UnitAffectingCombat = function() return inCombat end
+    _G.UnitIsDeadOrGhost = function() return false end
+    _G.CursorHasItem = function() return false end
+    _G.SendAddonMessage = function(p, m, ch)
+        table.insert(sentAddon, { p = p, m = m, ch = ch })
+    end
+    _G.SendServerMessage = function(p, m)
+        table.insert(sentSrv, { p = p, m = m })
+    end
+
+    -- =========================================================================
+    -- PART A: ItemBank Auto-Put vendor refund & raid-trade lock guard (NO SPAM)
+    -- =========================================================================
+    local bagA = {
+        [0] = {
+            [1] = "|cffa335ee|Hitem:40684:0:0:0:0:0:0:0|h[Возвратный тринкет]|h|r",
+            [2] = "|cffa335ee|Hitem:40686:0:0:0:0:0:0:0|h[Рейдовый шлем с обменом]|h|r",
+            [3] = "|cffa335ee|Hitem:40687:0:0:0:0:0:0:0|h[Обычный пояс без таймера]|h|r",
+        },
+    }
+    _G.GetContainerNumSlots = function(b) return (b == 0) and 4 or 0 end
+    _G.GetContainerItemLink = function(b, s) return bagA[b] and bagA[b][s] end
+    _G.GetContainerItemInfo = function(b, s)
+        if bagA[b] and bagA[b][s] then return "ic_gear", 1, false, 4, false, false, bagA[b][s] end
+        return nil
+    end
+    _G.GetItemInfo = function(q)
+        local eid = tonumber(tostring(q or ""):match("item:(%d+)")) or tonumber(q)
+        if eid == 40684 then return "Возвратный тринкет", bagA[0][1], 4, 200, 80, "Доспехи", "Разное", 1, "INVTYPE_TRINKET", "ic1" end
+        if eid == 40686 then return "Рейдовый шлем с обменом", bagA[0][2], 4, 251, 80, "Доспехи", "Латы", 1, "INVTYPE_HEAD", "ic2" end
+        if eid == 40687 then return "Обычный пояс без таймера", bagA[0][3], 4, 251, 80, "Доспехи", "Латы", 1, "INVTYPE_WAIST", "ic3" end
+        if eid == 66001 then return "Эпик 277 дорогой", "|cffa335ee|Hitem:66001:0:0:0:0:0:0:0|h[Эпик 277 дорогой]|h|r", 4, 277, 80, "Доспехи", "Латы", 1, "INVTYPE_CHEST", "ic4" end
+        if eid == 66002 then return "Дешевый синий 200", "|cff0070dd|Hitem:66002:0:0:0:0:0:0:0|h[Дешевый синий 200]|h|r", 3, 200, 80, "Доспехи", "Латы", 1, "INVTYPE_WRIST", "ic5" end
+        if eid == 66003 then return "Релокейт наручи", "|cffa335ee|Hitem:66003:0:0:0:0:0:0:0|h[Релокейт наручи]|h|r", 4, 245, 80, "Доспехи", "Латы", 1, "INVTYPE_WRIST", "ic6" end
+        if eid == 66004 then return "Уже поглощен 25", "|cffa335ee|Hitem:66004:0:0:0:0:0:0:0|h[Уже поглощен 25]|h|r", 4, 245, 80, "Доспехи", "Латы", 1, "INVTYPE_FEET", "ic7" end
+        return nil
+    end
+    _G.CustomAttuneItemStatus = function(eid, tier, sfx)
+        if eid == 40684 or eid == 40686 or eid == 40687 then
+            return false, false, 0, true -- unabsorbed -> eligible for ibAutoPut unabsorbed mode!
+        end
+        if eid >= 66001 and eid <= 66004 then
+            return (tier == 0), false, (tier == 0 and 100 or 0), true
+        end
+        return false, false, nil, false
+    end
+
+    local origCF = _G.CreateFrame
+    local partATipActive = true
+    _G.CreateFrame = function(ft, nm, parent, tmpl)
+        local fr = origCF(ft, nm, parent, tmpl)
+        if nm == "AP_ValdrisRefundScanTip" then
+            fr.SetBagItem = function(self, bag, slot)
+                self.lines = {}
+                if partATipActive and bag == 0 and slot == 1 then
+                    self.lines = { "Возвратный тринкет", "Персональный предмет", "Предмет можно вернуть торговцу в течение 39 мин и получить 50% от его стоимости." }
+                elseif partATipActive and bag == 0 and slot == 2 then
+                    self.lines = { "Рейдовый шлем с обменом", "Персональный предмет", "Вы можете передать этот предмет игрокам, участвовавшим в его получении, в течение 1 ч 45 мин." }
+                else
+                    self.lines = { "Обычный предмет", "Персональный предмет" }
+                end
+            end
+            fr.NumLines = function(self) return #(self.lines or {}) end
+        end
+        return fr
+    end
+
+    -- 36.1: Auto-Put MUST skip both vendor-refundable (0:1) & raid-tradeable (0:2) and deposit ONLY 0:3!
+    AP:SetSetting("ibAutoPutMode", "unabsorbed")
+    AP:SetItemBankAutoPut(true)
+    sentAddon = {}
+    local okP1, rP1, cP1 = AP:RunItemBankAutoPut(false)
+    assert(okP1 == true and rP1 == "put" and cP1.eid == 40687,
+        "36.1a: Auto-Put must skip refundable/tradeable items and put ONLY 40687! got=" .. tostring(cP1 and cP1.eid))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tput", "WHISPER", UnitName("player"))
+    bagA[0][3] = nil
+    fakeNow = fakeNow + 5.0
+    local nBefore = #sentAddon
+    local okP2, rP2 = AP:RunItemBankAutoPut(false)
+    assert(okP2 == false and rP2 == "no_candidates" and #sentAddon == nBefore,
+        "36.1b: Auto-Put must send ZERO ACMSG_IB_PUT packets for refundable/tradeable items! got=" .. tostring(rP2))
+    local okMan, rMan = AP:RunItemBankAutoPut(true)
+    assert(okMan == false and tostring(rMan):find("возврат/обмен: 2", 1, true),
+        "36.1c: Manual Auto-Put status must report 2 skipped timed items! got=" .. tostring(rMan))
+
+    -- 36.2: Server fallback (e.g., if sent during combat when tooltip scan was skipped): MUST NOT spam again after 35s!
+    inCombat = true
+    bagA[0][3] = "|cffa335ee|Hitem:40687:0:0:0:0:0:0:0|h[Обычный пояс без таймера]|h|r"
+    fakeNow = fakeNow + 5.0
+    local okC1 = AP:RunItemBankAutoPut(false)
+    assert(okC1 == true, "36.2a: Put attempt during combat")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "5\tПредмет ещё можно вернуть торговцу - сначала дождитесь окончания срока возврата.", "WHISPER", UnitName("player"))
+    fakeNow = fakeNow + 35.0 -- > old 30s timeout!
+    local nBefore35 = #sentAddon
+    local okC2 = AP:RunItemBankAutoPut(false)
+    assert(okC2 == false and #sentAddon == nBefore35,
+        "36.2b: Server refund rejection MUST back off >= 180s (must NOT re-spam after 35s)!")
+    inCombat = false
+    partATipActive = false
+    AP:SetItemBankAutoPut(false)
+    _G.CreateFrame = origCF
+
+    -- =========================================================================
+    -- PART B: Valdris Auto-Upgrader bugfixes & speed-ups
+    -- =========================================================================
+    local bagV = {
+        [0] = {
+            [1] = "|cffa335ee|Hitem:66001:0:0:0:0:0:0:0|h[Эпик 277 дорогой]|h|r",
+            [2] = "|cff0070dd|Hitem:66002:0:0:0:0:0:0:0|h[Дешевый синий 200]|h|r",
+            [3] = "|cffa335ee|Hitem:66004:0:0:0:0:0:0:0|h[Уже поглощен 25]|h|r",
+        },
+        [1] = {},
+    }
+    _G.GetContainerNumSlots = function(b) return (b == 0 or b == 1) and 4 or 0 end
+    _G.GetContainerItemLink = function(b, s) return bagV[b] and bagV[b][s] end
+    _G.GetContainerItemInfo = function(b, s)
+        if bagV[b] and bagV[b][s] then return "ic_gear", 1, false, 4, false, false, bagV[b][s] end
+        return nil
+    end
+    AP.forgeBag = { [0] = { [1] = 0, [2] = 0, [3] = 0 }, [1] = {} }
+    _G.PRIME_ItemBank = { items = {}, cap = 400 }
+    local ipf = origCF("Frame", "ItemProgressFrame", UIParent)
+    ipf:Show()
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_HELLO", "2:3:3000:120:1:1:1", "WHISPER", UnitName("player"))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_OPEN", "1", "WHISPER", UnitName("player"))
+
+    -- 36.3: Smart st==13 with have > 0 (500/800) blocks rule 101 ONLY, NOT tier 1 -> cheaper 66002 STILL upgrades!
+    --       And st==25 skips 66004 cleanly via absorbedMaxSession!
+    sentSrv = {}
+    local okStart = AP:StartValdrisAutoUpgrade()
+    assert(okStart == true and sentSrv[#sentSrv].p == "ACMSG_IPROG_QUERY" and sentSrv[#sentSrv].m == "0:1",
+        "36.3a: Highest ilvl item 66001 (0:1) queried first")
+    -- Return st=13 with rule=101 and cost 70017,800,500 (have=500 > 0!)
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:1:1001:66001:0:0:1:101:13\t70017,800,500\tЭпик 277 дорогой", "WHISPER", UnitName("player"))
+    assert(not AP.serverSync.valdris.blockedByTier[1] and AP.serverSync.valdris.blockedRules[101] == true,
+        "36.3b: Partial-dust st=13 (have=500 > 0) must block rule 101 ONLY, NOT entire tier 1!")
+    fakeNow = fakeNow + 0.05
+    _G._TickAll(0.05)
+    -- Next item is 66004 (ilvl 245 at 0:3) -> returns st=25 (already fully absorbed) -> moves on to 66002 (0:2)!
+    assert(sentSrv[#sentSrv].p == "ACMSG_IPROG_QUERY" and sentSrv[#sentSrv].m == "0:3", "36.3c: Queries 66004 (0:3) next")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:3:1004:66004:0:0:1:102:25\t\tУже поглощен 25", "WHISPER", UnitName("player"))
+    assert(AP.serverSync.valdris.absorbedMaxSession["66004:0"] == true, "36.3d: st=25 must record absorbedMaxSession!")
+    fakeNow = fakeNow + 0.05
+    _G._TickAll(0.05)
+    -- Now cheaper 66002 (0:2) MUST be queried and upgraded!
+    assert(sentSrv[#sentSrv].p == "ACMSG_IPROG_QUERY" and sentSrv[#sentSrv].m == "0:2",
+        "36.3e: Cheaper tier-1 item 66002 (0:2) must still be queried when player has 500 dust! got=" .. tostring(sentSrv[#sentSrv].m))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:2:1002:66002:0:0:1:103:0\t70017,100,500\tДешевый синий 200", "WHISPER", UnitName("player"))
+    assert(sentSrv[#sentSrv].p == "ACMSG_IPROG_DO" and sentSrv[#sentSrv].m == "0:2:1002",
+        "36.3f: Cheaper item 66002 must immediately send ACMSG_IPROG_DO!")
+
+    -- 36.4: Full-bag relocation: server moves upgraded 66002 from 0:2 -> 1:4 while RESULT still cites 0:2 -> resolves in 0ms!
+    bagV[0][2] = nil
+    bagV[1][4] = "|cff0070dd|Hitem:66002:0:0:0:0:0:0:0|h[Дешевый синий 200]|h|r"
+    AP.serverSync.valdris.activeBankReturn = { entry = 66002, sfx = 0, bag = 0, slot = 2, link = bagV[1][4] }
+    fakeNow = fakeNow + 0.08
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "0:0:2:66002:0:1:2002\tГотово", "WHISPER", UnitName("player"))
+    assert(AP.serverSync.valdris.pendingRelocate == nil and AP.forgeBag[1][4] == 1,
+        "36.4a: Full-bag relocation must immediately find moved item at 1:4 & set forgeBag[1][4]=1 (zero 2.5s freeze)! got=" .. tostring(AP.forgeBag[1][4]))
+    assert(AP.serverSync.valdris.activeBankReturn and AP.serverSync.valdris.activeBankReturn.bag == 1 and AP.serverSync.valdris.activeBankReturn.slot == 4,
+        "36.4b: activeBankReturn must follow relocated slot 1:4!")
+    AP.serverSync.valdris.activeBankReturn = nil
+
+    -- 36.5: Zero candidate rescans during running OnUpdate countdown!
+    local candCalls = 0
+    local origGVC = AP.GetValdrisCandidates
+    AP.GetValdrisCandidates = function(self, ...)
+        candCalls = candCalls + 1
+        return origGVC(self, ...)
+    end
+    AP.serverSync.valdris.running = true
+    AP.serverSync.valdris.pending = false
+    AP.serverSync.valdris.lastBarUiAt = fakeNow - 1.0
+    fakeNow = fakeNow + 0.25
+    _G._TickAll(0.25)
+    AP.GetValdrisCandidates = origGVC
+    assert(candCalls == 0, "36.5: OnUpdate countdown refresh during Valdris running must perform ZERO GetValdrisCandidates rescans! got=" .. tostring(candCalls))
+
+    -- 36.6: ItemBank transient throttle error on pendingBankTake must NOT permanently skip bt.guid!
+    AP.serverSync.valdris.skip = {}
+    AP.serverSync.valdris.pendingBankTake = { guid = 99901, entry = 66003, forge = 0, retries = 0, at = fakeNow }
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "2\tСлишком часто, подождите.", "WHISPER", UnitName("player"))
+    assert(AP.serverSync.valdris.pendingBankTake == nil and not AP.serverSync.valdris.skip["ib:99901:0"],
+        "36.6: Transient ItemBank throttle error must NOT permanently skip ib:99901:0!")
+
+    AP:StopValdrisAutoUpgrade()
+    ipf:Hide()
+    ''')
+
+    print("SUITE 36 ITEMBANK LOCK GUARD & VALDRIS PERF/BUGFIXES: PASSED")
+
+
+def run_suite_37_autoequip_order_combat_and_perf(include_talorian=True):
+    """Suite 37:
+    (1) Auto-Equip order choice (sync / worst / best) across BOTH ItemBank and Bags + CycleItemBankEquipOrder.
+    (2) Post-combat Auto-Equip: combat sleep -> PLAYER_REGEN_ENABLED fast bag+IB equip (including settling UnitAffectingCombat),
+        casting guard + UNIT_SPELLCAST_STOP wakeup, smart PLAYER_EQUIPMENT_CHANGED (no 15s grace lockout when unabsorbed
+        item is equipped by stock AutoSwap, full 15s grace preserved when absorbed/empty).
+    (3) Performance & reliability fixes: BuildOwnedItemsIndex O(1) suffix lookup, IsStoreCacheBusy #134 guard,
+        ibAutoPut & ibSplit transient throttle retry without abort/60s ban, TalorianTP critter cache, IsFlying/SpellIsTargeting
+        guard, and autoPepeMerchant combat-exit restore."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
+               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+        lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
+    if include_talorian:
+        lua.execute(open(os.path.join(TALORIAN_DIR, "TalorianTP.lua"), encoding="utf-8").read())
+
+    lua.execute(r'''
+    local AP = AttuneParser
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    _G._FireEvent("PLAYER_LOGIN")
+
+    local fakeNow = 2000.0
+    local inCombatLock = false
+    local affectingCombat = false
+    local isCasting = false
+    local sentAddon = {}
+    local bagSwaps = {}
+    local equip = {}
+    local bags = { [0] = {} }
+    local picked = nil
+
+    _G.GetTime = function() return fakeNow end
+    _G.InCombatLockdown = function() return inCombatLock end
+    _G.UnitAffectingCombat = function() return affectingCombat end
+    _G.UnitCastingInfo = function() return isCasting and "Hearthstone" or nil end
+    _G.UnitChannelInfo = function() return nil end
+    _G.SpellIsTargeting = function() return false end
+    _G.UnitOnTaxi = function() return false end
+    _G.UnitIsDeadOrGhost = function() return false end
+    _G.UnitLevel = function() return 80 end
+    _G.SendAddonMessage = function(p, m, ch)
+        table.insert(sentAddon, { p = p, m = m, ch = ch })
+    end
+    _G.GetInventoryItemLink = function(u, slot) return equip[slot] end
+    _G.GetContainerNumSlots = function(b) return (b == 0) and 8 or 0 end
+    _G.GetContainerItemLink = function(b, s) return bags[b] and bags[b][s] end
+    _G.GetContainerItemInfo = function(b, s)
+        if bags[b] and bags[b][s] then return "ic", 1, false, 4, false, false, bags[b][s] end
+        return nil
+    end
+    _G.ClearCursor = function() picked = nil end
+    _G.CursorHasItem = function() return picked ~= nil end
+    _G.PickupContainerItem = function(b, s)
+        if bags[b] and bags[b][s] then
+            picked = { b = b, s = s, link = bags[b][s] }
+        end
+    end
+    _G.EquipCursorItem = function(invId)
+        if picked then
+            table.insert(bagSwaps, { invId = invId, link = picked.link })
+            equip[invId] = picked.link
+            bags[picked.b][picked.s] = nil
+            picked = nil
+        end
+    end
+
+    local ITEMS = {
+        [71001] = { name = "Зеленая шапка 180", q = 2, ilvl = 180, loc = "INVTYPE_HEAD", done = false },
+        [71002] = { name = "Эпическая шапка 264", q = 4, ilvl = 264, loc = "INVTYPE_HEAD", done = false },
+        [71003] = { name = "Синяя грудь 200", q = 3, ilvl = 200, loc = "INVTYPE_CHEST", done = false },
+        [71004] = { name = "Освоенный шлем БиС", q = 4, ilvl = 277, loc = "INVTYPE_HEAD", done = true },
+        [71005] = { name = "Кольцо с суффиксом", q = 2, ilvl = 175, loc = "INVTYPE_FINGER", done = false },
+    }
+    _G.GetItemInfo = function(q)
+        local eid = tonumber(tostring(q or ""):match("item:(%d+)")) or tonumber(q)
+        local m = eid and ITEMS[eid]
+        if not m then return nil end
+        return m.name, "|cffffffff|Hitem:" .. eid .. ":0:0:0:0:0:0:0|h[" .. m.name .. "]|h|r", m.q, m.ilvl, 80, "Доспехи", "Латы", 1, m.loc, "ic_" .. eid
+    end
+    _G.CustomAttuneItemStatus = function(eid, forge, sfx)
+        local m = ITEMS[eid]
+        if not m then return false, false, 0, true end
+        return m.done == true, false, m.done and 100 or 0, true
+    end
+
+    AP.autoSwap.groupMask = 31
+    AP.autoSwap.qualMask = 60
+    AP.autoSwap.orderWorst = false
+    AP.autoSwap.boeAllowed = false
+    AP:SetSetting("ibUseAAMask", false)
+    AP:SetSetting("ibEquipFromBags", true)
+    AP:SetSetting("ibAutoEquip", true)
+
+    -- 37.1: Order selector (worst vs best vs sync) compares BOTH Bags and ItemBank fairly!
+    -- Bag has Green 180 Head (71001), ItemBank has Epic 264 Head (71002)
+    _G.PRIME_ItemBank = {
+        cap = 500,
+        items = {
+            { guid = 91002, entry = 71002, forge = 0, suffix = 0, flags = 49, link = "item:71002:0:0:0:0:0:0:0" },
+        },
+    }
+    bags[0][1] = "|cff1eff00|Hitem:71001:0:0:0:0:0:0:0|h[Зеленая шапка 180]|h|r"
+
+    -- Under "worst" (overrides stock orderWorst=false!), Green 180 in BAG beats Epic 264 in IB!
+    local ow1, mode1 = AP:SetItemBankEquipOrder("worst")
+    assert(ow1 == true and mode1 == "worst", "37.1a: SetItemBankEquipOrder('worst') must set worst mode")
+    local ok1, r1, c1 = AP:RunItemBankAutoEquip(true)
+    assert(ok1 == true and r1 == "equipped_bag" and c1.entry == 71001,
+        "37.1b: Under 'worst' order, Green 180 bag item must equip before Epic 264 IB item! got=" .. tostring(r1) .. "/" .. tostring(c1 and c1.entry))
+
+    -- Reset and switch via CycleItemBankEquipOrder -> "best" (overrides stock orderWorst=true!)
+    equip = {}
+    bags[0][1] = "|cff1eff00|Hitem:71001:0:0:0:0:0:0:0|h[Зеленая шапка 180]|h|r"
+    AP.autoSwap.orderWorst = true
+    local ow2, mode2 = AP:CycleItemBankEquipOrder()
+    assert(ow2 == false and mode2 == "best", "37.1c: Cycle from worst must flip to best! got=" .. tostring(mode2))
+    sentAddon = {}
+    local ok2, r2, c2 = AP:RunItemBankAutoEquip(true)
+    assert(ok2 == true and r2 == "equipped" and c2.guid == 91002,
+        "37.1d: Under 'best' order, Epic 264 IB item must equip before Green 180 bag item! got=" .. tostring(r2) .. "/" .. tostring(c2 and c2.guid))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tequip", "WHISPER", UnitName("player"))
+
+    -- Reset to "sync": inherits stock AP.autoSwap.orderWorst (currently true -> worst)
+    local ow3, mode3 = AP:SetItemBankEquipOrder("sync")
+    assert(ow3 == true and mode3 == "sync", "37.1e: sync mode must inherit stock orderWorst=true")
+    -- One click from sync(worst) must immediately reverse to best!
+    local ow4, mode4 = AP:CycleItemBankEquipOrder()
+    assert(ow4 == false and mode4 == "best", "37.1f: Cycle from sync(worst) must reverse to best! got=" .. tostring(mode4))
+    AP:SetItemBankEquipOrder("sync")
+    AP.autoSwap.orderWorst = false
+
+    -- 37.2: Post-combat exit + settling UnitAffectingCombat + bag equip!
+    fakeNow = fakeNow + 5.0
+    equip = {}
+    _G.PRIME_ItemBank = { cap = 500, items = {} }
+    bags[0][1] = "|cff0070dd|Hitem:71003:0:0:0:0:0:0:0|h[Синяя грудь 200]|h|r"
+    bagSwaps = {}
+    AP:SetSetting("ibEquipInCombat", false)
+    inCombatLock = true
+    affectingCombat = true
+    local okC, rC = AP:RunItemBankAutoEquip(false)
+    assert(okC == false and rC == "combat", "37.2a: Mid-combat with ibEquipInCombat=false must return combat")
+    assert(AP.serverSync.ibEq.combatWaitRegen == true and AP.serverSync.ibEq.pending == false,
+        "37.2b: Mid-combat sleep must NOT spin pending 1s poll!")
+
+    -- PLAYER_REGEN_ENABLED fires while UnitAffectingCombat briefly lingers for 0.18s!
+    inCombatLock = false
+    affectingCombat = true
+    _G._FireEvent("PLAYER_REGEN_ENABLED")
+    fakeNow = fakeNow + 0.16
+    _G._TickAll(0.16)
+    assert(#bagSwaps == 0 and AP.serverSync.ibEq.pending == true,
+        "37.2c: Lingering UnitAffectingCombat right after PLAYER_REGEN_ENABLED must queue fast 0.22s retry!")
+    affectingCombat = false
+    fakeNow = fakeNow + 0.25
+    _G._TickAll(0.25)
+    assert(#bagSwaps == 1 and equip[5] ~= nil,
+        "37.2d: Once UnitAffectingCombat clears, post-combat bag item 71003 must equip immediately! swaps=" .. tostring(#bagSwaps))
+
+    -- 37.3: Casting guard + immediate UNIT_SPELLCAST_STOP wakeup!
+    fakeNow = fakeNow + 5.0
+    equip = {}
+    bags[0][1] = "|cff1eff00|Hitem:71001:0:0:0:0:0:0:0|h[Зеленая шапка 180]|h|r"
+    bagSwaps = {}
+    isCasting = true
+    local okCast, rCast = AP:RunItemBankAutoEquip(false)
+    assert(okCast == false and rCast == "casting", "37.3a: Active spell cast must defer auto-equip without error! got=" .. tostring(rCast))
+    isCasting = false
+    _G._FireEvent("UNIT_SPELLCAST_STOP", "player")
+    fakeNow = fakeNow + 0.12
+    _G._TickAll(0.12)
+    assert(#bagSwaps == 1 and equip[1] ~= nil,
+        "37.3b: UNIT_SPELLCAST_STOP must immediately resume auto-equip from bag! swaps=" .. tostring(#bagSwaps))
+
+    -- 37.4: Smart PLAYER_EQUIPMENT_CHANGED:
+    -- (a) Equipping an UNABSORBED item (e.g. stock AutoSwap after combat) must NOT trigger 15s grace lockout!
+    fakeNow = fakeNow + 10.0
+    AP.serverSync.ibEq.graceUntil = 0
+    equip[1] = "|cff1eff00|Hitem:71001:0:0:0:0:0:0:0|h[Зеленая шапка 180]|h|r" -- unabsorbed!
+    _G._FireEvent("PLAYER_EQUIPMENT_CHANGED", 1, true)
+    assert((AP.serverSync.ibEq.graceUntil or 0) <= fakeNow,
+        "37.4a: Stock AutoSwap equipping an UNABSORBED item must NOT freeze auto-equip for 15s!")
+    -- (b) Equipping an ABSORBED BiS item MUST trigger 15s manual-swap grace protection!
+    equip[1] = "|cffa335ee|Hitem:71004:0:0:0:0:0:0:0|h[Освоенный шлем БиС]|h|r" -- done=true!
+    _G._FireEvent("PLAYER_EQUIPMENT_CHANGED", 1, true)
+    assert((AP.serverSync.ibEq.graceUntil or 0) >= fakeNow + 14.0,
+        "37.4b: Manually equipping an ABSORBED item must trigger 15s grace pause!")
+    AP.serverSync.ibEq.graceUntil = 0
+
+    -- 37.5: ibEquipFromBags=false cleanly skips bags!
+    fakeNow = fakeNow + 5.0
+    equip = {}
+    bags[0][1] = "|cff1eff00|Hitem:71001:0:0:0:0:0:0:0|h[Зеленая шапка 180]|h|r"
+    _G.PRIME_ItemBank = { cap = 500, items = {} }
+    AP:SetSetting("ibEquipFromBags", false)
+    local okNoBag, rNoBag = AP:RunItemBankAutoEquip(true)
+    assert(okNoBag == false and rNoBag == "ib_empty", "37.5: ibEquipFromBags=false must skip bags! got=" .. tostring(rNoBag))
+    AP:SetSetting("ibEquipFromBags", true)
+
+    -- 37.6: O(1) BuildOwnedItemsIndex matches exact random suffix across bags & IB
+    bags[0][1] = "|cff1eff00|Hitem:71005:0:0:0:0:0:-36:1234|h[Кольцо со знаком тигра]|h|r"
+    _G.PRIME_ItemBank = {
+        cap = 500,
+        items = {
+            { guid = 92001, entry = 71005, forge = 0, suffix = -58, link = "item:71005:0:0:0:0:0:-58:0" },
+        },
+    }
+    local oIdx = AP:BuildOwnedItemsIndex()
+    local own36, wh36 = AP:GetItemOwnedWhere(71005, -36, oIdx)
+    local own58, wh58 = AP:GetItemOwnedWhere(71005, -58, oIdx)
+    local own99, wh99 = AP:GetItemOwnedWhere(71005, -99, oIdx)
+    assert(own36 == true and wh36 == "Сумки", "37.6a: Owned index must find -36 in bags")
+    assert(own58 == true and wh58 == "Банк вещей", "37.6b: Owned index must find -58 in IB")
+    assert(own99 == false and wh99 == nil, "37.6c: Owned index must NOT false-match -99 suffix")
+
+    -- 37.7: IsStoreCacheBusy #134 protection
+    _G.StoreFrame = { IsShown = function() return true end }
+    assert(AP:IsStoreCacheBusy() == true, "37.7a: IsStoreCacheBusy must detect open StoreFrame")
+    _G.StoreFrame = { IsShown = function() return false end }
+    _G.PrimeCacheWarmer = { StoreBusy = function() return true end }
+    assert(AP:IsStoreCacheBusy() == true, "37.7b: IsStoreCacheBusy must detect PrimeCacheWarmer.StoreBusy()")
+    _G.PrimeCacheWarmer = nil
+    assert(AP:IsStoreCacheBusy() == false, "37.7c: IsStoreCacheBusy must return false when idle")
+
+    -- 37.8: ibAutoPut & ibSplit transient throttle retries (no 60s ban / no batch abort!)
+    AP.serverSync.ibPut.failUntil = {}
+    AP.serverSync.ibPut.failStrikes = {}
+    AP.serverSync.ibPut.thrRetries = 0
+    AP.serverSync.ibPut.inFlightKey = "71003:0"
+    AP.serverSync.ibPut.inFlightAt = fakeNow
+    AP:SetSetting("ibAutoPut", true)
+    AP.serverSync.onIBPutRes(2, "Слишком часто, подождите")
+    assert((AP.serverSync.ibPut.failUntil["71003:0"] or 0) == 0 and AP.serverSync.ibPut.pending == true,
+        "37.8a: ibAutoPut transient throttle must retry without 60s failUntil ban!")
+    AP:SetSetting("ibAutoPut", false)
+
+    AP.serverSync.ibSplit.running = true
+    AP.serverSync.ibSplit.thrRetries = 0
+    AP.serverSync.ibSplit.failUntil = {}
+    AP.serverSync.ibSplit.inFlightKind = "split"
+    AP.serverSync.ibSplit.inFlightGuid = 55501
+    AP.serverSync.onIBSplitRes(2, "Слишком часто")
+    assert(AP.serverSync.ibSplit.running == true and AP.serverSync.ibSplit.pending == true and not AP.serverSync.ibSplit.failUntil[55501],
+        "37.8b: ibSplit transient throttle must retry without aborting batch or banning guid!")
+    AP.serverSync.ibSplit.inFlightKind = "split"
+    AP.serverSync.ibSplit.inFlightGuid = 55501
+    AP.serverSync.onIBSplitRes(5, "Недостаточно навыка")
+    assert(AP.serverSync.ibSplit.running == false and (AP.serverSync.ibSplit.failUntil[55501] or 0) > fakeNow,
+        "37.8c: ibSplit real error must stop and ban inFlightGuid!")
+    ''')
+
+    if include_talorian:
+        lua.execute(r'''
+        local TTP = TalorianTP
+        _G._FireEvent("ADDON_LOADED", "TalorianTP")
+        _G._FireEvent("PLAYER_LOGIN")
+
+        -- 37.9: TalorianTP companion cache O(1) lookup + IsFlying/SpellIsTargeting guard + autoPepeMerchant combat restore
+        local compCalls = 0
+        _G.GetNumCompanions = function(t) return (t == "CRITTER") and 20 or 0 end
+        _G.GetCompanionInfo = function(t, idx)
+            compCalls = compCalls + 1
+            if idx == 14 then return 500031, "Талориан", 91200, "ic", false end
+            if idx == 18 then return 500032, "Кладбоша", 92026, "ic", false end
+            return 100 + idx, "Питомец " .. idx, 10000 + idx, "ic", false
+        end
+        TTP._comp.critterCache = nil
+        local idx1 = TTP.FindCritterCompanion(91200, "Талориан", "талориан")
+        assert(idx1 == 14 and compCalls == 14, "37.9a: Initial scan finds Talorian at 14, calls=" .. tostring(compCalls))
+        compCalls = 0
+        local idx2 = TTP.FindCritterCompanion(91200, "Талориан", "талориан")
+        assert(idx2 == 14 and compCalls == 1, "37.9b: Cached critter lookup must be O(1) (1 GetCompanionInfo call)! got=" .. tostring(compCalls))
+
+        _G.InCombatLockdown = function() return false end
+        _G.UnitAffectingCombat = function() return false end
+        _G.IsMounted = function() return false end
+        _G.IsStealthed = function() return false end
+        _G.UnitInVehicle = function() return false end
+        _G.UnitUsingVehicle = function() return false end
+        _G.UnitOnTaxi = function() return false end
+        _G.UnitIsDeadOrGhost = function() return false end
+        _G.UnitCastingInfo = function() return nil end
+        _G.UnitChannelInfo = function() return nil end
+        _G.IsFlying = function() return true end
+        _G.SpellIsTargeting = function() return false end
+        assert(TTP.IsCompanionReadyToCall(14, 91200) == false, "37.9c: IsCompanionReadyToCall must block while flying")
+        _G.IsFlying = function() return false end
+        _G.SpellIsTargeting = function() return true end
+        assert(TTP.IsCompanionReadyToCall(14, 91200) == false, "37.9d: IsCompanionReadyToCall must block while SpellIsTargeting")
+        _G.SpellIsTargeting = function() return false end
+        assert(TTP.IsCompanionReadyToCall(14, 91200) == true, "37.9e: IsCompanionReadyToCall must allow when ready")
+
+        -- autoPepeMerchant: MERCHANT_CLOSED during combat -> restores saved Pepe mask cleanly on PLAYER_REGEN_ENABLED!
+        local pepeSent = {}
+        _G.PrimePepe = { cur = 1, mask = 31, sel = 7, slots = 3, Send = function(b) table.insert(pepeSent, b) end }
+        local sc = TTP.serverCtrl
+        sc.pepe.cur = 1; sc.pepe.mask = 31; sc.pepe.sel = 7; sc.pepe.slots = 3
+        TalorianTP_DB.serverCtrl = TalorianTP_DB.serverCtrl or {}
+        TalorianTP_DB.serverCtrl.autoPepeMerchant = true
+        _G.MerchantFrame = { IsShown = function() return true end }
+        _G._FireEvent("MERCHANT_SHOW")
+        assert(sc.pepe.lastMerchSwap == 7, "37.9f: MERCHANT_SHOW must save previous Pepe mask")
+        -- Combat starts while merchant closes!
+        _G.InCombatLockdown = function() return true end
+        _G.MerchantFrame = { IsShown = function() return false end }
+        _G._FireEvent("MERCHANT_CLOSED")
+        assert(sc.pepe.lastMerchSwap == 7, "37.9g: MERCHANT_CLOSED in combat must keep lastMerchSwap pending")
+        pepeSent = {}
+        _G.InCombatLockdown = function() return false end
+        _G._FireEvent("PLAYER_REGEN_ENABLED")
+        assert(sc.pepe.lastMerchSwap == nil and sc.pepe.sel == 7,
+            "37.9h: PLAYER_REGEN_ENABLED must restore deferred Pepe merchant swap! sel=" .. tostring(sc.pepe.sel))
+        ''')
+
+    print(f"SUITE 37 AUTO-EQUIP ORDER, POST-COMBAT & PERF/BUGFIXES: PASSED (include_talorian={include_talorian})")
+
+
+def run_suite_38_final_audit_bugfixes(include_talorian=True):
+    """Suite 38: Comprehensive Final Audit regression tests across AttuneParser (Core, UI, Integrations) and TalorianTP."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    files = [
+        r"AttuneParser\AttuneParser_Data.lua",
+        r"AttuneParser\AttuneParser_Data2.lua",
+        r"AttuneParser\AttuneParser.lua",
+        r"AttuneParser\AttuneParser_UI.lua",
+        r"AttuneParser\AttuneParser_Integrations.lua",
+    ]
+    if include_talorian:
+        files.append(r"TalorianTP\TalorianTP.lua")
+    for rel in files:
+        p = resolve_addon_path(rel)
+        with open(p, "r", encoding="utf-8") as fh:
+            lua.execute(fh.read())
+
+    lua.execute(r'''
+    local AP = AttuneParser
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    _G._FireEvent("PLAYER_LOGIN")
+
+    -- 38.1a: AP.Norm UTF-8 'л' integrity (must NOT mangle 0xD0 0xBB via '«»' inside [...])
+    local norm1 = AP.Norm("«Увеличивает опыт поглощения на 10%»")
+    assert(norm1:find("поглощения", 1, true) and norm1:find("увеличивает", 1, true),
+        "38.1a: AP.Norm must preserve Russian letter 'л' without UTF-8 corruption! got=" .. tostring(norm1))
+
+    -- 38.1b: ASMSG_PETLOOT_STATE / ITEMS / ITEM explicit counter (no #v+1=nil shift) + page/pages preserved on same rev
+    local plState = "12345:0:0:0:0:1:2:0:10:350:0:0:0:0:0:0:0:0:0:4:77:7:8:0:0:0:0:1:300"
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PETLOOT_STATE", plState, "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PETLOOT_ITEMS", "2:4:10", "WHISPER", "TestHero")
+    -- Re-receiving same-rev STATE must preserve page=2, pages=4!
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PETLOOT_STATE", plState, "WHISPER", "TestHero")
+    assert(AP.petLootState.page == 2 and AP.petLootState.pages == 4 and AP.petLootState.balance == 12345 and AP.petLootState.dspSkill == 300,
+        "38.1b: ASMSG_PETLOOT_STATE must preserve page/pages/balance/dspSkill! page=" .. tostring(AP.petLootState.page))
+    -- Empty field in middle (empty count -> 0 -> fallback 1, without shifting forgeTier/sfx/dspReq!)
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PETLOOT_ITEM", "0:9001:40384::2:5000:0:12:150", "WHISPER", "TestHero")
+    local pli = AP.petLootItems[9001]
+    assert(pli and pli.itemId == 40384 and pli.count == 1 and pli.forgeTier == 2 and pli.sfx == 12 and pli.dspReq == 150,
+        "38.1b2: ASMSG_PETLOOT_ITEM must not shift fields on empty token! sfx=" .. tostring(pli and pli.sfx))
+
+    -- 38.1c: ASMSG_ATC_ZONE Format 2 with positive suffix must NOT mark base eid absorbed
+    AP.serverAbsorbedItems = {}
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATC_ZONE", "1:77701:15:100:1:1", "WHISPER", "TestHero")
+    assert(AP.serverAbsorbedItems[77701] == nil,
+        "38.1c: ASMSG_ATC_ZONE positive-suffix record must not pollute serverAbsorbedItems[baseEid]!")
+
+    -- 38.1d: BuildItemTooltip renders МР5 (stat 43) and ХП5 (stat 46)
+    AP.Data.Items[88902] = "4|4|5|4|245|80|1000|1|0|999100|-1|0|43:20,46:15|ТестМП5"
+    local tipLines38 = {}
+    local mockTip38 = {
+        ClearLines = function() end,
+        SetText = function(_, s) table.insert(tipLines38, tostring(s or "")) end,
+        AddLine = function(_, s) table.insert(tipLines38, tostring(s or "")) end,
+        AddDoubleLine = function(_, l, r) table.insert(tipLines38, tostring(l or "") .. " " .. tostring(r or "")) end,
+    }
+    AP:BuildItemTooltip(mockTip38, 88902)
+    local joined38 = table.concat(tipLines38, "\n")
+    assert(joined38:find("МР5 +20", 1, true) and joined38:find("ХП5 +15", 1, true),
+        "38.1d: BuildItemTooltip must render МР5 (43) and ХП5 (46)! got=" .. joined38)
+
+    -- 38.1e: GetRecommendations does NOT mutate shared zoneCache entry
+    AP.Data.Zones[999100] = { name = "CopyTestZone", exp = 3, isRaid = false }
+    AP.Data.ZoneItems[999100] = { 88901 }
+    AP.Data.Items[88901] = "4|4|5|4|245|80|1000|1|0|999100|-1|0|7:50,4:50|ТестКопии"
+    AP:InvalidateCaches(false)
+    local zaRaw = AP:GetZoneAnalysis(999100, { scope = "hero" })
+    local recs = AP:GetRecommendations({ mode = "combined", scope = "hero", limit = 500 })
+    assert(zaRaw.recScore == nil and zaRaw.isLocked == nil,
+        "38.1e: GetRecommendations must shallow-copy za instead of mutating shared zoneCache!")
+
+    -- 38.2: AttuneParserGithubLinkEditBox restores URL on OnTextChanged (Backspace/Cut)
+    AP:OpenUI("settings")
+    local ghe = _G.AttuneParserGithubLinkEditBox
+    assert(ghe, "38.2: AttuneParserGithubLinkEditBox must exist")
+    ghe:SetText("")
+    ghe._scripts.OnTextChanged(ghe)
+    assert(ghe:GetText() == AP.GITHUB_URL, "38.2: OnTextChanged must restore exact GitHub URL after Backspace/Delete!")
+
+    -- 38.3a: Uppercase ASMSG_WH_RESET/SET + multi-chunk ASMSG_WH_IBG append + ASMSG_IB_DEL decrement
+    local SS = AP.serverSync
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WH_RESET", "IB", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WH_SET", "BK\t40384:2", "WHISPER", "TestHero")
+    assert(SS.wh.bk[40384] == 2, "38.3a1: Uppercase ASMSG_WH_SET 'BK' must populate SS.wh.bk!")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WH_IBG", "1001:40384;1002:40384", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WH_IBG", "1003:40385", "WHISPER", "TestHero")
+    assert(SS.wh.ibg[1001] == 40384 and SS.wh.ibg[1002] == 40384 and SS.wh.ibg[1003] == 40385 and SS.wh.ib[40384] == 2,
+        "38.3a2: Multi-chunk ASMSG_WH_IBG must append instead of wiping previous chunks!")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DEL", "1001", "WHISPER", "TestHero")
+    assert(SS.wh.ibg[1001] == nil and SS.wh.ib[40384] == 1,
+        "38.3a3: ASMSG_IB_DEL must decrement SS.wh.ib[eid] cleanly!")
+
+    -- 38.3b: ASMSG_WB_CD marathon counters (909998/909997) separated from SS.wb.cd + ASMSG_WV2_WBOSS readyU=0 clear
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WB_CD", "10000\t1\t910060:15000;909998:3;909997:1", "WHISPER", "TestHero")
+    assert(SS.wb.cd[909998] == nil and SS.wb.cd[909997] == nil and SS.wb.marathonDone == 3 and SS.wb.marathonFail == 1,
+        "38.3b1: Marathon counters 909998/909997 must not pollute SS.wb.cd!")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WV2_WBOSS", "0\t1\t0\t910060\t0\t0\t0\tХмуродроб", "WHISPER", "TestHero")
+    assert(SS.wb.cd[910060] == nil, "38.3b2: ASMSG_WV2_WBOSS readyU==0 must clear expired SS.wb.cd entry!")
+
+    -- 38.3c: ibSplit blocks SPLITN on enchanted/mixed-forge buckets & defers doneCount until ACK
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "1\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
+    local origCais38 = _G.CustomAttuneItemStatus
+    _G.CustomAttuneItemStatus = function(eid, f, sfx)
+        if eid == 71111 then return true, false, 100, true end
+        if eid == 71112 then return true, false, 100, true end
+        return origCais38 and origCais38(eid, f, sfx) or false, false, 0, true
+    end
+    -- 71111 has 1 enchanted copy (perm=3789) -> must NOT batch via SPLITN!
+    -- 71112 has mixed forge tiers 1 and 3 -> must NOT batch via SPLITN!
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_ITEM",
+        "9901:71111:0:3789:0:0:0:3:0:49:100:50:1;9902:71111:0:0:0:0:0:3:0:49:100:50:1;9903:71112:0:0:0:0:0:1:0:49:100:50:1;9904:71112:0:0:0:0:0:1:0:49:100:50:1;9905:71112:0:0:0:0:0:3:0:49:100:50:1",
+        "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DONE", "", "WHISPER", "TestHero")
+    local sp38 = AP:GetItemBankSplitPlan(false)
+    for _, g in ipairs(sp38.groups or {}) do
+        assert(g.canBatch == false, "38.3c1: Enchanted or mixed-forge bucket must never use ACMSG_IB_SPLITN! eid=" .. tostring(g.entry))
+    end
+    local okS38 = AP:StartItemBankSplit(false)
+    assert(okS38 == true and (SS.ibSplit.doneCount or 0) == 0,
+        "38.3c2: doneCount must stay 0 before server ACK!")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tsplit", "WHISPER", "TestHero")
+    assert(SS.ibSplit.doneCount == 1, "38.3c3: doneCount must increment on code==0 ACK! got=" .. tostring(SS.ibSplit.doneCount))
+    AP:StopItemBankSplit()
+    _G.CustomAttuneItemStatus = origCais38
+
+    -- 38.3d: Mor'Kel ASMSG_MORKEL_OPEN clears stale morkelLive.byEntry & GetMorKelSetsProgress sets statsKnown
+    SS.morkelLive.byEntry[99999] = { status = 0, cost = { { item = 47241, count = 50 } } }
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_MORKEL_OPEN", "3", "WHISPER", "TestHero")
+    assert(SS.morkelLive.byEntry[99999] == nil, "38.3d1: ASMSG_MORKEL_OPEN must clear stale morkelLive.byEntry!")
+    local mkProg = AP:GetMorKelSetsProgress({ classFilter = "ALL" })
+    assert(mkProg.groups and #mkProg.groups > 0 and mkProg.groups[1].items[1].statsKnown ~= nil,
+        "38.3d2: GetMorKelSetsProgress items must expose statsKnown & coreStatsSum!")
+
+    -- 38.3e: Valdris StopValdrisAutoUpgrade("closed") keeps pendingRelocate alive when activeEquippedRestore is pending
+    SS.valdris.running = true
+    SS.valdris.activeEquippedRestore = { invSlot = 5, entry = 40384, sfx = 0, bag = 0, slot = 1 }
+    SS.valdris.pendingRelocate = { entry = 40384, sfx = 0, fromBag = 0, fromSlot = 1, rBag = 0, rSlot = 2, to = 1, at = GetTime() }
+    AP:StopValdrisAutoUpgrade("closed")
+    assert(SS.valdris.pendingRelocate ~= nil and SS.valdris.activeEquippedRestore ~= nil,
+        "38.3e: StopValdrisAutoUpgrade must keep pendingRelocate & activeEquippedRestore alive until bag relocation finishes!")
+    SS.valdris.pendingRelocate = nil
+    SS.valdris.activeEquippedRestore = nil
+    ''')
+
+    if include_talorian:
+        lua.execute(r'''
+        local TTP = TalorianTP
+        _G._FireEvent("ADDON_LOADED", "TalorianTP")
+        _G._FireEvent("PLAYER_LOGIN")
+
+        -- 38.4a: Russian masculine consonant-ending genitive ("Артас" -> "Спутник Артаса")
+        local oUN, oUE, oUIP, oUG = _G.UnitName, _G.UnitExists, _G.UnitIsPlayer, _G.UnitGUID
+        local oGNC, oGCI = _G.GetNumCompanions, _G.GetCompanionInfo
+        _G.UnitName = function(u)
+            if u == "player" then return "Артас" end
+            if u == "target" then return "Талориан" end
+            return oUN and oUN(u) or nil
+        end
+        _G.UnitExists = function(u) return u == "target" end
+        _G.UnitIsPlayer = function() return false end
+        _G.UnitGUID = function(u) return u == "target" and "0xF13007A13F000001" or "0x0000000000000001" end
+        _G.GetNumCompanions = function() return 1 end
+        _G.GetCompanionInfo = function() return 1, "Талориан", 91200, "", 1 end
+        TalorianTP._comp.critterCache = nil
+        local tip = _G.TalorianUnitScanTooltip or CreateFrame("GameTooltip", "TalorianUnitScanTooltip", UIParent, "GameTooltipTemplate")
+        tip.SetUnit = function(self)
+            _G.TalorianUnitScanTooltipTextLeft2 = { GetText = function() return "<Спутник Артаса>" end }
+            self._nl = 2
+        end
+        tip.NumLines = function(self) return self._nl or 0 end
+        local oSRT, oGRT = _G.SetRaidTarget, _G.GetRaidTargetIndex
+        local markedTarget = false
+        _G.GetRaidTargetIndex = function() return nil end
+        _G.SetRaidTarget = function(u, m) if u == "target" and m == 3 then markedTarget = true end end
+        TalorianTP_CheckAndMark(false)
+        assert(markedTarget == true, "38.4a: Masculine consonant genitive 'Спутник Артаса' must match player 'Артас'!")
+        _G.UnitName, _G.UnitExists, _G.UnitIsPlayer, _G.UnitGUID = oUN, oUE, oUIP, oUG
+        _G.GetNumCompanions, _G.GetCompanionInfo = oGNC, oGCI
+        _G.SetRaidTarget, _G.GetRaidTargetIndex = oSRT, oGRT
+
+        -- 38.4b: QNCWrapper 0-arg forwarding (no injected nil!)
+        local sc = TTP.serverCtrl
+        local seenArgc = -1
+        _G.IsMacClient = function(...)
+            seenArgc = select("#", ...)
+            return false
+        end
+        sc:EnsureQNCWrapper()
+        local isMac = _G.IsMacClient()
+        assert(seenArgc == 0 and isMac == false, "38.4b: QNCWrapper must forward 0-arg IsMacClient() with 0 args! got=" .. tostring(seenArgc))
+
+        -- 38.4c: Paragon multi-level jump counts rollover XP even when new xp > prevAbs
+        sc.neck.sessionStart = 0; sc.neck.gainedXP = 0; sc.neck.level = 0; sc.neck.xp = 0; sc.neck.nextXP = 0
+        sc:UpdateParagonProgress(10, 400, 1000)
+        sc:UpdateParagonProgress(11, 600, 1000)
+        assert(sc.neck.gainedXP == 1200, "38.4c: Level-up from 10(400/1000) -> 11(600/1000) must add 1200 XP! got=" .. tostring(sc.neck.gainedXP))
+
+        -- 38.4d: GetDefaultPepePresetMask skips skin #1 (bit 0) and works when slots==0
+        _G.PrimePepe = nil
+        sc.pepe.mask = 7 -- bits 0 (skin 1), 1 (perk 2), 2 (perk 3)
+        sc.pepe.slots = 0
+        local defM = sc:GetDefaultPepePresetMask("travel")
+        assert(math.floor(defM) % 2 == 0 and defM == 6,
+            "38.4d: GetDefaultPepePresetMask must skip skin #1 (bit 0) and use fallback slots! got=" .. tostring(defM))
+
+        -- 38.4e: Trial of the Crusader (ИК) 10N lockout (diff 1) must NOT lock 10H (diff 3)
+        local oGNSI, oGSII = _G.GetNumSavedInstances, _G.GetSavedInstanceInfo
+        _G.GetNumSavedInstances = function() return 1 end
+        _G.GetSavedInstanceInfo = function() return "Испытание крестоносца", 1, 3600, 1, true, false, 0, true, 10, "10 об" end
+        TTP.RefreshRaidLocks()
+        assert(TTP.IsInstanceLocked("Испытание крестоносца", 1, true, "WotLK") == true
+            and TTP.IsInstanceLocked("Испытание крестоносца", 3, true, "WotLK") == false,
+            "38.4e: Trial of the Crusader 10N lockout must NOT bleed into 10H!")
+        _G.GetNumSavedInstances, _G.GetSavedInstanceInfo = oGNSI, oGSII
+
+        -- 38.4f: TalorianTP_DeleteAllTalorianMacros protects user's personal T_Tank macro
+        local oICL, oGNM, oGMI, oDM = _G.InCombatLockdown, _G.GetNumMacros, _G.GetMacroInfo, _G.DeleteMacro
+        _G.InCombatLockdown = function() return false end
+        local macros38 = {
+            [37] = { "T_ЦЛК", 1, "/run TalorianTP_SetAndGo('ЦЛК')" },
+            [38] = { "T_Tank", 1, "/cast Taunt" },
+        }
+        local del38 = {}
+        _G.GetNumMacros = function() return 0, 2 end
+        _G.GetMacroInfo = function(i) local m = macros38[i]; if m then return m[1], m[2], m[3] end end
+        _G.DeleteMacro = function(i) del38[i] = true end
+        local dCnt = TalorianTP_DeleteAllTalorianMacros()
+        assert(dCnt == 1 and del38[37] == true and del38[38] == nil,
+            "38.4f: DeleteAllTalorianMacros must protect personal T_Tank macro without TalorianTP_ body! cnt=" .. tostring(dCnt))
+        _G.InCombatLockdown, _G.GetNumMacros, _G.GetMacroInfo, _G.DeleteMacro = oICL, oGNM, oGMI, oDM
+
+        -- 38.4g: Combat lockdown defers protected SwitchTab/ApplyBlockLayout and flushes on PLAYER_REGEN_ENABLED
+        TTP:OpenUI(1)
+        _G.InCombatLockdown = function() return true end
+        TalorianTP._pendingLayoutRefresh = nil
+        _G.TalorianMainFrame:SwitchTab(4)
+        assert(TalorianTP._pendingLayoutRefresh == true,
+            "38.4g1: SwitchTab during combat must mark _pendingLayoutRefresh instead of mutating protected buttons!")
+        _G.InCombatLockdown = function() return false end
+        _G._FireEvent("PLAYER_REGEN_ENABLED")
+        assert(TalorianTP._pendingLayoutRefresh == nil,
+            "38.4g2: PLAYER_REGEN_ENABLED must flush deferred _pendingLayoutRefresh!")
+        ''')
+
+    print(f"SUITE 38 FINAL AUDIT BUGFIXES: PASSED (include_talorian={include_talorian})")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
@@ -5042,6 +6342,11 @@ if __name__ == "__main__":
         run_audit_bugfixes_and_server_perf_tests(include_talorian=True)
         run_suite_32_auction_autobuy()
         run_suite_33_version_check_and_github(include_talorian=True)
+        run_suite_34_companions_morkel_xp(include_talorian=True)
+        run_suite_35_valdris_refund_and_ah_suffixes()
+        run_suite_36_ibput_refund_and_valdris_perf()
+        run_suite_37_autoequip_order_combat_and_perf(include_talorian=True)
+        run_suite_38_final_audit_bugfixes(include_talorian=True)
     else:
         print("TalorianTP not found at", TALORIAN_DIR, "-> running standalone AttuneParser suites only")
         check_lua51_scopes(include_talorian=False)
@@ -5055,3 +6360,8 @@ if __name__ == "__main__":
         run_audit_bugfixes_and_server_perf_tests(include_talorian=False)
         run_suite_32_auction_autobuy()
         run_suite_33_version_check_and_github(include_talorian=False)
+        run_suite_34_companions_morkel_xp(include_talorian=False)
+        run_suite_35_valdris_refund_and_ah_suffixes()
+        run_suite_36_ibput_refund_and_valdris_perf()
+        run_suite_37_autoequip_order_combat_and_perf(include_talorian=False)
+        run_suite_38_final_audit_bugfixes(include_talorian=False)

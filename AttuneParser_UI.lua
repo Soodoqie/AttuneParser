@@ -808,6 +808,7 @@ do
         bar:SetScript("OnSizeChanged", function()
             if (sf.total or 0) > visCount then layoutThumb() end
         end)
+        local stepBtns = { up, dn }
         bar:SetScript("OnUpdate", function(_, elapsed)
             if not isDragging and not up._held and not dn._held and not up._mouseStepped and not dn._mouseStepped then
                 return
@@ -832,7 +833,7 @@ do
                     if tgt ~= (sf.offset or 0) then clampAndRefresh(tgt) end
                 end
             end
-            for _, btn in ipairs({ up, dn }) do
+            for _, btn in ipairs(stepBtns) do
                 if btn._held then
                     btn._holdT = (btn._holdT or 0) + el
                     if btn._holdT >= 0.28 then
@@ -1043,8 +1044,8 @@ local STAT_NAMES = {
     [3] = "Ловкость", [4] = "Сила", [5] = "Интеллект", [6] = "Дух", [7] = "Выносливость",
     [12] = "Защита", [13] = "Уклонение", [14] = "Парирование", [15] = "Блок щитом",
     [31] = "Меткость", [32] = "Крит. удар", [35] = "Устойчивость", [36] = "Скорость",
-    [37] = "Мастерство", [38] = "Сила атаки", [44] = "Пробивание брони", [45] = "Сила заклинаний",
-    [46] = "Восстановление маны", [47] = "Проник. заклинаний", [48] = "Показатель блока",
+    [37] = "Мастерство", [38] = "Сила атаки", [43] = "Восстановление маны", [44] = "Пробивание брони", [45] = "Сила заклинаний",
+    [46] = "Восполнение здоровья", [47] = "Проник. заклинаний", [48] = "Показатель блока",
 }
 
 local function FormatLocation(w)
@@ -1127,7 +1128,7 @@ local function RefreshHeaderAndFooter()
         or ((talLoaded and not talTtpOn) and "|cfffbbf24Талориан: Выкл (/ttp)|r" or "|cff64748bАвтономный режим|r"))
 
     local gStr = gift.active and ("|cffa855f7" .. (gift.name or "Дар") .. "|r |cff94a3b8(" .. (gift.remText or "?") .. ")|r") or "|cff64748bБез дара дня|r"
-    mainFrame.subText:SetText(string.format("%s  |cff475569·|r  %s  |cff475569·|r  |cff64748b%d предм.|r", gStr, talStr, tonumber(bi.items) or 0))
+    mainFrame.subText:SetText(string.format("%s  |cff475569-|r  %s  |cff475569-|r  |cff64748b%d предм.|r", gStr, talStr, tonumber(bi.items) or 0))
 
     local showHeaderLinks = (type(AP.IsBlockEnabled) ~= "function") or AP:IsBlockEnabled("blkHeaderLinks")
     if showHeaderLinks then
@@ -1264,12 +1265,12 @@ end
 local function FormatZoneSubline(z, diffF)
     local kindTxt = z.isRaid and "|cffff8000Рейд|r" or "|cff38bdf8Данж|r"
     local eraTxt = (z.exp == 3 and "WotLK") or (z.exp == 2 and "TBC") or (z.exp == 1 and "Classic") or ""
-    local prefix = (eraTxt ~= "") and (kindTxt .. " |cff64748b· " .. eraTxt .. "|r") or kindTxt
+    local prefix = (eraTxt ~= "") and (kindTxt .. " |cff64748b- " .. eraTxt .. "|r") or kindTxt
     if diffF and diffF > 0 then
         local maxD = z.maxDiffs or 4
         local dLbl = (maxD == 4 and DIFF_NAMES_4[diffF]) or (z.isRaid and DIFF_NAMES_2R[diffF]) or DIFF_NAMES_2D[diffF] or DIFF_NAMES_4[diffF] or "?"
         local col = IsHeroicDiff(diffF, maxD, z.isRaid) and "|cfffbbf24" or "|cff7dd3fc"
-        return prefix .. " |cff475569·|r " .. col .. dLbl .. "|r"
+        return prefix .. " |cff475569-|r " .. col .. dLbl .. "|r"
     end
     if z.isSingleDiff or not z.byDiff then
         return prefix
@@ -1490,21 +1491,31 @@ local function RenderTopRow(r, rankIdx, d, topMode, diffF, talActive)
         local ownTag = (d.ownedCount and d.ownedCount > 0) and (" |cff4ade80[Есть " .. d.ownedCount .. "]|r") or ""
         r.nameTxt:SetText(nameCol .. (z.zoneName or "?") .. "|r" .. cdTag .. ownTag)
         local matchSuffix = (d.matchCount and d.matchCount > 0)
-            and string.format(" |cff475569·|r |cff38bdf8Совп: %d (%s)|r", d.matchCount, tostring(d.matchItemName or "?"))
+            and string.format(" |cff475569-|r |cff38bdf8Совп: %d (%s)|r", d.matchCount, tostring(d.matchItemName or "?"))
             or ""
         r.subTxt:SetText(FormatZoneSubline(z, diffF) .. matchSuffix)
 
-        if topMode == "forge" or topMode == "wednesday" then
+        if topMode == "forge" then
             local fb = z.forgeByTier or {}
             local tParts = {}
-            if (fb[0] or 0) > 0 then table.insert(tParts, "|cffc084fcОб " .. fb[0] .. "|r") end
-            if (fb[1] or 0) > 0 then table.insert(tParts, "|cffff8000Эп " .. fb[1] .. "|r") end
-            if (fb[2] or 0) > 0 then table.insert(tParts, "|cff38bdf8Лг " .. fb[2] .. "|r") end
+            if (fb[0] or 0) > 0 then table.insert(tParts, "|cffffffffОб " .. fb[0] .. "|r") end
+            if (fb[1] or 0) > 0 then table.insert(tParts, "|cffa335eeЭп " .. fb[1] .. "|r") end
+            if (fb[2] or 0) > 0 then table.insert(tParts, "|cffff8000Лг " .. fb[2] .. "|r") end
             local tStr = (#tParts > 0) and ("  " .. table.concat(tParts, " ")) or ""
             r.cntTxt:SetText(string.format("|cfffbbf24Ковка %d|r%s", z.forgeCount or 0, tStr))
             r.statTxt:SetText("|cfffbbf24+" .. FormatShortStat(z.forgeRemainStats or 0) .. "|r")
+        elseif topMode == "wednesday" then
+            local fb = z.forgeByTier or {}
+            local tParts = {}
+            if (fb[0] or 0) > 0 then table.insert(tParts, "|cffffffffОб " .. fb[0] .. "|r") end
+            if (fb[1] or 0) > 0 then table.insert(tParts, "|cffa335eeЭп " .. fb[1] .. "|r") end
+            if (fb[2] or 0) > 0 then table.insert(tParts, "|cffff8000Лг " .. fb[2] .. "|r") end
+            local tStr = (#tParts > 0) and (" " .. table.concat(tParts, " ")) or ""
+            r.cntTxt:SetText(string.format("|cff4ade80Нов. %d|r  |cfffbbf24Ков. %d|r%s",
+                z.newCount or 0, z.forgeCount or 0, tStr))
+            r.statTxt:SetText("|cfffbbf24+" .. FormatShortStat(z.totalRemainStats or 0) .. "|r")
         else
-            local nrNote = ((z.noReqCount or 0) > 0) and ("  |cff94a3b81у·" .. z.noReqCount .. "|r") or ""
+            local nrNote = ((z.noReqCount or 0) > 0) and ("  |cff94a3b81у:" .. z.noReqCount .. "|r") or ""
             r.cntTxt:SetText(string.format("|cff4ade80Нов. %d|r  |cfffbbf24Ков. %d|r%s",
                 z.newCount or 0, z.forgeCount or 0, nrNote))
             r.statTxt:SetText("|cff4ade80+" .. FormatShortStat(z.newMaxStats or 0) .. "|r")
@@ -2115,8 +2126,12 @@ local function BuildTopTab(parent)
             AP._wedAutoApplied = true
             if topMode == "new" then
                 topMode = "wednesday"
-                AP:EnsureSettings().topMode = "wednesday"
+                AP._runtimeTopMode = "wednesday"
             end
+        elseif AP._runtimeTopMode and gift.isWednesday and topMode == "new" then
+            topMode = AP._runtimeTopMode
+        elseif not gift.isWednesday then
+            AP._runtimeTopMode = nil
         end
 
         for key, b in pairs(modeBtns) do
@@ -2236,15 +2251,17 @@ local function BuildTopTab(parent)
             })
             if sortBy == "count" then
                 table.sort(list, function(a, b)
-                    local ca = (topMode == "forge" or topMode == "wednesday") and (a.forgeCount or 0) or ((a.newCount or 0) + (a.forgeCount or 0))
-                    local cb = (topMode == "forge" or topMode == "wednesday") and (b.forgeCount or 0) or ((b.newCount or 0) + (b.forgeCount or 0))
+                    local ca = (topMode == "forge") and (a.forgeCount or 0) or ((a.newCount or 0) + (a.forgeCount or 0))
+                    local cb = (topMode == "forge") and (b.forgeCount or 0) or ((b.newCount or 0) + (b.forgeCount or 0))
                     if ca ~= cb then return ca > cb end
                     return (a.totalRemainStats or 0) > (b.totalRemainStats or 0)
                 end)
             elseif sortBy == "stats" then
                 table.sort(list, function(a, b)
-                    local sa = (topMode == "forge" or topMode == "wednesday") and (a.forgeRemainStats or 0) or (a.newMaxStats or 0)
-                    local sb = (topMode == "forge" or topMode == "wednesday") and (b.forgeRemainStats or 0) or (b.newMaxStats or 0)
+                    local sa = (topMode == "forge") and (a.forgeRemainStats or 0)
+                        or ((topMode == "wednesday") and (a.totalRemainStats or 0) or (a.newMaxStats or 0))
+                    local sb = (topMode == "forge") and (b.forgeRemainStats or 0)
+                        or ((topMode == "wednesday") and (b.totalRemainStats or 0) or (b.newMaxStats or 0))
                     if sa ~= sb then return sa > sb end
                     return (a.newCount or 0) > (b.newCount or 0)
                 end)
@@ -2295,9 +2312,9 @@ local function BuildTopTab(parent)
             end
             local lockedCnt = 0
             for _, r in ipairs(rows) do if r.zone.isLocked then lockedCnt = lockedCnt + 1 end end
-        local diffNote = (diffF > 0) and ("  |cff475569·|r  Слож.: " .. FormatTopDiffLabel(diffF, kindF)) or ""
-        statusFoot:SetText(string.format("|cff94a3b8Найдено инстов: %d|r (с КД: %d)%s  |cff475569·|r  ЛКМ: Вещи инста%s",
-            #rows, lockedCnt, diffNote, AP:IsTalorianBridgeActive() and "  ·  ПКМ / ТП: Талориан" or ""))
+        local diffNote = (diffF > 0) and ("  |cff475569-|r  Слож.: " .. FormatTopDiffLabel(diffF, kindF)) or ""
+        statusFoot:SetText(string.format("|cff94a3b8Найдено инстов: %d|r (с КД: %d)%s  |cff475569-|r  ЛКМ: Вещи инста%s",
+            #rows, lockedCnt, diffNote, AP:IsTalorianBridgeActive() and "  |  ПКМ / ТП: Талориан" or ""))
     end
 
     local sortedZones = {}
@@ -2356,8 +2373,14 @@ local function BuildSummaryTab(parent)
 
     local c1 = MakeCard(0, 0, 368, 224, "Прогресс, Вехи и Талориан")
     local c2 = MakeCard(376, 0, 368, 224, "Бонус дня, Опыт и Пыль")
+    if c2.body and c2.body.SetSpacing then c2.body:SetSpacing(2.0) end
     local c3 = MakeCard(0, -232, 368, 212, "Доп. уровень, Спек и Помощники")
     local c4 = MakeCard(376, -232, 368, 212, "Бонусы статов от поглощения")
+    if c4.body then
+        c4.body:ClearAllPoints()
+        c4.body:SetPoint("TOPLEFT", c4, "TOPLEFT", 10, -31)
+        c4.body:SetPoint("BOTTOMRIGHT", c4, "BOTTOMRIGHT", -10, 8)
+    end
     box._c1 = c1
     box._c3 = c3
     box._c4 = c4
@@ -2420,7 +2443,7 @@ local function BuildSummaryTab(parent)
         local hf = _G.AP_XPHelpFrame
         if hf then return hf end
         hf = CreateFrame("Frame", "AP_XPHelpFrame", UIParent)
-        hf:SetSize(486, 520)
+        hf:SetSize(486, 536)
         hf:SetFrameStrata("DIALOG")
         hf:SetToplevel(true)
         hf:SetClampedToScreen(true)
@@ -2429,7 +2452,7 @@ local function BuildSummaryTab(parent)
         hf:RegisterForDrag("LeftButton")
         hf:SetScript("OnDragStart", function(self) self:StartMoving() end)
         hf:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
-        PS.ApplyWindow(hf)
+        PS.ApplyWindow(hf, 38)
         hf:Hide()
         if type(UISpecialFrames) == "table" then
             table.insert(UISpecialFrames, "AP_XPHelpFrame")
@@ -2451,7 +2474,7 @@ local function BuildSummaryTab(parent)
         hf.closeBtn = closeBtn
 
         hf.body = hf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        hf.body:SetPoint("TOPLEFT", hf, "TOPLEFT", 12, -36)
+        hf.body:SetPoint("TOPLEFT", hf, "TOPLEFT", 12, -48)
         hf.body:SetWidth(462)
         hf.body:SetJustifyH("LEFT")
         hf.body:SetJustifyV("TOP")
@@ -2498,8 +2521,8 @@ local function BuildSummaryTab(parent)
         table.insert(lines, string.format(
             "|cffffd200Сейчас на персонаже:|r  Поглощение: |cff40ff40x%s|r (Гильдия %s%s%s) | Paragon (мобы): |cff38bdf8x%s|r (%s%s%s)",
             fmt(eq.xpMult or 1), gAttStr,
-            eq.isSaturday and ", Дар Сб x2" or "",
-            eq.hasElixir and ", Эликс. погл. x2" or "",
+            eq.isSaturday and ", Дар Сб +100%" or "",
+            eq.hasElixir and ", Эликс. погл. +100%" or "",
             fmt(px.paragonMobMult or 1),
             px.paragonX2Active and ("x2: " .. tostring(px.paragonX2Source or "бафф")) or "без x2",
             (px.paragonPerkPts and px.paragonPerkPts > 0) and (", перк +" .. fmt(px.paragonPerkPct or 0) .. "%") or "",
@@ -2584,6 +2607,7 @@ local function BuildSummaryTab(parent)
     end)
     c2._xpHelpBtn = xpHelpBtn
     box._c2 = c2
+    box._c3 = c3
 
     local claimBtn2 = PS.MakeBtn(c1, 134, 22, "Забрать вехи", "green")
     PS.AttachBtnIcon(claimBtn2, "ii_perks", "Interface\\Icons\\Achievement_General_StayClassy", 13)
@@ -2710,7 +2734,7 @@ local function BuildSummaryTab(parent)
         local catLbl = cat.v2 and "Коллекция класса" or "Коллекция"
 
         c1.body:SetText(string.format(
-            "%s  |cffffffff%d / %d|r (%d%%)\nПоглощено аккаунтом: |cff4ade80%d|r  ·  Героем: |cff38bdf8%d|r\n\nВехи: всего |cffffffff%d|r  ·  Наград ждет: %s%d|r%s\n\nПроверка базы: %s (%d/%d)\nТалориан: %s",
+            "%s  |cffffffff%d / %d|r (%d%%)\nПоглощено аккаунтом: |cff4ade80%d|r  |  Героем: |cff38bdf8%d|r\n\nВехи: всего |cffffffff%d|r  |  Наград ждет: %s%d|r%s\n\nПроверка базы: %s (%d/%d)\nТалориан: %s",
             catLbl, cat.doneBase or 0, cat.totalBase or 0, cat.pctBase or 0,
             cat.acc or 0, cat.hero or 0,
             ms.done or 0,
@@ -2738,9 +2762,10 @@ local function BuildSummaryTab(parent)
         local craftFeeG = math.floor((st.bagumTitCostCopper or 0) / 10000)
         local rbNote = st.rbActive and string.format(" (Банк ресурсов: %d/%d)", st.rbUsed or 0, st.rbMax or 0) or ""
         local guildStr = (eq.guildKnown == false) and "?" or string.format("+%d%%", eq.guildPct or 0)
-        local attParts = { "Гильдия " .. guildStr }
-        if g.isSaturday then table.insert(attParts, "Дар Сб x2") end
-        if g.hasElixir then table.insert(attParts, "Эликс. погл. x2") end
+        local attParts = {}
+        if g.isSaturday then table.insert(attParts, "Дар Сб +100%") end
+        if g.hasElixir then table.insert(attParts, "Эликс. погл. +100%") end
+        table.insert(attParts, "Гильдия " .. guildStr)
         local parParts = {}
         if px.paragonX2Active then
             table.insert(parParts, "|cff40ff40x2:|r " .. tostring(px.paragonX2Source or "бафф"))
@@ -2762,11 +2787,18 @@ local function BuildSummaryTab(parent)
         if px.paragonX2Wasted then
             table.insert(parParts, "|cffff6060x2 не стак.|r")
         end
+        local wlNote = ""
+        if eq.worldLocked80 then
+            local wlN = tonumber(eq.worldLocked80Count) or 0
+            wlNote = (wlN > 0)
+                and string.format(" | |cffff9f43%d вещ. 80 ур.: только кв./данжи|r", wlN)
+                or " | |cffff9f43вещи 80 ур.: только кв./данжи|r"
+        end
         local eqLine = ((eq.count or 0) > 0)
-            and string.format("Прокачка надетых (%d шт.): ~%d обычн. кв. или %d в данже", eq.count or 0, eq.questsToFinishAllNormal or 0, eq.questsToFinishAllDungeon or 0)
+            and (string.format("Прокачка надетых (%d шт.): ~%d обычн. кв. или %d в данже", eq.count or 0, eq.questsToFinishAllNormal or 0, eq.questsToFinishAllDungeon or 0) .. wlNote)
             or "|cff94a3b8Надетые: все поглощены на 100% (в текущем тире ковки)|r"
         c2.body:SetText(string.format(
-            "Бонус дня: %s\n%s\nОпыт поглощения: |cff4ade80x%s|r (%s)\nОпыт Paragon (мобы): |cff38bdf8x%s|r (%s)\nПыль (обмен %d:1 / %d:1)%s:\n  Мерц. |cffc084fc%d|r (+%d Пыл.) · Пыл. |cffff8000%d|r (+%d Астр.) · Астр. |cff38bdf8%d|r\n  На Титан: |cff4ade80%d|r (%d зол.) · Сундуки: %d · Лед: %d (+%d)\n%s",
+            "Бонус дня: %s\n%s\nОпыт поглощения: |cff4ade80x%s|r (%s)\nОпыт Paragon (мобы): |cff38bdf8x%s|r (%s)\nПыль (обмен %d:1 / %d:1)%s:\n  Мерц. |cffc084fc%d|r (+%d Пыл.) | Пыл. |cffff8000%d|r (+%d Астр.) | Астр. |cff38bdf8%d|r\n  На Титан: |cff4ade80%d|r (%d зол.) | Сундуки: %d | Лед: %d (+%d)\n%s",
             g.active and ("|cffa855f7" .. (g.name or "Бонус") .. "|r (" .. (g.remText or "?") .. ")") or "|cff94a3b8нет|r",
             (g.desc and g.desc ~= "") and ("|cffb0a080" .. g.desc .. "|r") or (g.active and "|cff94a3b8Наведите на бафф дня у миникарты для подробностей|r" or "|cff94a3b8Бафф дня пока не активен|r"),
             fmtMult(eq.xpMult or 1), table.concat(attParts, ", "),
@@ -2799,15 +2831,14 @@ local function BuildSummaryTab(parent)
         local vStr = (vt.quick == 1) and "|cff40ff40Награда!|r" or ((vt.quick == 2) and "получено" or "ожидание")
         if mk.loaded then
             if mk.chest then
-                vStr = vStr .. " · |cff40ff40Ежедн. сундук!|r"
+                vStr = vStr .. " | |cff40ff40Ежедн. сундук!|r"
             elseif (mk.level or 0) > 0 then
-                vStr = vStr .. string.format(" · ключ |cff38bdf8+%d|r", mk.level)
+                vStr = vStr .. string.format(" | ключ |cff38bdf8+%d|r", mk.level)
             end
         end
         c3.body:SetText(string.format(
-            "Доп. уровень: |cfffbbf24ур. %d|r (%d / %d, %d%%)  ·  Огран. 80: %s\nСпециализация: |cff38bdf8%s|r%s\nАвтопоглощение: %s  ·  Вещи BoE: %s\nАвтопродажа дублей: %s  ·  Черный список: |cfffbbf24%d|r\nРасщепление: навык %d  ·  Осколки: %d  ·  M+: %s",
+            "Доп. уровень: |cfffbbf24ур. %d|r (%d / %d, %d%%)\nСпециализация: |cff38bdf8%s|r%s\nАвтопоглощение: %s  |  Вещи BoE: %s\nАвтопродажа дублей: %s  |  Черный список: |cfffbbf24%d|r\nРасщепление: навык %d  |  Осколки: %d  |  M+: %s",
             par.level or 0, par.curXP or 0, par.maxXP or 0, par.pct or 0,
-            par.worldLocked80 and "|cffff6060Да|r" or "|cff40ff40Нет|r",
             sp.specName or "?", sp.isCustomLegion and " [Legion]" or "",
             as.on == true and "|cff40ff40ВКЛ|r" or (as.on == false and "|cffff6060ВЫКЛ|r" or "|cff94a3b8?|r"),
             as.boeAllowed == true and "|cff40ff40Да|r" or "|cff94a3b8Нет|r",
@@ -3373,7 +3404,7 @@ local function BuildBagsTab(parent)
         local putOn = (AP:GetSetting("ibAutoPut") == true)
         PS.PaintBtn(ibPutBtn, putOn and "green" or "dark")
         ibPutBtn.label:SetText("Автосклад в банк: " .. (putOn and "|cff4ade80ВКЛ|r" or "|cff94a3b8ВЫКЛ|r"))
-        foot:SetText(string.format("|cff94a3b8Надеть сейчас: |cff4ade80%d|r (+%d стат)  ·  Ковка: |cfffbbf24%d|r  ·  Сборщик: %d  ·  ЧС: %d  |cff64748b(ЛКМ: Вещи инста · ПКМ: в ЧС)|r",
+        foot:SetText(string.format("|cff94a3b8Надеть сейчас: |cff4ade80%d|r (+%d стат)  |  Ковка: |cfffbbf24%d|r  |  Сборщик: %d  |  ЧС: %d  |cff64748b(ЛКМ: Вещи инста | ПКМ: в ЧС)|r",
             readyCnt, totGain, forgeCnt, petCnt, blCnt))
     end
 
@@ -3478,9 +3509,10 @@ local function BuildSetsTab(parent)
     local rHdr = CreateFrame("Frame", nil, rightPane)
     rHdr:SetPoint("TOPLEFT", rightPane, "TOPLEFT", 6, -4)
     rHdr:SetPoint("TOPRIGHT", rightPane, "TOPRIGHT", -6, -4)
-    rHdr:SetHeight(48)
+    rHdr:SetHeight(64)
     rHdr:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
     rHdr:SetBackdropColor(0.035, 0.040, 0.055, 0.42)
+    rHdr:EnableMouse(true)
     do
         local rLine = rHdr:CreateTexture(nil, "BORDER")
         rLine:SetHeight(1)
@@ -3492,23 +3524,80 @@ local function BuildSetsTab(parent)
 
     local rTitle = rHdr:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     PS.ApplyFont(rTitle, "H", 13.5)
-    rTitle:SetPoint("TOPLEFT", rHdr, "TOPLEFT", 8, -6)
-    rTitle:SetPoint("TOPRIGHT", rHdr, "TOPRIGHT", -8, -6)
+    rTitle:SetPoint("TOPLEFT", rHdr, "TOPLEFT", 8, -5)
+    rTitle:SetPoint("TOPRIGHT", rHdr, "TOPRIGHT", -8, -5)
     rTitle:SetJustifyH("LEFT")
     if rTitle.SetWordWrap then rTitle:SetWordWrap(false) end
 
     local rSub = rHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    PS.ApplyFont(rSub, "R", 11.5)
-    rSub:SetPoint("TOPLEFT", rTitle, "BOTTOMLEFT", 0, -4)
-    rSub:SetPoint("TOPRIGHT", rHdr, "TOPRIGHT", -8, -26)
+    PS.ApplyFont(rSub, "R", 11)
+    rSub:SetPoint("TOPLEFT", rTitle, "BOTTOMLEFT", 0, -3)
+    rSub:SetPoint("TOPRIGHT", rHdr, "TOPRIGHT", -8, -24)
     rSub:SetJustifyH("LEFT")
     if rSub.SetWordWrap then rSub:SetWordWrap(false) end
 
-    local foot = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local rCost = rHdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    PS.ApplyFont(rCost, "R", 11)
+    rCost:SetPoint("TOPLEFT", rSub, "BOTTOMLEFT", 0, -3)
+    rCost:SetPoint("TOPRIGHT", rHdr, "TOPRIGHT", -8, -42)
+    rCost:SetJustifyH("LEFT")
+    if rCost.SetWordWrap then rCost:SetWordWrap(false) end
+    box.rCost = rCost
+
+    local function ShowMorKelCostTooltip(owner, title, costObj)
+        if not costObj then return end
+        PS.AnchorSideTooltip(GameTooltip, owner, mainFrame)
+        GameTooltip:ClearLines()
+        GameTooltip:AddLine(title or "Стоимость улучшений у Мор'Кела", 1, 0.82, 0)
+        if (costObj.totalSteps or 0) <= 0 then
+            GameTooltip:AddLine("Все части уже улучшены до Титанического (90%).", 0.25, 1, 0.45, true)
+            GameTooltip:Show()
+            return
+        end
+        local lines = (type(AP.GetMorKelCostBreakdownLines) == "function") and AP:GetMorKelCostBreakdownLines(costObj) or {}
+        GameTooltip:AddDoubleLine("Осталось шагов ковки/покупки:", string.format("%d (цены известны: %d)", costObj.totalSteps or 0, costObj.knownSteps or 0), 0.78, 0.82, 0.88, 1, 1, 1)
+        if #lines > 0 then
+            GameTooltip:AddLine(" ")
+            for _, ln in ipairs(lines) do
+                local rVal = ln.enough
+                    and string.format("|cff40ff40%d|r (есть %d)", ln.need, ln.have)
+                    or string.format("|cffff9f43%d|r (есть %d, не хв. %d)", ln.need, ln.have, ln.deficit)
+                GameTooltip:AddDoubleLine(ln.name, rVal, 0.92, 0.92, 0.95, 1, 1, 1)
+            end
+        end
+        if (costObj.unknownSteps or 0) > 0 then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("Откройте окно НПЦ Мор'Кел в Даларане, чтобы аддон автоматически сохранил актуальные серверные цены всех недостающих шагов.", 0.65, 0.72, 0.82, true)
+        end
+        GameTooltip:Show()
+    end
+
+    rHdr:SetScript("OnEnter", function(self)
+        if box._selGrp then
+            ShowMorKelCostTooltip(self, "Мор'Кел: " .. box._selGrp.name .. " [" .. box._selGrp.gradeLabel .. "]", box._selGrp.morkelCost)
+        end
+    end)
+    rHdr:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    local footBtn = CreateFrame("Frame", nil, box)
+    footBtn:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 0, 0)
+    footBtn:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", 0, 0)
+    footBtn:SetHeight(20)
+    footBtn:EnableMouse(true)
+    footBtn:SetScript("OnEnter", function(self)
+        if box._grandCost then
+            ShowMorKelCostTooltip(self, "Итоговая стоимость у Мор'Кела (выбранные сеты)", box._grandCost)
+        end
+    end)
+    footBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    local foot = footBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     PS.ApplyFont(foot, "R", 11)
-    foot:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 4, 2)
-    foot:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -4, 2)
+    foot:SetPoint("BOTTOMLEFT", footBtn, "BOTTOMLEFT", 4, 2)
+    foot:SetPoint("BOTTOMRIGHT", footBtn, "BOTTOMRIGHT", -4, 2)
     foot:SetJustifyH("LEFT")
+    if foot.SetWordWrap then foot:SetWordWrap(false) end
+    box.foot = foot
 
     local SVIS, SROW_H = 11, 33
     local lRows = {}
@@ -3572,7 +3661,7 @@ local function BuildSetsTab(parent)
     end
     box.lRows = lRows
 
-    local RVIS, RROW_H = 6, 54
+    local RVIS, RROW_H = 5, 54
     local slotBox = CreateFrame("Frame", nil, rightPane)
     slotBox:SetPoint("TOPLEFT", rHdr, "BOTTOMLEFT", 0, -6)
     slotBox:SetPoint("BOTTOMRIGHT", rightPane, "BOTTOMRIGHT", -6, 4)
@@ -3648,6 +3737,18 @@ local function BuildSetsTab(parent)
                 extraLine = exLine,
                 hint = "|cff94a3b8Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить|r",
             })
+            local mc = it.morkelCost
+            if mc and not it.isCompleted and (mc.totalSteps or 0) > 0 then
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine("Улучшение у Мор'Кела:", 1, 0.82, 0)
+                if mc.knownSteps > 0 and type(AP.FormatMorKelCost) == "function" then
+                    local totalStr = AP:FormatMorKelCost(mc.totals, { fullNames = true, sep = ", " })
+                    local partNote = (mc.unknownSteps > 0) and string.format(" (%d/%d шагов)", mc.knownSteps, mc.totalSteps) or ""
+                    GameTooltip:AddDoubleLine("До Титана" .. partNote .. ":", totalStr, 0.82, 0.86, 0.92, 1, 1, 1)
+                else
+                    GameTooltip:AddDoubleLine("Осталось шагов:", tostring(mc.totalSteps) .. " (откройте Мор'Кела для цен)", 0.82, 0.86, 0.92, 0.72, 0.76, 0.82)
+                end
+            end
             GameTooltip:Show()
         end)
         r:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -3691,9 +3792,11 @@ local function BuildSetsTab(parent)
         for _, g in ipairs(box.groups) do
             if g.key == box.selectedKey then selGrp = g; break end
         end
+        box._selGrp = selGrp
         if not selGrp then
             rTitle:SetText("|cff94a3b8Нет комплектов под выбранный фильтр|r")
             rSub:SetText("Попробуйте отключить «Скрыть 90%» или сменить фильтр тира.")
+            rCost:SetText("")
             box.slots = {}
             for i = 1, RVIS do rRows[i]._slot = nil; rRows[i]:Hide() end
             return
@@ -3701,8 +3804,21 @@ local function BuildSetsTab(parent)
         local ilv = (selGrp.gradeIlvl and selGrp.gradeIlvl > 0) and (" (ilvl " .. selGrp.gradeIlvl .. ")") or ""
         rTitle:SetText(string.format("|cffffd200%s|r - %s [%s]%s", selGrp.name, selGrp.role, selGrp.gradeLabel, ilv))
         local stk = AP.GetForgeMaterialStock and AP:GetForgeMaterialStock() or {}
-        rSub:SetText(string.format("Титанический (90%%): |cff40ff40%d/%d|r | До 90%%: |cffffd200+%d стат|r | Эмблемы Триумфа: %d | Льда: %d",
-            selGrp.doneTit, #selGrp.items, selGrp.remainStats, stk.triumphEmblem or 0, stk.frostEmblem or 0))
+        rSub:SetText(string.format("Титан (90%%): |cff40ff40%d/%d|r | До 90%%: |cffffd200+%d стат|r | Триумф: %d | Лед: %d | Токены: %d",
+            selGrp.doneTit, #selGrp.items, selGrp.remainStats, stk.triumphEmblem or 0, stk.frostEmblem or 0, stk.masteryToken or 0))
+        local gmc = selGrp.morkelCost
+        if selGrp.doneTit >= #selGrp.items or (gmc and (gmc.totalSteps or 0) <= 0) then
+            rCost:SetText("Мор'Кел (сет): |cff40ff40все улучшения завершены (0)|r")
+        elseif gmc and (gmc.knownSteps or 0) > 0 and type(AP.FormatMorKelCost) == "function" then
+            local cStr = AP:FormatMorKelCost(gmc.totals, { withIcons = true, sep = "  " })
+            local tail = ((gmc.unknownSteps or 0) > 0)
+                and string.format("  |cff94a3b8(%d/%d шагов, откройте Мор'Кела)|r", gmc.knownSteps, gmc.totalSteps)
+                or ""
+            rCost:SetText("Мор'Кел (сет): " .. cStr .. tail)
+        else
+            local stp = (gmc and gmc.totalSteps) or selGrp.apsLeft or 0
+            rCost:SetText(string.format("Мор'Кел (сет): |cff94a3b8осталось %d шагов (откройте Мор'Кела для точной цены)|r", stp))
+        end
         box.slots = selGrp.items
         local off = sfRight.offset or 0
         for i = 1, RVIS do
@@ -3735,13 +3851,22 @@ local function BuildSetsTab(parent)
                     r.progTxt:SetText(string.format("|cff94a3b8Не поглощено (0%%)|r | До 90%%: +%d стат", it.remainStats or 0))
                     r.icBox:SetBackdropBorderColor(0.45, 0.42, 0.34, 0.28)
                 end
+                local pmc = it.morkelCost
+                local costTag = ""
+                if pmc and not it.isCompleted and (pmc.knownSteps or 0) > 0 and type(AP.FormatMorKelCost) == "function" then
+                    local pStr = AP:FormatMorKelCost(pmc.totals, { sep = ", " })
+                    if pStr ~= "" then
+                        local pPart = ((pmc.unknownSteps or 0) > 0) and (" (" .. pmc.knownSteps .. "/" .. pmc.totalSteps .. ")") or ""
+                        costTag = " | Мор'Кел: " .. pStr .. pPart
+                    end
+                end
                 if it.owned then
                     local fNm = (AP.TIER_NAMES and AP.TIER_NAMES[it.ownedForge or 0]) or "Обычный"
                     local aps = math.max(0, 3 - (it.ownedForge or 0))
-                    local upgTxt = it.isCompleted and "" or (it.readyToAbsorb and " | |cff40ff40можно поглотить!|r" or (aps > 0 and (" -> еще " .. aps .. (aps == 1 and " шаг ковки" or " шага ковки")) or ""))
-                    r.ownTxt:SetText("В наличии [" .. FormatLocation(it.owned.where) .. "] " .. fNm .. upgTxt)
+                    local upgTxt = it.isCompleted and "" or (it.readyToAbsorb and " | |cff40ff40можно поглотить!|r" or (aps > 0 and (" -> еще " .. aps .. (aps == 1 and " шаг" or " шага")) or ""))
+                    r.ownTxt:SetText("В наличии [" .. FormatLocation(it.owned.where) .. "] " .. fNm .. upgTxt .. costTag)
                 else
-                    r.ownTxt:SetText("|cff888888Нет в сумках, на персонаже или в банке|r")
+                    r.ownTxt:SetText("|cff888888Нет в сумках/банке|r" .. costTag)
                 end
             end
         end
@@ -3798,8 +3923,24 @@ local function BuildSetsTab(parent)
             PS.PaintBtn(warmBtn, "dark")
         end
 
-        foot:SetText(string.format("|cffb0a080Наборов: %d | Закрыто (90%%): |cff40ff40%d/%d|r|cffb0a080 | В процессе: |cffffd200%d|r|cffb0a080 | На руках: %d | До 90%%: |cffffd200+%d стат|r",
-            #box.groups, res.totalTit or 0, res.totalPieces or 0, res.totalInProg or 0, res.totalOwned or 0, res.totalRemainStats or 0))
+        local grandCost = res.morkelCost
+        box._grandCost = grandCost
+        local mcFoot = ""
+        if grandCost then
+            if (grandCost.totalSteps or 0) <= 0 then
+                mcFoot = " | Мор'Кел: |cff40ff40все закрыто|r"
+            elseif (grandCost.knownSteps or 0) > 0 and type(AP.FormatMorKelCost) == "function" then
+                local gStr = AP:FormatMorKelCost(grandCost.totals, { sep = ", " })
+                local pTag = ((grandCost.unknownSteps or 0) > 0)
+                    and string.format(" (%d/%d шагов)", grandCost.knownSteps, grandCost.totalSteps)
+                    or ""
+                mcFoot = " | Итого Мор'Кел: " .. gStr .. pTag
+            else
+                mcFoot = string.format(" | Мор'Кел: %d шагов (откройте НПЦ для цен)", grandCost.totalSteps or 0)
+            end
+        end
+        foot:SetText(string.format("|cffb0a080Наборов: %d | 90%%: |cff40ff40%d/%d|r|cffb0a080 | До 90%%: |cffffd200+%d стат|r%s",
+            #box.groups, res.totalTit or 0, res.totalPieces or 0, res.totalRemainStats or 0, mcFoot))
     end
 
     return box
@@ -4103,7 +4244,17 @@ local function BuildSettingsTab(parent)
     if ghEdit.SetTextInsets then ghEdit:SetTextInsets(6, 6, 0, 0) end
     ghEdit:SetText(ghUrl)
     ghEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
-    ghEdit:SetScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+    if ghEdit.HookScript then
+        ghEdit:HookScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+    else
+        ghEdit:SetScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+    end
+    ghEdit:SetScript("OnTextChanged", function(self)
+        if self:GetText() ~= ghUrl then
+            self:SetText(ghUrl)
+            if self.HighlightText then self:HighlightText() end
+        end
+    end)
     ghEdit:SetScript("OnChar", function(self)
         self:SetText(ghUrl)
         if self.HighlightText then self:HighlightText() end
@@ -4265,7 +4416,7 @@ do
         local items = {}
         if not zRec or not zRec.zoneId then return items, nil end
         local topId = (AP.Data and AP.Data.TopMap and AP.Data.TopMap[zRec.zoneId]) or zRec.zoneId
-        local za = AP:GetZoneAnalysis(topId, { scope = "hero", excludeHeavyQuests = false })
+        local za = AP:GetZoneAnalysis(topId, { scope = "hero", diffId = st.diffId, excludeHeavyQuests = false })
         local poolSet = {}
         local staticList = AP.Data and AP.Data.ZoneItems and AP.Data.ZoneItems[topId]
         if staticList then
@@ -4279,6 +4430,7 @@ do
         local rawQ = (st.query ~= "") and AP.Norm(st.query) or nil
         local zoneHit = rawQ and AP.Norm(zName):find(rawQ, 1, true) ~= nil
         local qNorm = (rawQ and not zoneHit) and rawQ or nil
+        local basePct0 = (AP.TIER_PCT and AP.TIER_PCT[0]) or 20
 
         for eid in pairs(poolSet) do
             local usable = AP:CanHeroAbsorb(eid)
@@ -4286,6 +4438,12 @@ do
                 local srv = srvItems and srvItems[eid]
                 local sfx = (srv and srv.suffix) or 0
                 local rec = AP.ParseItemRecord(eid)
+                local dMask = (srv and srv.modeMask and srv.modeMask > 0 and srv.modeMask) or rec.diffMask or 0
+                local diffOk = true
+                if st.diffId and st.diffId > 0 and dMask > 0 then
+                    local bitVal = 2 ^ (st.diffId - 1)
+                    diffOk = (math.floor(dMask / bitVal) % 2) == 1
+                end
                 local ist = AP:GetItemServerStatus(eid, sfx)
                 local doneTier = ist.doneTier or -1
                 local curPct = ist.curPct or 0
@@ -4295,12 +4453,12 @@ do
                 local isNew = ist.isNew == true
                 local needsForge = ist.needsForge == true
                 if srv and srv.absorbed and doneTier < 0 then
-                    doneTier = 0; curPct = 20; remainPct = maxPct - 20; isNew = false; needsForge = true; isDone = false
+                    doneTier = 0; curPct = basePct0; remainPct = math.max(0, maxPct - basePct0); isNew = false; needsForge = true; isDone = false
                 end
                 local cat = isDone and "done" or (needsForge and "forge" or "new")
-                local passSt = (st.status == "all")
+                local passSt = diffOk and ((st.status == "all")
                     or (st.status == "need" and (cat == "new" or cat == "forge"))
-                    or (cat == st.status)
+                    or (cat == st.status))
                 if passSt then
                     local _, coreSum = AP:GetItemStats(eid, sfx)
                     coreSum = coreSum or 0
@@ -4311,7 +4469,12 @@ do
                     end
                     local realG = (gNm and gNm ~= "" and not gNm:find("^Item_%d+$")) and gNm or nil
                     local iName = realG or (rec.name and rec.name ~= "" and rec.name) or gNm or ("Предмет #" .. eid)
-                    local iLink = gLk or ("item:" .. eid .. ":0:0:0:0:0:" .. tostring(sfx) .. ":0:80")
+                    local iLink
+                    if sfx ~= 0 then
+                        iLink = AP:GetItemHyperlink(eid, sfx, iName, gQ or rec.quality)
+                    else
+                        iLink = gLk or ("item:" .. eid .. ":0:0:0:0:0:0:0")
+                    end
                     local iQual = gQ or rec.quality or 4
                     local iIlvl = (rec.ilvl and rec.ilvl > 0 and rec.ilvl) or gIl or 0
                     local iIcon = gIc or (type(GetItemIcon) == "function" and GetItemIcon(eid)) or "Interface\\Icons\\INV_Misc_QuestionMark"
@@ -4450,7 +4613,7 @@ do
             local done = (za and za.completedCount) or sel.completedCount or 0
             local tot = (za and za.totalPool) or sel.totalPool or 0
             local pct = (tot > 0) and math.floor((done / tot) * 100 + 0.5) or 0
-            instFrame.selSub:SetText(string.format("Освоено |cff4ade80%d/%d (%d%%)|r  |cff475569·|r  Новых |cff4ade80%d|r  |cff475569·|r  Ковка |cfffbbf24%d|r  |cff475569·|r  Показано |cffffffff%d|r",
+            instFrame.selSub:SetText(string.format("Освоено |cff4ade80%d/%d (%d%%)|r  |cff475569-|r  Новых |cff4ade80%d|r  |cff475569-|r  Ковка |cfffbbf24%d|r  |cff475569-|r  Показано |cffffffff%d|r",
                 done, tot, pct, (za and za.newCount) or sel.newCount or 0, (za and za.forgeCount) or sel.forgeCount or 0, #items))
         else
             instFrame.selIcon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
@@ -4664,7 +4827,9 @@ do
             st.query = txt
             if txt ~= "" then sPh:Hide(); sClr:Show() else sPh:Show(); sClr:Hide() end
             if f._suppressSearch then return end
-            RefreshStandaloneAll()
+            AP.After(0.10, function()
+                if instFrame and instFrame:IsShown() then RefreshStandaloneAll() end
+            end, "ap_inst_search")
         end)
         f.searchEdit = sEdit
         f.searchPh = sPh
@@ -4865,8 +5030,8 @@ do
             r:SetScript("OnClick", function(self)
                 local it = self.itemData
                 if not it then return end
-                if IsControlKeyDown() and type(DressUpItemLink) == "function" and it.link then
-                    pcall(DressUpItemLink, it.link)
+                if IsControlKeyDown() then
+                    AP:InsertItemLink(it.id, it.link, it.name, it.quality)
                     return
                 end
                 local activeChat = (type(ChatEdit_GetActiveWindow) == "function") and ChatEdit_GetActiveWindow()
@@ -4874,13 +5039,14 @@ do
                     AP:InsertItemLink(it.id, it.link, it.name, it.quality)
                     return
                 end
-                if it.link and type(SetItemRef) == "function" then
-                    pcall(SetItemRef, it.link, it.link, "LeftButton")
+                local fullLk, rawRef = AP:GetItemHyperlink(it.id, it.link, it.name, it.quality)
+                if rawRef and type(SetItemRef) == "function" then
+                    pcall(SetItemRef, rawRef, fullLk or rawRef, "LeftButton")
                     local ir = rawget(_G, "ItemRefTooltip")
                     if ir and ir:IsShown() then RaiseFrameFront(ir) end
-                elseif it.link and _G.ItemRefTooltip and type(_G.ItemRefTooltip.SetHyperlink) == "function" then
+                elseif fullLk and _G.ItemRefTooltip and type(_G.ItemRefTooltip.SetHyperlink) == "function" then
                     _G.ItemRefTooltip:SetOwner(UIParent, "ANCHOR_PRESERVE")
-                    pcall(_G.ItemRefTooltip.SetHyperlink, _G.ItemRefTooltip, it.link)
+                    pcall(_G.ItemRefTooltip.SetHyperlink, _G.ItemRefTooltip, rawRef or fullLk)
                     if type(AP.AppendSourcesLines) == "function" then
                         AP:AppendSourcesLines(_G.ItemRefTooltip, it.id, 6)
                     end
@@ -4896,7 +5062,7 @@ do
         local foot = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         PS.ApplyFont(foot, "R", 11)
         foot:SetPoint("BOTTOMLEFT", 16, 14)
-        foot:SetText("|cff64748bЛКМ: осмотр вещи  ·  Shift+ЛКМ: в чат  ·  Ctrl+ЛКМ: примерить|r")
+        foot:SetText("|cff64748bЛКМ: осмотр вещи  |  Shift+ЛКМ: в чат  |  Ctrl+ЛКМ: примерить|r")
 
         f:SetScript("OnShow", function(self) RaiseFrameFront(self) end)
         f:SetScript("OnHide", function()
@@ -4934,6 +5100,7 @@ do
         local f = CreateStandaloneInstanceFrame()
         st.selZoneId = zid
         st.selZoneName = zName
+        st.diffId = (tonumber(opts.diffId) and tonumber(opts.diffId) > 0) and tonumber(opts.diffId) or nil
         st.preserveSel = (zid ~= nil)
         st.scrollToSel = true
         st.targetItemId = opts.itemId or nil
@@ -4967,6 +5134,12 @@ do
         RaiseFrameFront(f)
         RefreshStandaloneAll()
         return true
+    end
+
+    AP._RefreshStandaloneInstance = function()
+        if instFrame and instFrame:IsShown() then
+            RefreshStandaloneAll()
+        end
     end
 
     function AP:ToggleInstanceItems()
@@ -5263,8 +5436,13 @@ do
         wf:SetScript("OnDragStart", wf.StartMoving)
         wf:SetScript("OnDragStop", wf.StopMovingOrSizing)
         wf:SetClampedToScreen(true)
-        PS.ApplyWindow(wf)
+        PS.ApplyWindow(wf, 58)
         table.insert(UISpecialFrames, "AP_OnboardingFrame")
+        wf:SetScript("OnHide", function()
+            if type(AP.SetSetting) == "function" and AP:GetSetting("uiOnboardingDone") ~= true then
+                AP:SetSetting("uiOnboardingDone", true)
+            end
+        end)
 
         local wEmblem = PS.MakeMedallion(wf, 28, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", true)
         wEmblem:SetPoint("TOPLEFT", wf, "TOPLEFT", 14, -12)
@@ -5405,10 +5583,12 @@ do
         local footNote = wf:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
         PS.ApplyFont(footNote, "R", 11)
         footNote:SetPoint("BOTTOMLEFT", 16, 17)
-        footNote:SetText("Вы всегда можете изменить набор в Настройках.")
+        footNote:SetText("Изменить позже: Настройки.")
 
         wf.skipBtn = PS.MakeBtn(wf, 170, 26, "Оставить все и закрыть", "dark")
         wf.skipBtn:SetPoint("BOTTOMRIGHT", wf, "BOTTOMRIGHT", -196, 12)
+        footNote:SetPoint("RIGHT", wf.skipBtn, "LEFT", -8, 0)
+        footNote:SetJustifyH("LEFT")
         wf.skipBtn:SetScript("OnClick", function()
             if type(AP.ApplyUIBlockPreset) == "function" then AP:ApplyUIBlockPreset("full") end
             if type(AP.SetSetting) == "function" then AP:SetSetting("uiOnboardingDone", true) end
@@ -5716,8 +5896,10 @@ do
                 UpdateMinimapVisibility()
             elseif a1 == "showPrimeHub" then
                 RefreshPrimeHubLive()
-            elseif type(a1) == "string" and (a1:sub(1, 3) == "blk" or a1 == "showValdrisBar" or a1 == "showHeaderLinks") then
-                if mainFrame and mainFrame:IsShown() then AP:RefreshUI() end
+            elseif type(a1) == "string" and (a1:sub(1, 3) == "blk" or a1 == "showValdrisBar") then
+                if mainFrame and mainFrame:IsShown() then
+                    AP.After(0.05, function() AP:RefreshUI() end, "ap_ui_debounced_refresh")
+                end
                 if AP._RefreshOnboardingWizard then AP._RefreshOnboardingWizard() end
                 return
             end
@@ -5729,6 +5911,9 @@ do
         if AP._RefreshOnboardingWizard then AP._RefreshOnboardingWizard() end
         if mainFrame and mainFrame:IsShown() then
             AP.After(0.08, function() AP:RefreshUI() end, "ap_ui_debounced_refresh")
+        end
+        if AP._RefreshStandaloneInstance and (ev == "ATTUNE_UPDATED" or ev == "ZONE_UPDATED" or ev == "FORGE_UPDATED" or ev == "ITEM_SOURCES_UPDATED") then
+            AP.After(0.12, AP._RefreshStandaloneInstance, "ap_inst_live_ref")
         end
     end
 
@@ -5881,8 +6066,20 @@ do
             eb:SetScript("OnEnterPressed", function(self)
                 if self.HighlightText then self:HighlightText() end
             end)
-            eb:SetScript("OnEditFocusGained", function(self)
-                if self.HighlightText then self:HighlightText() end
+            if eb.HookScript then
+                eb:HookScript("OnEditFocusGained", function(self)
+                    if self.HighlightText then self:HighlightText() end
+                end)
+            else
+                eb:SetScript("OnEditFocusGained", function(self)
+                    if self.HighlightText then self:HighlightText() end
+                end)
+            end
+            eb:SetScript("OnTextChanged", function(self)
+                if self:GetText() ~= url then
+                    self:SetText(url)
+                    if self.HighlightText then self:HighlightText() end
+                end
             end)
             eb:SetScript("OnChar", function(self)
                 self:SetText(url)
@@ -6061,6 +6258,9 @@ do
                     AP:ShowUpdatePrompt(remoteBestVer, false)
                 end
             end
+        elseif kind == "V" and cmp >= 0 and dist and dist ~= "" and dist ~= "WHISPER" then
+            -- Another peer already broadcast an up-to-date version on this channel: suppress reply storm
+            lastReplyAt[dist] = GetTime()
         elseif kind == "Q" and cmp < 0 and dist and dist ~= "" and dist ~= "WHISPER" then
             local now = GetTime()
             if not lastReplyAt[dist] or (now - lastReplyAt[dist]) >= REPLY_COOLDOWN then
@@ -6073,13 +6273,19 @@ do
     end
 
     local verEv = CreateFrame("Frame")
+    verEv:RegisterEvent("PLAYER_LOGIN")
     verEv:RegisterEvent("CHAT_MSG_ADDON")
     verEv:RegisterEvent("PLAYER_ENTERING_WORLD")
     verEv:RegisterEvent("PARTY_MEMBERS_CHANGED")
     verEv:RegisterEvent("RAID_ROSTER_UPDATE")
     verEv:RegisterEvent("PLAYER_REGEN_ENABLED")
     verEv:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
-        if event == "CHAT_MSG_ADDON" then
+        if event == "PLAYER_LOGIN" then
+            local db = EnsureUpdateDB()
+            if db.lastSeenRemoteVer and AP:CompareVersions(db.lastSeenRemoteVer, AP.VERSION) > 0 then
+                remoteBestVer = db.lastSeenRemoteVer
+            end
+        elseif event == "CHAT_MSG_ADDON" then
             OnVersionAddonMessage(a1, a2, a3, a4)
         elseif event == "PLAYER_ENTERING_WORLD" then
             AP.After(4.0, function() AP:CheckForUpdates(false) end, "ap_ver_enter")

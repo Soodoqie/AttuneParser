@@ -9,7 +9,7 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.3.19"
+AP.VERSION = "1.3.20"
 AP.GITHUB_URL = "https://github.com/Soodoqie/AttuneParser"
 AP.Data = AP.Data or {}
 
@@ -71,6 +71,7 @@ AP.activeGift = AP.activeGift or nil
 AP.paragon = AP.paragon or { level = 0, curXP = 0, maxXP = 0, loaded = false }
 AP.guildAttuneBonusPct = AP.guildAttuneBonusPct or 0
 AP.worldLocked80 = AP.worldLocked80 or false
+AP.worldLocked80Count = AP.worldLocked80Count or 0
 AP.mentorWhere = AP.mentorWhere or nil
 AP.PETLOOT_CAPS = AP.PETLOOT_CAPS or { [0] = 100, 200, 350, 500, 700, 1000 }
 AP.petLootState = AP.petLootState or { rev = -1, count = 0, total = 0, tier = 0, cap = 100, dspHas = 0, dspSkill = 0, proto = 0, flags = 0, sellMask = 7, vendor = 0, balance = 0, loaded = false }
@@ -101,6 +102,7 @@ AP.FORGE_ITEM_IDS = {
     titanBoxes = { 90628, 90631, 90634, 90636 },
     frostEmblem = 49426,
     triumphEmblem = 47241,
+    masteryToken = 70000,
 }
 
 AP.ZONE_ICONS = {
@@ -375,7 +377,8 @@ do
                 end
                 return CYR_LOWER[ch] or ch
             end)
-            s = s:gsub("[\"«»'`.,:;!?%(%)%[%]]+", " ")
+            s = s:gsub("«", " "):gsub("»", " ")
+            s = s:gsub("[\"'`.,:;!?%(%)%[%]]+", " ")
             s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
             return s
         end
@@ -412,6 +415,8 @@ do
             ibAutoEquip = false,
             ibUseAAMask = false,
             ibEquipInCombat = true,
+            ibEquipOrder = "sync",
+            ibEquipFromBags = true,
             ibAutoPut = false,
             ibAutoPutMode = "unabsorbed",
             ibPutKeepSets = true,
@@ -878,8 +883,8 @@ do
             [3] = "Ловкость", [4] = "Сила", [5] = "Интеллект", [6] = "Дух", [7] = "Выносливость",
             [12] = "Защита", [13] = "Уклонение", [14] = "Парирование", [15] = "Блок",
             [31] = "Меткость", [32] = "Крит", [35] = "Устойчивость", [36] = "Скорость",
-            [37] = "Мастерство", [38] = "АП", [44] = "РПБ", [45] = "СПД",
-            [46] = "МР5", [47] = "Проник. способн.", [48] = "Показ. блока",
+            [37] = "Мастерство", [38] = "АП", [43] = "МР5", [44] = "РПБ", [45] = "СПД",
+            [46] = "ХП5", [47] = "Проник. способн.", [48] = "Показ. блока",
         }
 
         function AP:GetItemHyperlink(itemId, sfxOrLink, nameHint, qualHint)
@@ -889,7 +894,42 @@ do
             local eid = AP.ExtractItemId(itemId)
             if not eid then return nil, nil end
             local sfx = (type(sfxOrLink) == "string") and AP.ExtractSuffix(sfxOrLink) or (tonumber(sfxOrLink) or 0)
-            local rawItemStr = "item:" .. eid .. ":0:0:0:0:0:" .. tostring(sfx) .. ":0"
+            local rawItemStr
+            if type(sfxOrLink) == "string" and sfxOrLink:match("^item:%d+") then
+                local parts = { strsplit(":", sfxOrLink) }
+                for i = 2, 8 do
+                    if not parts[i] or parts[i] == "" then parts[i] = "0" end
+                end
+                local uidN = tonumber(parts[8]) or 0
+                if sfx < 0 and uidN == 0 and type(AP.EstimateRandomSuffixFactor) == "function" then
+                    local rec0 = AP.ParseItemRecord and AP.ParseItemRecord(eid) or nil
+                    local giQ, giIlvl, giEq
+                    if type(GetItemInfo) == "function" then
+                        _, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(eid)
+                    end
+                    parts[8] = tostring(AP.EstimateRandomSuffixFactor(
+                        (giIlvl and giIlvl > 0 and giIlvl) or (rec0 and rec0.ilvl) or 0,
+                        (giQ and giQ > 0 and giQ) or (rec0 and rec0.quality) or 2,
+                        (giEq and giEq ~= "" and giEq) or (rec0 and rec0.inv)
+                    ))
+                end
+                rawItemStr = table.concat(parts, ":")
+            else
+                local uidOut = 0
+                if sfx < 0 and type(AP.EstimateRandomSuffixFactor) == "function" then
+                    local rec0 = AP.ParseItemRecord and AP.ParseItemRecord(eid) or nil
+                    local giQ, giIlvl, giEq
+                    if type(GetItemInfo) == "function" then
+                        _, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(eid)
+                    end
+                    uidOut = AP.EstimateRandomSuffixFactor(
+                        (giIlvl and giIlvl > 0 and giIlvl) or (rec0 and rec0.ilvl) or 0,
+                        (giQ and giQ > 0 and giQ) or (rec0 and rec0.quality) or 2,
+                        (giEq and giEq ~= "" and giEq) or (rec0 and rec0.inv)
+                    )
+                end
+                rawItemStr = "item:" .. eid .. ":0:0:0:0:0:" .. tostring(sfx) .. ":" .. tostring(uidOut)
+            end
 
             local gName, gLink, gQual = GetItemInfo(rawItemStr)
             if (not gLink) and sfx == 0 then
@@ -919,14 +959,17 @@ do
             if not fullLink then return false end
             if IsControlKeyDown() and type(DressUpItemLink) == "function" then
                 pcall(DressUpItemLink, fullLink)
-                local df = rawget(_G, "DressUpFrame")
-                if df and df:IsShown() then
-                    pcall(df.Raise, df)
-                    AP.After(0.02, function()
-                        local d2 = rawget(_G, "DressUpFrame")
-                        if d2 and d2:IsShown() then pcall(d2.Raise, d2) end
-                    end, "ap_dressup_raise")
+                local function RaiseDressUp()
+                    local df = rawget(_G, "DressUpFrame")
+                    if df and df:IsShown() then
+                        if df.GetFrameStrata and df.SetFrameStrata and df:GetFrameStrata() == "MEDIUM" then
+                            pcall(df.SetFrameStrata, df, "HIGH")
+                        end
+                        pcall(df.Raise, df)
+                    end
                 end
+                RaiseDressUp()
+                AP.After(0.02, RaiseDressUp, "ap_dressup_raise")
                 return true
             end
             if type(ChatEdit_InsertLink) == "function" and ChatEdit_InsertLink(fullLink) then
@@ -1003,7 +1046,15 @@ do
             local setOk = false
             local tipLink = rawItemStr or fullLink
             if tipLink then
-                setOk = pcall(tt.SetHyperlink, tt, tipLink)
+                local isCachedTip = (type(GetItemInfo) == "function") and (GetItemInfo(tipLink) ~= nil or GetItemInfo(eid) ~= nil)
+                local unsafeUncached = (not isCachedTip) and (
+                    (InCombatLockdown and InCombatLockdown())
+                    or (IsInInstance and select(1, IsInInstance()))
+                    or (type(AP.IsStoreCacheBusy) == "function" and AP:IsStoreCacheBusy())
+                )
+                if not unsafeUncached then
+                    setOk = pcall(tt.SetHyperlink, tt, tipLink)
+                end
             end
             if (not setOk) or (tt:NumLines() <= 1) then
                 tt:ClearLines()
@@ -1153,6 +1204,15 @@ do
         INVTYPE_BODY = true,
     }
     local EXCLUDED_INVID = { [0] = true, [4] = true, [18] = true, [19] = true, [24] = true, [27] = true }
+    local EQLOC_TO_INVID = {
+        INVTYPE_HEAD = 1, INVTYPE_NECK = 2, INVTYPE_SHOULDER = 3, INVTYPE_BODY = 4, INVTYPE_CHEST = 5,
+        INVTYPE_WAIST = 6, INVTYPE_LEGS = 7, INVTYPE_FEET = 8, INVTYPE_WRIST = 9, INVTYPE_HAND = 10,
+        INVTYPE_FINGER = 11, INVTYPE_TRINKET = 12, INVTYPE_WEAPON = 13, INVTYPE_SHIELD = 14,
+        INVTYPE_RANGED = 15, INVTYPE_CLOAK = 16, INVTYPE_2HWEAPON = 17, INVTYPE_BAG = 18,
+        INVTYPE_TABARD = 19, INVTYPE_ROBE = 20, INVTYPE_WEAPONMAINHAND = 21, INVTYPE_WEAPONOFFHAND = 22,
+        INVTYPE_HOLDABLE = 23, INVTYPE_AMMO = 24, INVTYPE_THROWN = 25, INVTYPE_RANGEDRIGHT = 26,
+        INVTYPE_QUIVER = 27, INVTYPE_RELIC = 28,
+    }
 
     -- Class bitmasks from WoW 3.3.5 Item.allowableClass
     local CLASS_BIT = {
@@ -1276,6 +1336,10 @@ do
             if sv.name and sv.name ~= "" then rec.name = sv.name end
             if sv.q and sv.q > 0 then rec.quality = sv.q end
             if sv.ilvl and sv.ilvl > 0 then rec.ilvl = sv.ilvl end
+            if sv.inv and sv.inv > 0 and rec.inv == 0 then rec.inv = sv.inv end
+            if sv.eqLoc and sv.eqLoc ~= "" and rec.inv == 0 and EQLOC_TO_INVID[sv.eqLoc] then
+                rec.inv = EQLOC_TO_INVID[sv.eqLoc]
+            end
             if sv.req ~= nil then rec.req = sv.req end
             if sv.armor then rec.armor = sv.armor end
             if sv.hp then rec.hp = sv.hp end
@@ -1303,6 +1367,101 @@ do
         cache[eid] = rec
         return rec
     end
+
+    local RPP_ANCHORS = {
+        { 1, 4 }, { 10, 8 }, { 20, 14 }, { 30, 21 }, { 40, 28 }, { 50, 35 }, { 60, 42 },
+        { 65, 45 }, { 70, 48 }, { 80, 54 }, { 90, 60 }, { 100, 67 }, { 115, 77 },
+        { 130, 88 }, { 150, 102 }, { 175, 120 }, { 187, 130 }, { 200, 142 },
+        { 219, 160 }, { 232, 174 }, { 251, 195 }, { 264, 212 }, { 277, 230 }, { 300, 260 },
+    }
+    local SUFFIX_SLOT_MUL = {
+        INVTYPE_HEAD = 1.0, INVTYPE_CHEST = 1.0, INVTYPE_ROBE = 1.0, INVTYPE_LEGS = 1.0, INVTYPE_2HWEAPON = 1.0,
+        INVTYPE_SHOULDER = 0.75, INVTYPE_WAIST = 0.75, INVTYPE_FEET = 0.75, INVTYPE_HAND = 0.75, INVTYPE_TRINKET = 0.75,
+        INVTYPE_NECK = 0.5625, INVTYPE_WRIST = 0.5625, INVTYPE_FINGER = 0.5625, INVTYPE_CLOAK = 0.5625,
+        INVTYPE_SHIELD = 0.5625, INVTYPE_HOLDABLE = 0.5625, INVTYPE_WEAPON = 0.5625,
+        INVTYPE_WEAPONMAINHAND = 0.5625, INVTYPE_WEAPONOFFHAND = 0.5625,
+        INVTYPE_RANGED = 0.42, INVTYPE_RANGEDRIGHT = 0.42, INVTYPE_THROWN = 0.42,
+        INVTYPE_RELIC = 0.31,
+    }
+    local SUFFIX_INVID_MUL = {
+        [1] = 1.0, [5] = 1.0, [7] = 1.0, [17] = 1.0, [20] = 1.0,
+        [3] = 0.75, [6] = 0.75, [8] = 0.75, [10] = 0.75, [12] = 0.75,
+        [2] = 0.5625, [9] = 0.5625, [11] = 0.5625, [13] = 0.5625, [14] = 0.5625,
+        [16] = 0.5625, [21] = 0.5625, [22] = 0.5625, [23] = 0.5625,
+        [15] = 0.42, [25] = 0.42, [26] = 0.42, [28] = 0.31,
+    }
+
+    function AP.EstimateRandomSuffixFactor(ilvl, quality, eqLocOrInv)
+        ilvl = tonumber(ilvl) or 0
+        if ilvl <= 0 then ilvl = 60 end
+        local pts = RPP_ANCHORS[#RPP_ANCHORS][2]
+        if ilvl <= RPP_ANCHORS[1][1] then
+            pts = RPP_ANCHORS[1][2]
+        else
+            for i = 2, #RPP_ANCHORS do
+                local a, b = RPP_ANCHORS[i - 1], RPP_ANCHORS[i]
+                if ilvl <= b[1] then
+                    local t = (ilvl - a[1]) / math.max(1, b[1] - a[1])
+                    pts = a[2] + (b[2] - a[2]) * t
+                    break
+                end
+            end
+        end
+        local q = tonumber(quality) or 2
+        local qMul = (q >= 4 and 1.56) or (q == 3 and 1.25) or 1.0
+        local sMul = 0.75
+        if type(eqLocOrInv) == "string" and SUFFIX_SLOT_MUL[eqLocOrInv] then
+            sMul = SUFFIX_SLOT_MUL[eqLocOrInv]
+        elseif type(eqLocOrInv) == "number" and SUFFIX_INVID_MUL[eqLocOrInv] then
+            sMul = SUFFIX_INVID_MUL[eqLocOrInv]
+        end
+        return math.max(1, math.floor(pts * qMul * sMul + 0.5))
+    end
+
+    local TIP_STAT_PATTERNS = {
+        { pat = "к силе атаки", sid = 38 },
+        { pat = "силы атаки", sid = 38 },
+        { pat = "силу атаки", sid = 38 },
+        { pat = "к силе заклинаний", sid = 45 },
+        { pat = "силы заклинаний", sid = 45 },
+        { pat = "силу заклинаний", sid = 45 },
+        { pat = "проникающ", sid = 47 },
+        { pat = "пробивания брони", sid = 44 },
+        { pat = "показатель блокирования", sid = 48 },
+        { pat = "восстановление маны", sid = 43 },
+        { pat = "ед. маны раз в 5", sid = 43 },
+        { pat = "к силе", sid = 4 },
+        { pat = "к ловкости", sid = 3 },
+        { pat = "к выносливости", sid = 7 },
+        { pat = "к интеллекту", sid = 5 },
+        { pat = "к духу", sid = 6 },
+        { pat = "рейтинг защиты", sid = 12 },
+        { pat = "рейтинг уклонения", sid = 13 },
+        { pat = "рейтинг парирования", sid = 14 },
+        { pat = "рейтинг блокирования", sid = 15 },
+        { pat = "рейтинг меткости", sid = 31 },
+        { pat = "рейтинг критического", sid = 32 },
+        { pat = "рейтинг устойчивости", sid = 35 },
+        { pat = "рейтинг скорости", sid = 36 },
+        { pat = "рейтинг мастерства", sid = 37 },
+        { pat = "armor penetration", sid = 44 },
+        { pat = "spell penetration", sid = 47 },
+        { pat = "block value", sid = 48 },
+        { pat = "mana per 5", sid = 43 },
+        { pat = "strength", sid = 4 },
+        { pat = "agility", sid = 3 },
+        { pat = "stamina", sid = 7 },
+        { pat = "intellect", sid = 5 },
+        { pat = "spirit", sid = 6 },
+        { pat = "attack power", sid = 38 },
+        { pat = "spell power", sid = 45 },
+        { pat = "critical strike rating", sid = 32 },
+        { pat = "hit rating", sid = 31 },
+        { pat = "haste rating", sid = 36 },
+        { pat = "defense rating", sid = 12 },
+        { pat = "dodge rating", sid = 13 },
+        { pat = "parry rating", sid = 14 },
+    }
 
     function AP.ExtractLiveStatsAndMeta(eid, link)
         local targetLink = link or ("item:" .. eid)
@@ -1353,9 +1512,10 @@ do
             if okn and na then excluded = true end
         end
 
-        -- Scan tooltip ONLY for class restriction and random-enchant detection when cached & out of combat
+        -- Scan tooltip for class restriction, random-enchant flag, and fallback stat lines (e.g. negative random suffixes)
         local allowCls = -1
         local isRand = false
+        local needTipStats = (coreSum <= 0)
         if not (InCombatLockdown and InCombatLockdown()) then
             scanTip:SetOwner(UIParent, "ANCHOR_NONE")
             scanTip:ClearLines()
@@ -1388,6 +1548,29 @@ do
                             end
                         elseif (txt:find(rndTxt, 1, true) or txt:find("<Случайные", 1, true) or txt:find("Random enchantment", 1, true)) and not link then
                             isRand = true
+                        elseif needTipStats then
+                            local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+                            local low = AP.Norm and AP.Norm(clean) or clean:lower()
+                            -- Skip temporary Use/Proc effects so proc trinkets are never saved as permanent base stats
+                            local isTempEffect = low:find("^использование:") or low:find("^use:")
+                                or low:find("вероятност", 1, true) or low:find("шанс", 1, true)
+                                or low:find("при попадан", 1, true) or low:find("chance on", 1, true)
+                                or low:find("на %d+ сек") or low:find("for %d+ sec")
+                            local isArmorLine = (low:find("брон", 1, true) or low:find("armor", 1, true))
+                                and not low:find("пробивания брони", 1, true) and not low:find("armor penetration", 1, true)
+                            local val = (not isTempEffect and not isArmorLine and not low:find("сопротивл", 1, true))
+                                and (tonumber(clean:match("^%+(%d+)")) or tonumber(low:match("на (%d+)")) or tonumber(low:match("by (%d+)")))
+                                or nil
+                            if val and val > 0 then
+                                for _, sp in ipairs(TIP_STAT_PATTERNS) do
+                                    if low:find(sp.pat, 1, true) then
+                                        stTbl[sp.sid] = (stTbl[sp.sid] or 0) + val
+                                        coreSum = coreSum + val
+                                        hasAnyMod = true
+                                        break
+                                    end
+                                end
+                            end
                         end
                     end
                 end
@@ -1401,6 +1584,8 @@ do
             q = q or 0,
             ilvl = ilvl or 0,
             req = reqLvl or 0,
+            inv = (eqLoc and EQLOC_TO_INVID[eqLoc]) or 0,
+            eqLoc = eqLoc or "",
             armor = armor,
             hp = hpVal,
             stats = stTbl,
@@ -1412,15 +1597,17 @@ do
         }
     end
 
-    function AP:GetItemStats(itemId, sfxOrLink)
+    function AP:GetItemStats(itemId, sfxOrLink, metaHint)
         local eid = AP.ExtractItemId(itemId)
         if not eid then return nil, 0, 0, 0 end
 
         local sfx = 0
         local fullLink = nil
+        local uid = 0
         if type(sfxOrLink) == "string" and sfxOrLink:find("item:", 1, true) then
             fullLink = sfxOrLink
             sfx = AP.ExtractSuffix(sfxOrLink)
+            uid = tonumber(sfxOrLink:match("item:%d+:%-?%d*:%-?%d*:%-?%d*:%-?%d*:%-?%d*:%-?%d+:(%-?%d+)")) or 0
         elseif type(sfxOrLink) == "number" then
             sfx = sfxOrLink
         end
@@ -1430,21 +1617,44 @@ do
             AttuneParserDB.seenSuffixes = AttuneParserDB.seenSuffixes or {}
             AttuneParserDB.seenSuffixes[eid] = AttuneParserDB.seenSuffixes[eid] or {}
             local cachedSuf = AttuneParserDB.seenSuffixes[eid][sfx]
-            if not cachedSuf then
-                local sLink = fullLink or ("item:" .. eid .. ":0:0:0:0:0:" .. sfx .. ":0")
+            local isEstimatedUid = (metaHint and metaHint.uidEstimated == true) or (sfx < 0 and uid == 0)
+            -- Never trust a poisoned 0-stat cache entry; replace estimated entry once exact uniqueId is known
+            local needRefresh = (not cachedSuf) or ((cachedSuf.coreSum or 0) <= 0) or ((not isEstimatedUid) and uid ~= 0 and cachedSuf.est == true)
+            if needRefresh then
+                local usedEst = isEstimatedUid
+                local sLink = fullLink
+                if sfx < 0 and uid == 0 then
+                    local rec0 = AP.ParseItemRecord(eid)
+                    local giQ, giIlvl, giEq
+                    if type(GetItemInfo) == "function" then
+                        _, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(eid)
+                    end
+                    local il = tonumber((giIlvl and giIlvl > 0 and giIlvl) or (metaHint and metaHint.ilvl) or (rec0 and rec0.ilvl)) or 0
+                    local ql = tonumber((giQ and giQ > 0 and giQ) or (metaHint and metaHint.quality) or (rec0 and rec0.quality)) or 2
+                    local eq = (giEq and giEq ~= "" and giEq) or (metaHint and metaHint.eqLoc) or (rec0 and rec0.inv)
+                    local estFactor = AP.EstimateRandomSuffixFactor(il, ql, eq)
+                    sLink = "item:" .. eid .. ":0:0:0:0:0:" .. sfx .. ":" .. estFactor
+                    usedEst = true
+                elseif not sLink then
+                    sLink = "item:" .. eid .. ":0:0:0:0:0:" .. sfx .. ":0"
+                end
                 local ext = AP.ExtractLiveStatsAndMeta(eid, sLink)
-                if ext then
+                if ext and (ext.coreSum or 0) > 0 then
                     cachedSuf = {
                         name = ext.name,
                         stats = ext.stats,
                         coreSum = ext.coreSum,
                         armor = ext.armor,
                         hp = ext.hp,
+                        est = usedEst or nil,
                     }
                     AttuneParserDB.seenSuffixes[eid][sfx] = cachedSuf
+                elseif ext and not cachedSuf then
+                    -- Return live metadata without poisoning persistent cache with 0 stats
+                    return ext.stats or {}, ext.coreSum or 0, ext.armor or 0, ext.hp or 0
                 end
             end
-            if cachedSuf then
+            if cachedSuf and (cachedSuf.coreSum or 0) > 0 then
                 return cachedSuf.stats or {}, cachedSuf.coreSum or 0, cachedSuf.armor or 0, cachedSuf.hp or 0
             end
         end
@@ -1454,11 +1664,11 @@ do
     end
 
     local absorbChecksRunning = false
-    function AP:CanHeroAbsorb(itemId, link)
+    function AP:CanHeroAbsorb(itemId, link, metaHint)
         local eid = AP.ExtractItemId(itemId)
         if not eid then return false, false, "invalid" end
 
-        local useCache = (not link)
+        local useCache = (not link) and (not metaHint)
         local aCache = useCache and AP._mem.absorbCache() or nil
         if aCache and aCache[eid] then
             local c = aCache[eid]
@@ -1467,15 +1677,26 @@ do
 
         local rec = AP.ParseItemRecord(eid)
         local usable, accOk, reason = true, true, nil
+        local giNm, _, giQ, giIlvl, _, _, _, _, giEq
+        if type(GetItemInfo) == "function" then
+            if link then giNm, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(link) end
+            if not giNm then giNm, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(eid) end
+        end
+        local isCached = (giNm ~= nil)
 
-        if rec.noAttune or EXCLUDED_INVID[rec.inv] or (rec.quality > 0 and rec.quality < 2) then
+        local effQ = (giQ and giQ > 0 and giQ) or (rec.quality > 0 and rec.quality) or (metaHint and tonumber(metaHint.quality)) or 0
+        local invExcluded = (rec.inv > 0 and EXCLUDED_INVID[rec.inv])
+            or (rec.inv == 0 and rec.statsKnown and (not giEq or giEq == ""))
+        if rec.noAttune or invExcluded or (giEq and EXCLUDED_INVTYPE[giEq]) or (effQ > 0 and effQ < 2) then
+            usable, accOk, reason = false, false, "no_attune"
+        elseif isCached and (not giEq or giEq == "") and rec.inv == 0 then
             usable, accOk, reason = false, false, "no_attune"
         else
             local blankTbl = rawget(_G, "STORE_DATA_BLANK")
             local cat3Tbl = rawget(_G, "ATC_CAT3")
             if (cat3Tbl and cat3Tbl[eid] == true) or (blankTbl and blankTbl[eid] == true) then
                 usable, accOk, reason = false, false, "no_attune"
-            elseif link and type(_G.ATC_NoAttune) == "function" then
+            elseif link and isCached and type(_G.ATC_NoAttune) == "function" then
                 local okn, na = pcall(_G.ATC_NoAttune, link, eid)
                 if okn and na then usable, accOk, reason = false, false, "no_attune" end
             end
@@ -1491,8 +1712,9 @@ do
 
         if usable then
             local _, playerClass = UnitClass("player")
-            -- Call server CustomAttuneItemStatus only when link given or offline class/item metadata is missing
-            if (link or (rec.allowCls == -1 and (not rec.statsKnown or (rec.cls == 0 and rec.inv == 0)))) and type(_G.CustomAttuneItemStatus) == "function" then
+            -- Call server CustomAttuneItemStatus ONLY when item is cached in GetItemInfo:
+            -- CustomAttuneItemStatus calls IsAttunable("item:"..id) which falsely returns attun=false on uncached items!
+            if isCached and (link or (rec.allowCls == -1 and (not rec.statsKnown or (rec.cls == 0 and rec.inv == 0)))) and type(_G.CustomAttuneItemStatus) == "function" then
                 local sfx = link and AP.ExtractSuffix(link) or 0
                 local oks, _, cant, _, attun = pcall(_G.CustomAttuneItemStatus, eid, 0, sfx)
                 if oks and attun == false then
@@ -1533,8 +1755,8 @@ do
                         if okD and resD then dw = true end
                     end
                     if not dw and playerClass == "SHAMAN" then
-                        if type(_G.IsSpellKnown) == "function" and (_G.IsSpellKnown(30798) or _G.IsSpellKnown(674)) then
-                            dw = true
+                        if type(_G.IsSpellKnown) == "function" then
+                            dw = (_G.IsSpellKnown(30798) or _G.IsSpellKnown(674)) and true or false
                         else
                             local n = GetSpellInfo(30798) or GetSpellInfo(674)
                             dw = (n ~= nil and GetSpellInfo(n) ~= nil)
@@ -1547,7 +1769,7 @@ do
             end
         end
 
-        if aCache then
+        if aCache and (isCached or rec.statsKnown or not usable) then
             aCache[eid] = { usable, accOk, reason }
         end
         return usable, accOk, reason
@@ -1909,19 +2131,43 @@ do
         return out
     end
 
-    function AP:GetItemInfo(itemId, sfxOrLink)
+    function AP:GetItemInfo(itemId, sfxOrLink, metaHint)
         local eid = AP.ExtractItemId(itemId)
         if not eid then return nil end
 
         local sfx = (type(sfxOrLink) == "string") and AP.ExtractSuffix(sfxOrLink) or (tonumber(sfxOrLink) or 0)
         local rec = AP.ParseItemRecord(eid)
-        local stats, coreSum, armor, hp = AP:GetItemStats(eid, sfxOrLink or sfx)
+        local stats, coreSum, armor, hp = AP:GetItemStats(eid, sfxOrLink or sfx, metaHint)
         local status = AP:GetItemServerStatus(eid, sfxOrLink or sfx)
-        local usableOnHero, accountOk, cantReason = AP:CanHeroAbsorb(eid, (type(sfxOrLink) == "string") and sfxOrLink or nil)
+        local usableOnHero, accountOk, cantReason = AP:CanHeroAbsorb(eid, (type(sfxOrLink) == "string") and sfxOrLink or nil, metaHint)
         local srcMeta = AP:GetItemSources(eid)
 
-        local isNoReqLevel = (rec.req >= 0 and rec.req <= 1) and (not rec.noAttune) and (rec.ilvl >= 20 or coreSum > 0)
-        local isChest1_79 = (rec.req >= 2 and rec.req <= 79) and srcMeta.onlyHeavyQuest
+        local sfxName, giQ, giIlvl, giReq
+        if type(GetItemInfo) == "function" then
+            if sfx ~= 0 then
+                local sLink = (type(sfxOrLink) == "string" and sfxOrLink:find("item:", 1, true)) and sfxOrLink or ("item:" .. eid .. ":0:0:0:0:0:" .. sfx .. ":0")
+                sfxName, _, giQ, giIlvl, giReq = GetItemInfo(sLink)
+            end
+            if not sfxName then
+                local gn, _, gq, gil, greq = GetItemInfo(eid)
+                if not sfxName and sfx == 0 then sfxName = gn end
+                giQ = giQ or gq
+                giIlvl = giIlvl or gil
+                giReq = giReq or greq
+            end
+        end
+        if sfx ~= 0 and (not sfxName or sfxName == "") then
+            local cs = AttuneParserDB and AttuneParserDB.seenSuffixes and AttuneParserDB.seenSuffixes[eid] and AttuneParserDB.seenSuffixes[eid][sfx]
+            if cs and cs.name and cs.name ~= "" then sfxName = cs.name end
+        end
+
+        local effQuality = (rec.quality and rec.quality > 0 and rec.quality) or (giQ and giQ > 0 and giQ) or (metaHint and tonumber(metaHint.quality)) or 0
+        local effIlvl = (rec.ilvl and rec.ilvl > 0 and rec.ilvl) or (giIlvl and giIlvl > 0 and giIlvl) or (metaHint and tonumber(metaHint.ilvl)) or 0
+        local effReq = (rec.req and rec.req >= 0 and rec.req) or (giReq and giReq >= 0 and giReq) or -1
+        local effName = (sfx ~= 0 and sfxName and sfxName ~= "" and sfxName) or rec.name or sfxName or ("Предмет #" .. eid)
+
+        local isNoReqLevel = (effReq >= 0 and effReq <= 1) and (not rec.noAttune) and (effIlvl >= 20 or coreSum > 0)
+        local isChest1_79 = (effReq >= 2 and effReq <= 79) and srcMeta.onlyHeavyQuest
 
         local gainRatioNew = (status.newBasePct or 20) / 100
         local gainRatioMax = (status.maxPct or 90) / 100
@@ -1930,10 +2176,10 @@ do
         return {
             itemId = eid,
             sfx = sfx,
-            name = rec.name or GetItemInfo(eid) or ("Предмет #" .. eid),
-            quality = rec.quality,
-            ilvl = rec.ilvl,
-            reqLvl = rec.req,
+            name = effName,
+            quality = effQuality,
+            ilvl = effIlvl,
+            reqLvl = effReq,
             invType = rec.inv,
             cls = rec.cls,
             sub = rec.sub,
@@ -1941,8 +2187,8 @@ do
             hp = hp,
             stats = stats,
             coreStatsSum = coreSum,
-            statsKnown = rec.statsKnown,
-            hasRandomSuffix = rec.hasRandomSuffix,
+            statsKnown = rec.statsKnown or (coreSum > 0),
+            hasRandomSuffix = rec.hasRandomSuffix or (sfx ~= 0),
             isBoE = rec.isBoE,
             faction = rec.fac,
             wrongFaction = (cantReason == "faction"),
@@ -2432,10 +2678,8 @@ do
                 if matchFilter and (not onlyInstances or isInst) and levelOk then
                     local za = AP:GetZoneAnalysis(zid, { scope = scope, diffId = filterDiffId, excludeHeavyQuests = exclHeavy })
                     if za and za.modeAvailable ~= false then
-                        za.isLocked = isLocked
                         local fb = za.forgeByTier or {}
                         local nonTit = (za.newCount or 0) + (za.forgeCount or 0)
-                        za.nonTitanicCount = nonTit
                         local score = 0
                         if mode == "new" then
                             score = za.newMaxStats + (za.newCount * 10)
@@ -2462,8 +2706,13 @@ do
                             score = score + (za.inProgressBonus or 0) + (za.inProgressCount * 25)
                         end
                         if score > 0 then
-                            za.recScore = score
-                            table.insert(results, za)
+                            -- Shallow copy so per-call isLocked/recScore never mutates shared zoneCache
+                            local row = {}
+                            for k, v in pairs(za) do row[k] = v end
+                            row.isLocked = isLocked
+                            row.nonTitanicCount = nonTit
+                            row.recScore = score
+                            table.insert(results, row)
                         end
                     end
                 end
@@ -2896,9 +3145,167 @@ do
         return out
     end
 
-    function AP:GetItemOwnedWhere(itemId)
+    function AP:BuildOwnedItemsIndex()
+        local byEid = {}
+        local byEidSfx = {}
+        local function Mark(eid, rp, label)
+            if not eid or eid <= 0 then return end
+            if not byEid[eid] then byEid[eid] = label end
+            rp = tonumber(rp) or 0
+            if rp ~= 0 then
+                local k = eid .. ":" .. rp
+                if not byEidSfx[k] then byEidSfx[k] = label end
+            end
+        end
+        if type(GetInventoryItemLink) == "function" then
+            for slot = 1, 19 do
+                local lk = GetInventoryItemLink("player", slot)
+                if lk then
+                    Mark(AP.ExtractItemId(lk), AP.ExtractSuffix(lk), "Надето")
+                end
+            end
+        end
+        if type(GetContainerNumSlots) == "function" and type(GetContainerItemLink) == "function" then
+            for b = 0, 4 do
+                local nS = GetContainerNumSlots(b) or 0
+                for s = 1, nS do
+                    local lk = GetContainerItemLink(b, s)
+                    if lk then
+                        Mark(AP.ExtractItemId(lk), AP.ExtractSuffix(lk), "Сумки")
+                    end
+                end
+            end
+            if _G.BankFrame and _G.BankFrame:IsShown() then
+                for _, b in ipairs({ -1, 5, 6, 7, 8, 9, 10, 11 }) do
+                    local nS = GetContainerNumSlots(b) or 0
+                    for s = 1, nS do
+                        local lk = GetContainerItemLink(b, s)
+                        if lk then
+                            Mark(AP.ExtractItemId(lk), AP.ExtractSuffix(lk), "Банк")
+                        end
+                    end
+                end
+            end
+        end
+        local pib = rawget(_G, "PRIME_ItemBank")
+        local ss = AP.serverSync
+        local ibItems = (type(pib) == "table" and type(pib.items) == "table" and #pib.items > 0 and pib.items)
+            or (type(ss) == "table" and type(ss.ib) == "table" and ss.ib.items) or nil
+        if type(ibItems) == "table" then
+            for _, it in ipairs(ibItems) do
+                if type(it) == "table" and it.entry then
+                    local itRp = tonumber(it.suffix) or (it.link and AP.ExtractSuffix(it.link)) or 0
+                    Mark(it.entry, itRp, "Банк вещей")
+                end
+            end
+        end
+        local pwh = rawget(_G, "PRIME_WhereItems")
+        if type(pwh) == "table" then
+            if type(pwh.ib) == "table" then
+                for eid, cnt in pairs(pwh.ib) do if (cnt or 0) > 0 then Mark(eid, 0, "Банк вещей") end end
+            end
+            if type(pwh.bk) == "table" then
+                for eid, cnt in pairs(pwh.bk) do if (cnt or 0) > 0 then Mark(eid, 0, "Банк") end end
+            end
+            if type(pwh.pl) == "table" then
+                for eid, cnt in pairs(pwh.pl) do if (cnt or 0) > 0 then Mark(eid, 0, "Сборщик") end end
+            end
+        end
+        if type(ss) == "table" and type(ss.wh) == "table" then
+            if type(ss.wh.ib) == "table" then
+                for eid, cnt in pairs(ss.wh.ib) do if (cnt or 0) > 0 then Mark(eid, 0, "Банк вещей") end end
+            end
+            if type(ss.wh.bk) == "table" then
+                for eid, cnt in pairs(ss.wh.bk) do if (cnt or 0) > 0 then Mark(eid, 0, "Банк") end end
+            end
+            if type(ss.wh.pl) == "table" then
+                for eid, cnt in pairs(ss.wh.pl) do if (cnt or 0) > 0 then Mark(eid, 0, "Сборщик") end end
+            end
+        end
+        local pl = rawget(_G, "PRIME_PetLoot")
+        if type(pl) == "table" and type(pl.items) == "table" then
+            for _, it in pairs(pl.items) do
+                if type(it) == "table" and it.itemId then
+                    Mark(it.itemId, tonumber(it.sfx) or 0, "Сборщик")
+                end
+            end
+        end
+        for _, it in pairs(AP.petLootItems or {}) do
+            if type(it) == "table" and it.itemId then
+                Mark(it.itemId, tonumber(it.sfx) or 0, "Сборщик")
+            end
+        end
+        return { byEid = byEid, byEidSfx = byEidSfx }
+    end
+
+    function AP:GetItemOwnedWhere(itemId, randProp, ownedIndex)
         local eid = AP.ExtractItemId(itemId)
         if not eid then return false, nil end
+        local rp = tonumber(randProp) or 0
+        if type(ownedIndex) == "table" then
+            if rp ~= 0 then
+                local w = ownedIndex.byEidSfx and ownedIndex.byEidSfx[eid .. ":" .. rp]
+                if w then return true, w end
+                return false, nil
+            end
+            local w = ownedIndex.byEid and ownedIndex.byEid[eid]
+            if w then return true, w end
+            if type(GetItemCount) == "function" then
+                local inBags = GetItemCount(eid, false) or 0
+                if inBags > 0 then return true, "Сумки/Надето" end
+                local withBank = GetItemCount(eid, true) or 0
+                if withBank > 0 then return true, "Банк" end
+            end
+            return false, nil
+        end
+        if rp ~= 0 then
+            -- Random-suffix items are distinct attunement entries per (eid, randProp): check exact suffix!
+            if type(GetInventoryItemLink) == "function" then
+                for slot = 1, 19 do
+                    local lk = GetInventoryItemLink("player", slot)
+                    if lk and AP.ExtractItemId(lk) == eid and AP.ExtractSuffix(lk) == rp then
+                        return true, "Надето"
+                    end
+                end
+            end
+            if type(GetContainerNumSlots) == "function" and type(GetContainerItemLink) == "function" then
+                for b = 0, 4 do
+                    local nS = GetContainerNumSlots(b) or 0
+                    for s = 1, nS do
+                        local lk = GetContainerItemLink(b, s)
+                        if lk and AP.ExtractItemId(lk) == eid and AP.ExtractSuffix(lk) == rp then
+                            return true, "Сумки"
+                        end
+                    end
+                end
+            end
+            local pib = rawget(_G, "PRIME_ItemBank")
+            local ss = AP.serverSync
+            local ibItems = (type(pib) == "table" and type(pib.items) == "table" and #pib.items > 0 and pib.items)
+                or (type(ss) == "table" and type(ss.ib) == "table" and ss.ib.items) or nil
+            if type(ibItems) == "table" then
+                for _, it in ipairs(ibItems) do
+                    if type(it) == "table" and it.entry == eid then
+                        local itRp = tonumber(it.suffix) or (it.link and AP.ExtractSuffix(it.link)) or 0
+                        if itRp == rp then return true, "Банк вещей" end
+                    end
+                end
+            end
+            local pl = rawget(_G, "PRIME_PetLoot")
+            if type(pl) == "table" and type(pl.items) == "table" then
+                for _, it in pairs(pl.items) do
+                    if type(it) == "table" and it.itemId == eid and (tonumber(it.sfx) or 0) == rp then
+                        return true, "Сборщик"
+                    end
+                end
+            end
+            for _, it in pairs(AP.petLootItems or {}) do
+                if type(it) == "table" and it.itemId == eid and (tonumber(it.sfx) or 0) == rp then
+                    return true, "Сборщик"
+                end
+            end
+            return false, nil
+        end
         if type(GetItemCount) == "function" then
             local inBags = GetItemCount(eid, false) or 0
             if inBags > 0 then return true, "Сумки/Надето" end
@@ -2936,10 +3343,27 @@ do
         buyout = tonumber(buyout) or 0
         count = tonumber(count) or 1
         extra = type(extra) == "table" and extra or nil
-        local link = (extra and extra.link) or ("item:" .. eid .. ":" .. ((extra and extra.ench) or 0) .. ":0:0:0:0:" .. randProp .. ":" .. ((extra and extra.suffix) or 0))
-        local usable = AP:CanHeroAbsorb(eid, link)
+        local rec0 = AP.ParseItemRecord(eid)
+        local ilvlHint = (extra and tonumber(extra.ilvl)) or (extra and extra.primeRow and tonumber(extra.primeRow.ilvl)) or (rec0 and rec0.ilvl) or 0
+        local qHintNum = tonumber(qualityHint) or (extra and extra.primeRow and tonumber(extra.primeRow.quality)) or (rec0 and rec0.quality) or 0
+        local metaHint = { ilvl = ilvlHint, quality = qHintNum, eqLoc = extra and extra.eqLoc }
+        local uidPart = (extra and tonumber(extra.suffix)) or 0
+        if randProp < 0 and uidPart == 0 then
+            local giQ, giIlvl, giEq
+            if type(GetItemInfo) == "function" then
+                _, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(eid)
+            end
+            uidPart = AP.EstimateRandomSuffixFactor(
+                (giIlvl and giIlvl > 0 and giIlvl) or ilvlHint,
+                (giQ and giQ > 0 and giQ) or qHintNum,
+                (giEq and giEq ~= "" and giEq) or (rec0 and rec0.inv)
+            )
+            metaHint.uidEstimated = true
+        end
+        local link = (extra and extra.link) or ("item:" .. eid .. ":" .. ((extra and extra.ench) or 0) .. ":0:0:0:0:" .. randProp .. ":" .. uidPart)
+        local usable = AP:CanHeroAbsorb(eid, link, metaHint)
         if not usable then return nil end
-        local info = AP:GetItemInfo(eid, link)
+        local info = AP:GetItemInfo(eid, link, metaHint)
         if not info or info.isCompleted then return nil end
 
         local forgeKey = eid .. ":" .. buyout .. ":" .. count
@@ -2954,11 +3378,21 @@ do
 
         info.link = link
         info.randProp = randProp
-        if (not info.name or info.name == "" or info.name:find("^Предмет #")) and nameHint and nameHint ~= "" then
+        info.uncachedMeta = (not rec0.statsKnown) and (type(GetItemInfo) == "function") and (GetItemInfo(eid) == nil) and (GetItemInfo(link) == nil)
+        if randProp ~= 0 then
+            info.hasRandomSuffix = true
+            -- Prefer full suffixed name from AH server / client cache over bare base template name
+            if nameHint and nameHint ~= "" and ((not info.name) or info.name == "" or info.name:find("^Предмет #") or (rec0 and info.name == rec0.name and #nameHint > #info.name)) then
+                info.name = nameHint
+            end
+        elseif (not info.name or info.name == "" or info.name:find("^Предмет #")) and nameHint and nameHint ~= "" then
             info.name = nameHint
         end
-        if (not info.quality or info.quality <= 0) and qualityHint and qualityHint > 0 then
-            info.quality = qualityHint
+        if (not info.quality or info.quality <= 0) and qHintNum > 0 then
+            info.quality = qHintNum
+        end
+        if (not info.ilvl or info.ilvl <= 0) and ilvlHint > 0 then
+            info.ilvl = ilvlHint
         end
         info.buyout = buyout
         info.minBid = (extra and extra.minBid) or 0
@@ -2969,10 +3403,10 @@ do
         info.primeLot = extra and extra.primeLot or nil
         info.auctionIndex = extra and extra.auctionIndex or nil
         info.isBlacklisted = AP:IsItemBlacklisted(eid, srvTier)
-        local owned, ownedWhere = AP:GetItemOwnedWhere(eid)
+        local owned, ownedWhere = AP:GetItemOwnedWhere(eid, randProp, extra and extra.ownedIndex)
         info.isOwned = owned
         info.ownedWhere = ownedWhere
-        info.dedupKey = (info.hasRandomSuffix and randProp ~= 0) and (eid .. ":" .. randProp) or tostring(eid)
+        info.dedupKey = (randProp ~= 0) and (eid .. ":" .. randProp) or tostring(eid)
 
         if srvTier ~= nil and srvTier > info.doneTier then
             local lotPct = AP.TIER_PCT[srvTier] or 20
@@ -3007,6 +3441,7 @@ do
         if it.own then return false, "own", "Собственный лот" end
         if it.commodity then return false, "commodity", "Расходник (не экипировка)" end
         if it.isBlacklisted then return false, "blacklist", "В черном списке" end
+        if it.uncachedMeta then return false, "uncached", "Кэш предмета загружается..." end
         local dkey = it.dedupKey or tostring(it.itemId)
         if opts.sessionBought and opts.sessionBought[dkey] then
             return false, "bought", "Уже куплено в этой сессии"
@@ -3065,34 +3500,48 @@ do
 
     function AP:SortAuctionCandidates(out, sortMode)
         sortMode = sortMode or AP:GetSetting("aucSortBy") or "gps"
+        local eng = AP.aucEngine
+        local boughtMap = eng and eng.sessionBought or nil
+        local skippedMap = eng and eng.sessionSkipped or nil
+        local function GetPriorityBucket(it)
+            local dkey = it.dedupKey or tostring(it.itemId)
+            if boughtMap and boughtMap[dkey] then return 0 end -- [Купл.] -> самый конец списка
+            if it.isOwned or it.ownedWhere then return 1 end -- [Есть] -> конец списка
+            if (skippedMap and skippedMap[dkey]) or it.own or it.isBlacklisted or it.commodity then return 2 end -- [Проп.] / [Свой] / [ЧС]
+            if it.needsForgeCheck or it.uncachedMeta or (it.buyout or 0) <= 0 then return 3 end -- [Пров.] / кэш / только ставка
+            return 4 -- Нет у игрока и готово к выкупу -> верх списка
+        end
         table.sort(out, function(a, b)
-            local aReady = (not a.needsForgeCheck) and (not a.own) and ((a.buyout or 0) > 0) and 1 or 0
-            local bReady = (not b.needsForgeCheck) and (not b.own) and ((b.buyout or 0) > 0) and 1 or 0
+            local ab = GetPriorityBucket(a)
+            local bb = GetPriorityBucket(b)
+            if ab ~= bb then return ab > bb end
             if sortMode == "gps" then
-                if aReady ~= bReady then return aReady > bReady end
-                local ag = a.goldPerStat or 1e12
-                local bg = b.goldPerStat or 1e12
-                if math.abs(ag - bg) > 0.0001 then return ag < bg end
+                local ag = a.goldPerStat and math.floor(a.goldPerStat * 10000 + 0.5) or 1e16
+                local bg = b.goldPerStat and math.floor(b.goldPerStat * 10000 + 0.5) or 1e16
+                if ag ~= bg then return ag < bg end
                 if (a.gainNowStats or 0) ~= (b.gainNowStats or 0) then return (a.gainNowStats or 0) > (b.gainNowStats or 0) end
-                return (a.buyout or 0) < (b.buyout or 0)
+                if (a.buyout or 0) ~= (b.buyout or 0) then return (a.buyout or 0) < (b.buyout or 0) end
             elseif sortMode == "price" then
-                if aReady ~= bReady then return aReady > bReady end
                 local ap = (a.buyout and a.buyout > 0) and a.buyout or 1e15
                 local bp = (b.buyout and b.buyout > 0) and b.buyout or 1e15
                 if ap ~= bp then return ap < bp end
-                return (a.gainNowStats or 0) > (b.gainNowStats or 0)
+                if (a.gainNowStats or 0) ~= (b.gainNowStats or 0) then return (a.gainNowStats or 0) > (b.gainNowStats or 0) end
+            else
+                -- "stats" (default)
+                if (a.gainNowStats or 0) ~= (b.gainNowStats or 0) then return (a.gainNowStats or 0) > (b.gainNowStats or 0) end
+                if (a.isNew and 1 or 0) ~= (b.isNew and 1 or 0) then return a.isNew end
+                if (a.remainStats or 0) ~= (b.remainStats or 0) then return (a.remainStats or 0) > (b.remainStats or 0) end
+                if (a.buyout or 0) ~= (b.buyout or 0) then return (a.buyout or 0) < (b.buyout or 0) end
             end
-            -- "stats" (default)
-            if (a.gainNowStats or 0) ~= (b.gainNowStats or 0) then return (a.gainNowStats or 0) > (b.gainNowStats or 0) end
-            if (a.isNew and 1 or 0) ~= (b.isNew and 1 or 0) then return a.isNew end
-            if (a.remainStats or 0) ~= (b.remainStats or 0) then return (a.remainStats or 0) > (b.remainStats or 0) end
-            return (a.buyout or 0) < (b.buyout or 0)
+            if (a.itemId or 0) ~= (b.itemId or 0) then return (a.itemId or 0) < (b.itemId or 0) end
+            return (a.randProp or 0) < (b.randProp or 0)
         end)
         return out
     end
 
     function AP:GetAuctionForgeCandidates()
         local out = {}
+        local ownedIdx = AP:BuildOwnedItemsIndex()
         local pah = rawget(_G, "PrimeAH")
         if pah and pah.frame and pah.frame:IsShown() then
             local panels = pah.panels or {}
@@ -3107,6 +3556,7 @@ do
                         minBid = d.minBid or 0,
                         primeRow = ib.row,
                         primeLot = d,
+                        ownedIndex = ownedIdx,
                     })
                     if c then table.insert(out, c) end
                 end
@@ -3117,6 +3567,7 @@ do
                         local c = AP:BuildAuctionCandidate(d.entry, d.randProp or 0, d.minBuy or 0, d.qty or 1, d.own, d.name, d.quality, {
                             commodity = d.commodity and true or false,
                             primeRow = d,
+                            ownedIndex = ownedIdx,
                         })
                         if c then table.insert(out, c) end
                     end
@@ -3128,19 +3579,25 @@ do
         if not _G.AuctionFrameBrowse or not _G.AuctionFrameBrowse:IsShown() or type(GetAuctionItemInfo) ~= "function" then
             return out
         end
+        local batchN = (type(GetNumAuctionItems) == "function" and tonumber(GetNumAuctionItems("list"))) or 0
         local off = (type(FauxScrollFrame_GetOffset) == "function" and _G.BrowseScrollFrame and FauxScrollFrame_GetOffset(_G.BrowseScrollFrame)) or 0
-        local n = _G.NUM_BROWSE_TO_DISPLAY or 8
-        for i = 1, n do
-            local idx = off + i
-            local nm, _, count, quality, _, _, _, _, buyout9, buyout10, _, _, _, _, _, _, itemId17 = GetAuctionItemInfo("list", idx)
+        local startIdx = (batchN > 0) and 1 or (off + 1)
+        local endIdx = (batchN > 0) and math.min(50, batchN) or (off + (_G.NUM_BROWSE_TO_DISPLAY or 8))
+        local meName = (type(UnitName) == "function") and UnitName("player") or nil
+        for idx = startIdx, endIdx do
+            local nm, _, count, quality, _, _, minBid, _, buyout9, buyout10, _, owner12, _, owner14, _, _, itemId17 = GetAuctionItemInfo("list", idx)
             local link = (type(GetAuctionItemLink) == "function") and GetAuctionItemLink("list", idx) or nil
             local itemId = itemId17 or (link and AP.ExtractItemId(link))
             local buyout = (itemId17 and buyout10) or buyout9 or 0
+            local owner = (itemId17 and owner14) or owner12
+            local isOwn = (meName and owner and owner == meName) and true or false
             if nm and itemId then
                 local randProp = link and AP.ExtractSuffix(link) or 0
-                local c = AP:BuildAuctionCandidate(itemId, randProp, buyout, count or 1, false, nm, quality, {
+                local c = AP:BuildAuctionCandidate(itemId, randProp, buyout, count or 1, isOwn, nm, quality, {
                     link = link or ("item:" .. itemId),
+                    minBid = minBid or 0,
                     auctionIndex = idx,
+                    ownedIndex = ownedIdx,
                 })
                 if c then table.insert(out, c) end
             end
@@ -3234,7 +3691,7 @@ do
                 if pct then
                     parsedNum, parsedUnit = tonumber(pct), "%"
                 else
-                    local mult = desc:match("[xхXХ](%d+[%.%,]?%d*)")
+                    local mult = desc:match("[xX](%d+[%.%,]?%d*)") or desc:match("х(%d+[%.%,]?%d*)") or desc:match("Х(%d+[%.%,]?%d*)")
                     if mult then
                         mult = mult:gsub(",", ".")
                         parsedNum, parsedUnit = tonumber(mult), "x"
@@ -3302,6 +3759,7 @@ do
         local lgToTi = math.floor(lgAfterCraft / r2)
         local frost = cnt(ids.frostEmblem)
         local triumph = cnt(ids.triumphEmblem)
+        local masteryTok = cnt(ids.masteryToken or 70000)
         local triToFrost = math.floor(triumph / 2)
         local frostFromEmblems = triToFrost
             + math.floor(cnt(45624) / 3)
@@ -3329,6 +3787,7 @@ do
             bagumDustEnabled = (bg.dustEn == true),
             frostEmblem = frost,
             triumphEmblem = triumph,
+            masteryToken = masteryTok,
             triToFrost = triToFrost,
             frostFromLowerEmblems = frostFromEmblems,
             totalFrostPotential = frost + frostFromEmblems,
@@ -3391,10 +3850,11 @@ do
                             local fs = _G["AttuneParserScanTipTextLeft" .. li]
                             local txt = fs and fs:GetText()
                             if txt then
-                                if txt:find("поглощ", 1, true) then
+                                local lowT = AP.Norm and AP.Norm(txt) or txt:lower()
+                                if lowT:find("поглощ", 1, true) then
                                     local pct = tonumber(txt:match("(%d+)%%"))
                                     if pct and pct > bestAttune then bestAttune = pct end
-                                elseif txt:find("Опытност", 1, true) or (txt:find("опыт", 1, true) and not txt:find("гильди", 1, true)) then
+                                elseif lowT:find("опытност", 1, true) or (lowT:find("опыт", 1, true) and not lowT:find("гильди", 1, true)) then
                                     local pct = tonumber(txt:match("(%d+)%%"))
                                     if pct and pct > bestExp then bestExp = pct end
                                 end
@@ -3410,9 +3870,7 @@ do
         giftCache.guildBonusKey = cacheKey
         giftCache.guildBonusPct = bestAttune
         giftCache.guildExpPct = bestExp
-        if bestAttune > (AP.guildAttuneBonusPct or 0) then
-            AP.guildAttuneBonusPct = bestAttune
-        end
+        AP.guildAttuneBonusPct = bestAttune
         return bestAttune, bestExp, true
     end
 
@@ -3534,6 +3992,7 @@ do
             guildPct = guildPct,
             guildKnown = guildKnown,
             worldLocked80 = AP.worldLocked80 or false,
+            worldLocked80Count = AP.worldLocked80Count or 0,
             isSaturday = gift and gift.isSaturday or false,
             hasElixir = gift and gift.hasElixir or false,
             hasExpElixir = gift and gift.hasExpElixir or false,
@@ -3624,8 +4083,9 @@ do
             curXP = cur,
             maxXP = mx,
             pct = (mx > 0) and math.floor((cur / mx) * 100 + 0.5) or 0,
-            guildPct = AP.guildAttuneBonusPct or 0,
+            guildPct = (type(IsInGuild) == "function" and not IsInGuild()) and 0 or (AP.guildAttuneBonusPct or 0),
             worldLocked80 = AP.worldLocked80 or false,
+            worldLocked80Count = AP.worldLocked80Count or 0,
             extraKind = (mw and mw.extraKind) or 1,
         }
     end
@@ -3712,6 +4172,8 @@ end
 -- ============================================================================
 do
     local warmQueue = {}
+    local warmRetry = {}
+    local warmPass = 0
     local warmZoneQueue = {}
     local warmZoneIdx = 1
     local warmActive = false
@@ -3724,6 +4186,8 @@ do
 
     local function BuildWarmQueue()
         warmQueue = {}
+        warmRetry = {}
+        warmPass = 0
         warmIdx = 1
         warmAnyChanged = false
         local items = AP.Data and AP.Data.Items
@@ -3759,6 +4223,23 @@ do
         end)
     end
 
+    function AP:IsStoreCacheBusy()
+        local sf = rawget(_G, "StoreFrame")
+        if type(sf) == "table" and type(sf.IsShown) == "function" and sf:IsShown() then
+            return true
+        end
+        local psf = rawget(_G, "PrimeStoreFrame")
+        if type(psf) == "table" and type(psf.IsShown) == "function" and psf:IsShown() then
+            return true
+        end
+        local cw = rawget(_G, "PrimeCacheWarmer")
+        if type(cw) == "table" and type(cw.StoreBusy) == "function" then
+            local ok, busy = pcall(cw.StoreBusy)
+            if ok and busy then return true end
+        end
+        return false
+    end
+
     warmDriver:SetScript("OnUpdate", function(self, elapsed)
         self.acc = self.acc + (elapsed or 0)
 
@@ -3772,7 +4253,7 @@ do
             if warmZoneIdx <= #warmZoneQueue then
                 local z = warmZoneQueue[warmZoneIdx]
                 warmZoneIdx = warmZoneIdx + 1
-                AP:GetZoneAnalysis(z.id, { diffId = 1, isRaid = z.isRaid, exp = z.exp, scope = "hero" })
+                AP:GetZoneAnalysis(z.id, { diffId = nil, isRaid = z.isRaid, exp = z.exp, scope = "hero" })
                 return
             else
                 warmZoneActive = false
@@ -3786,8 +4267,23 @@ do
         if self.acc < 0.30 then return end
         self.acc = 0
 
-        if not warmActive or warmIdx > #warmQueue then
+        if not warmActive then
+            self:Hide()
+            return
+        end
+
+        if warmIdx > #warmQueue then
+            if #warmRetry > 0 and warmPass < 2 then
+                -- Phase 2: harvest items whose WDB cache populated after SetHyperlink
+                warmPass = warmPass + 1
+                warmQueue = warmRetry
+                warmRetry = {}
+                warmIdx = 1
+                self.acc = -0.90
+                return
+            end
             warmActive = false
+            warmRetry = {}
             self:Hide()
             if warmAnyChanged then
                 warmAnyChanged = false
@@ -3797,11 +4293,14 @@ do
             return
         end
 
-        -- Guard against 32-bit #134 crashes: pause strictly in combat or instances
+        -- Guard against 32-bit #134 crashes: pause strictly in combat, instances, or Store warming
         if (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player")) then
             return
         end
         if IsInInstance and select(1, IsInInstance()) then
+            return
+        end
+        if AP:IsStoreCacheBusy() then
             return
         end
 
@@ -3824,7 +4323,7 @@ do
                     warmAnyChanged = true
                 end
             else
-                -- Touch SetHyperlink only gently outside instances for uncached instance items
+                -- Touch SetHyperlink only gently outside instances and re-queue for Phase 2 harvest
                 local tip = _G.AttuneParserScanTip
                 if tip then
                     tip:SetOwner(UIParent, "ANCHOR_NONE")
@@ -3832,10 +4331,13 @@ do
                     pcall(function() tip:SetHyperlink("item:" .. eid) end)
                     tip:Hide()
                 end
+                if warmPass < 2 then
+                    warmRetry[#warmRetry + 1] = eid
+                end
             end
         end
 
-        if warmIdx > #warmQueue and warmAnyChanged then
+        if warmIdx > #warmQueue and #warmRetry == 0 and warmAnyChanged then
             warmAnyChanged = false
             AP:InvalidateCaches(true)
             AP:Fire("SCAN_PROGRESS", #warmQueue, #warmQueue)
@@ -3845,6 +4347,7 @@ do
     function AP:StartZonePrewarm()
         if #warmZoneQueue == 0 then BuildWarmZoneQueue() end
         if #warmZoneQueue == 0 then return 0 end
+        if warmZoneIdx > #warmZoneQueue then warmZoneIdx = 1 end
         warmZoneActive = true
         warmDriver:Show()
         return #warmZoneQueue
@@ -3936,22 +4439,37 @@ do
         end
     end)
 
+    local function IsAlreadyQueued(p, bStr)
+        for i = 1, #srvReqQueue do
+            local q = srvReqQueue[i]
+            if q.p == p and q.b == bStr then return true end
+        end
+        return false
+    end
+
     function AP:ClaimMilestone(id)
         id = tonumber(id)
         if not id or not HasPrimeTransport() then return false end
         if InCombatLockdown and InCombatLockdown() then return false end
-        table.insert(srvReqQueue, { p = "ACMSG_ATM_CLAIM", b = tostring(id) })
+        local bStr = tostring(id)
+        if not IsAlreadyQueued("ACMSG_ATM_CLAIM", bStr) then
+            table.insert(srvReqQueue, { p = "ACMSG_ATM_CLAIM", b = bStr })
+        end
         zoneReqFrame:Show()
         return true
     end
 
     function AP:ClaimAllMilestones()
         if not HasPrimeTransport() then return 0 end
+        if InCombatLockdown and InCombatLockdown() then return 0 end
         local queued = 0
         for _, m in ipairs((AP.serverMilestones and AP.serverMilestones.list) or {}) do
             if m.state == 1 and m.id then
-                table.insert(srvReqQueue, { p = "ACMSG_ATM_CLAIM", b = tostring(m.id) })
-                queued = queued + 1
+                local bStr = tostring(m.id)
+                if not IsAlreadyQueued("ACMSG_ATM_CLAIM", bStr) then
+                    table.insert(srvReqQueue, { p = "ACMSG_ATM_CLAIM", b = bStr })
+                    queued = queued + 1
+                end
             end
         end
         if queued > 0 then zoneReqFrame:Show() end
@@ -4059,6 +4577,7 @@ do
             QueueServerReq("ACMSG_AS_REQ")
             QueueServerReq("ACMSG_AAMASK_REQ")
             QueueServerReq("ACMSG_AAQUAL_REQ")
+            QueueServerReq("ACMSG_AAORDER_REQ")
             QueueServerReq("ACMSG_AABOE_REQ")
             QueueServerReq("ACMSG_FORGE_GSYNC")
             if type(QueryQuestsCompleted) == "function" then
@@ -4432,13 +4951,16 @@ do
             local bucket = AP.serverZoneItems[topId]
             if payload and payload ~= "" then
                 for rec in payload:gmatch("([^;]+)") do
-                    local e, q, sl, st, ab, md, pc = rec:match("^(%d+):(%d+):(%d+):(%d+):(%d+):(%d+):(%d+)")
-                    local sfx = 0
-                    if not e then
-                        local e2, s2, q2, sl2, st2, md2, pc2 = rec:match("^(%d+):([-%d]+):(%d+):(%d+):(%d+):(%d+):(%d+)")
-                        if e2 then
-                            e, sfx, q, sl, st, md, pc = e2, tonumber(s2) or 0, q2, sl2, st2, md2, pc2
-                            ab = ((tonumber(pc2) or 0) >= 100) and "1" or "0"
+                    local f1, f2, f3, f4, f5, f6, f7 = rec:match("^(%d+):(%-?%d+):(%d+):(%d+):(%d+):(%d+):(%d+)")
+                    local e, sfx, q, sl, st, ab, md, pc
+                    if f1 then
+                        local n2, n5 = tonumber(f2) or 0, tonumber(f5) or 0
+                        -- Format 2 (e:sfx:q:sl:st:md:pc) when f2 < 0 or f2 > 7 (invalid quality) or f5 > 1 (invalid boolean ab)
+                        if n2 < 0 or n2 > 7 or n5 > 1 then
+                            e, sfx, q, sl, st, md, pc = f1, n2, f3, f4, f5, f6, f7
+                            ab = ((tonumber(f7) or 0) >= 100) and "1" or "0"
+                        else
+                            e, sfx, q, sl, st, ab, md, pc = f1, 0, f2, f3, f4, f5, f6, f7
                         end
                     end
                     local eid = tonumber(e)
@@ -4453,7 +4975,7 @@ do
                             pct = tonumber(pc) or 0,
                             suffix = sfx,
                         }
-                        if isAbsItem and not AP.serverAbsorbedItems[eid] then
+                        if isAbsItem and sfx == 0 and not AP.serverAbsorbedItems[eid] then
                             AP.serverAbsorbedItems[eid] = true
                             AP:InvalidateItemStatus(eid)
                         end
@@ -4518,14 +5040,16 @@ do
                 }
             end
         elseif prefix == "ASMSG_PETLOOT_STATE" then
-            local v = {}
-            for x in (msg .. ":"):gmatch("([^:]*):") do v[#v + 1] = tonumber(x) end
-            if #v >= 15 then
+            local v, n = {}, 0
+            for x in (msg .. ":"):gmatch("([^:]*):") do n = n + 1; v[n] = tonumber(x) or 0 end
+            if n >= 15 then
+                local prevSt = AP.petLootState
                 local rev = v[21] or 0
                 local cnt = v[9] or 0
                 local pTier = math.max(0, math.min(5, v[7] or 0))
                 local pCap = (v[10] and v[10] > 0) and v[10] or (AP.PETLOOT_CAPS and AP.PETLOOT_CAPS[pTier]) or 100
-                if (AP.petLootState and AP.petLootState.rev ~= rev) or cnt == 0 then
+                local sameRev = (prevSt and prevSt.rev == rev)
+                if (not sameRev) or cnt == 0 then
                     AP.petLootItems = {}
                 end
                 AP.petLootState = {
@@ -4541,14 +5065,16 @@ do
                     flags = v[23] or 0,
                     dspHas = v[28] or 0,
                     dspSkill = v[29] or 0,
+                    page = sameRev and prevSt.page or nil,
+                    pages = sameRev and prevSt.pages or nil,
                     loaded = true,
                 }
                 AP:Fire("PETLOOT_UPDATED", prefix)
             end
         elseif prefix == "ASMSG_PETLOOT_ITEMS" then
-            local v = {}
-            for x in (msg .. ":"):gmatch("([^:]*):") do v[#v + 1] = tonumber(x) end
-            if v[1] and v[2] and v[3] then
+            local v, n = {}, 0
+            for x in (msg .. ":"):gmatch("([^:]*):") do n = n + 1; v[n] = tonumber(x) or 0 end
+            if n >= 3 then
                 AP.petLootState.page = v[1]
                 AP.petLootState.pages = math.max(1, v[2])
                 AP.petLootState.total = v[3]
@@ -4556,14 +5082,14 @@ do
                 AP:Fire("PETLOOT_UPDATED", prefix)
             end
         elseif prefix == "ASMSG_PETLOOT_ITEM" then
-            local v = {}
-            for x in (msg .. ":"):gmatch("([^:]*):") do v[#v + 1] = tonumber(x) end
+            local v, n = {}, 0
+            for x in (msg .. ":"):gmatch("([^:]*):") do n = n + 1; v[n] = tonumber(x) or 0 end
             local row, dbId, itemId = v[1], v[2], v[3]
-            if row and dbId and itemId then
+            if n >= 3 and dbId > 0 and itemId > 0 then
                 AP.petLootItems[dbId] = {
                     dbId = dbId,
                     itemId = itemId,
-                    count = v[4] or 1,
+                    count = (v[4] and v[4] > 0) and v[4] or 1,
                     forgeTier = v[5] or 0,
                     absBP = v[6] or 0,
                     done = v[7] or 0,
@@ -4580,8 +5106,8 @@ do
                 AP:Fire("PETLOOT_UPDATED", prefix)
             end
         elseif prefix == "ASMSG_PETLOOT_JUNK" then
-            local v = {}
-            for x in (msg .. ":"):gmatch("([^:]*):") do v[#v + 1] = tonumber(x) end
+            local v, n = {}, 0
+            for x in (msg .. ":"):gmatch("([^:]*):") do n = n + 1; v[n] = tonumber(x) or 0 end
             local wasRun = AP.petLootJunk and AP.petLootJunk.running ~= nil
             local busy = v[10] == 1
             AP.petLootJunk = AP.petLootJunk or {}
@@ -4744,7 +5270,9 @@ do
                 }
                 if f[5] == "w2" then
                     w.v2 = true
-                    w.worldLocked = (tonumber(f[12]) or 0) ~= 0
+                    local wlCount = tonumber(f[12]) or 0
+                    w.worldLockedCount = wlCount
+                    w.worldLocked = (wlCount ~= 0)
                     local b = {}
                     for x in (f[18] or ""):gmatch("%d+") do table.insert(b, tonumber(x) or 0) end
                     w.gift = b[1] or 0
@@ -4755,6 +5283,7 @@ do
                     w.catalog = tonumber(f[21])
                     AP.guildAttuneBonusPct = w.guildPct
                     AP.worldLocked80 = w.worldLocked
+                    AP.worldLocked80Count = wlCount
                 end
                 AP.mentorWhere = w
                 AP:Fire("PARAGON_UPDATED", AP.paragon)
@@ -4789,6 +5318,8 @@ do
     evFrame:RegisterEvent("ADDON_LOADED")
     evFrame:RegisterEvent("PLAYER_LOGIN")
     evFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+    evFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    evFrame:RegisterEvent("PLAYER_TALENT_UPDATE")
     evFrame:RegisterEvent("CHAT_MSG_ADDON")
     evFrame:RegisterEvent("QUEST_QUERY_COMPLETE")
     evFrame:RegisterEvent("UNIT_AURA")
@@ -4797,6 +5328,8 @@ do
     evFrame:RegisterEvent("COMPANION_UPDATE")
     evFrame:RegisterEvent("GUILDBANKFRAME_OPENED")
     evFrame:RegisterEvent("GUILDBANKBAGSLOTS_CHANGED")
+    local pendingLoginSync = false
+    local pendingQuestQuery = false
     local PLAYER_DIST = {
         WHISPER = true, PARTY = true, RAID = true, GUILD = true,
         OFFICER = true, BATTLEGROUND = true, CHANNEL = true,
@@ -4804,7 +5337,8 @@ do
     local function IsServerAddonMsg(dist, sender)
         if dist and PLAYER_DIST[dist] and sender and sender ~= "" and type(UnitName) == "function" then
             local me = UnitName("player")
-            if me and me ~= "" and sender ~= me then
+            local sShort = sender:match("^([^%-]+)") or sender
+            if me and me ~= "" and sShort ~= me then
                 return false
             end
         end
@@ -4823,14 +5357,22 @@ do
             if type(RequestRaidInfo) == "function" then pcall(RequestRaidInfo) end
             AP.After(2.0, function()
                 AP:GetActiveDailyGift(true)
-                AP:RequestServerSync(false)
+                if InCombatLockdown and InCombatLockdown() then
+                    pendingLoginSync = true
+                else
+                    AP:RequestServerSync(false)
+                end
                 AP:StartZonePrewarm()
             end, "ap_login_sync")
             if not questQueriedOnce then
                 AP.After(3.2, function()
-                    if not questQueriedOnce and not (InCombatLockdown and InCombatLockdown()) and type(QueryQuestsCompleted) == "function" then
-                        questQueriedOnce = true
-                        pcall(QueryQuestsCompleted)
+                    if not questQueriedOnce and type(QueryQuestsCompleted) == "function" then
+                        if InCombatLockdown and InCombatLockdown() then
+                            pendingQuestQuery = true
+                        else
+                            questQueriedOnce = true
+                            pcall(QueryQuestsCompleted)
+                        end
                     end
                 end, "ap_quest_sync")
             end
@@ -4839,6 +5381,22 @@ do
                     AP:StartBackgroundScan()
                 end
             end, "ap_bg_stats_scan")
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            if pendingLoginSync then
+                pendingLoginSync = false
+                AP:RequestServerSync(false)
+            end
+            if pendingQuestQuery and not questQueriedOnce and type(QueryQuestsCompleted) == "function" then
+                pendingQuestQuery = false
+                questQueriedOnce = true
+                pcall(QueryQuestsCompleted)
+            end
+        elseif event == "PLAYER_TALENT_UPDATE" then
+            if AP._mem and AP._mem.absorbCache then
+                local ac = AP._mem.absorbCache()
+                for k in pairs(ac) do ac[k] = nil end
+            end
+            AP:InvalidateZoneCache(nil)
         elseif event == "UPDATE_INSTANCE_INFO" then
             AP._mem.normZoneLookup = nil
             AP:Fire("ATTUNE_UPDATED", "UPDATE_INSTANCE_INFO")

@@ -110,6 +110,10 @@ do
         if not ej or not ej:IsShown() then
             return { open = false }
         end
+        if (ej.instanceSelect and ej.instanceSelect.IsShown and ej.instanceSelect:IsShown())
+            or (ej.encounter and ej.encounter.IsShown and not ej.encounter:IsShown()) then
+            return { open = true }
+        end
         BuildEJIndex(false)
 
         local ejId = tonumber(ej.instanceID)
@@ -302,12 +306,24 @@ do
 
         local isValidFn = rawget(_G, "EJ_IsValidInstanceDifficulty")
         local getDiffInfoFn = rawget(_G, "GetDifficultyInfo")
+        local ejGetDiffInfoFn = rawget(_G, "EJ_GetDifficultyInfo")
         local targetId = nil
 
-        if type(getDiffInfoFn) == "function" then
+        if type(ejGetDiffInfoFn) == "function" or type(getDiffInfoFn) == "function" then
+            local isRaidHint = (wantPlayers == 10 or wantPlayers == 25) and true or false
             for _, did in ipairs(GetValidEJDiffIDs()) do
-                local ok, dName, _, isH = pcall(getDiffInfoFn, did)
-                if ok and dName then
+                local ok, dName, _, isH
+                if type(ejGetDiffInfoFn) == "function" then
+                    ok, dName, isH = pcall(ejGetDiffInfoFn, did, isRaidHint)
+                    if ok and type(dName) == "table" then
+                        isH = dName.isHeroic
+                        dName = dName.name
+                    end
+                end
+                if (not ok or type(dName) ~= "string" or dName == "") and type(getDiffInfoFn) == "function" then
+                    ok, dName, _, isH = pcall(getDiffInfoFn, did)
+                end
+                if ok and type(dName) == "string" and dName ~= "" then
                     local nmMatch = DiffTextMatches(dName, wantPlayers, wantHeroic)
                     if nmMatch and (wantHeroic == nil or isH == wantHeroic or (dName:find("гер", 1, true) ~= nil) == wantHeroic) then
                         targetId = did
@@ -318,9 +334,9 @@ do
         end
 
         if not targetId then
+            -- Prime 3.3.5 uses raid difficulties 1=10N, 2=25N, 3=10H, 4=25H (never 5/6); retail uses 3=10N, 4=25N, 5=10H, 6=25H.
             local isRetailRaid = (type(isValidFn) == "function") and (
-                select(2, pcall(isValidFn, 3)) == true
-                or select(2, pcall(isValidFn, 5)) == true
+                select(2, pcall(isValidFn, 5)) == true
                 or select(2, pcall(isValidFn, 6)) == true
             )
             if wantPlayers == 25 and wantHeroic == true then
@@ -383,7 +399,7 @@ do
             if type(lootUpd) == "function" then pcall(lootUpd) end
         end
 
-        if wantPlayers or wantHeroic ~= nil then
+        if (wantPlayers or wantHeroic ~= nil) and not (InCombatLockdown and InCombatLockdown()) then
             for _, dbBtn in ipairs(FindEJDifficultyButtons(ej)) do
                 local curTxt = ExtractButtonText(dbBtn)
                 if not DiffTextMatches(curTxt, wantPlayers, wantHeroic) then
@@ -416,12 +432,13 @@ do
     end
 
     local function ClearEJClassFilter(ej)
-        local resetFilter = rawget(_G, "EJ_ResetLootFilter")
         local setFilter = rawget(_G, "EJ_SetLootFilter")
-        if type(resetFilter) == "function" then
-            pcall(resetFilter)
-        elseif type(setFilter) == "function" then
+        local resetFilter = rawget(_G, "EJ_ResetLootFilter")
+        -- On Prime 3.3.5, EJ_ResetLootFilter re-applies the player's own class filter; EJ_SetLootFilter(0) clears it.
+        if type(setFilter) == "function" then
             pcall(setFilter, 0, 0)
+        elseif type(resetFilter) == "function" then
+            pcall(resetFilter)
         end
 
         local clearFrame = rawget(_G, "EncounterJournalEncounterFrameInfoLootScrollFrameClassFilterClearFrame")
@@ -512,10 +529,12 @@ do
         if type(getNumEnc) ~= "function" then return nil, nil end
 
         local list = {}
+        local nameByEncId = {}
         for eIdx = 1, 35 do
             local encId, encName = ExtractEncounterEntry(getNumEnc, eIdx, ejId)
             if not encId then break end
-            table.insert(list, { encId = encId, encName = encName })
+            list[#list + 1] = { encId = encId, encName = encName }
+            nameByEncId[encId] = encName
             if type(selEnc) == "function" and type(getNumLoot) == "function" and type(getLoot) == "function" then
                 pcall(selEnc, encId)
                 local okN, nLoot = pcall(getNumLoot)
@@ -523,6 +542,28 @@ do
                     for lIdx = 1, nLoot do
                         if CheckLootMatchesItem(getLoot, lIdx, itemId) then
                             return encId, encName
+                        end
+                    end
+                end
+            end
+        end
+        -- Prime 3.3.5 EJ has no EJ_SelectEncounter; EJ_GetLootInfoByIndex returns (itemID, encounterID, name, ...) across the selected instance.
+        if type(selEnc) ~= "function" and type(getNumLoot) == "function" and type(getLoot) == "function" then
+            local okN, nLoot = pcall(getNumLoot)
+            if okN and nLoot and nLoot > 0 then
+                for lIdx = 1, nLoot do
+                    if CheckLootMatchesItem(getLoot, lIdx, itemId) then
+                        local r = { pcall(getLoot, lIdx) }
+                        local foundEncId = nil
+                        if r[1] then
+                            if type(r[2]) == "table" then
+                                foundEncId = tonumber(r[2].encounterID or r[2].encounterId)
+                            else
+                                foundEncId = tonumber(r[3])
+                            end
+                        end
+                        if foundEncId and foundEncId > 0 then
+                            return foundEncId, nameByEncId[foundEncId], list
                         end
                     end
                 end
@@ -613,15 +654,19 @@ do
                     for si = 1, math.min(20, cnt) do
                         local r = { pcall(_G.EJ_GetSearchResult, si) }
                         if r[1] then
+                            local sType = tonumber(r[3])
+                            local sInst = tonumber(r[5])
                             local matchedItem = false
-                            for k = 2, 8 do
-                                if r[k] == itemId or (type(r[k]) == "string" and AP.ExtractItemId(r[k]) == itemId) then
-                                    matchedItem = true
-                                    break
+                            if sType == nil or sType == 0 then
+                                for k = 2, 8 do
+                                    if r[k] == itemId or (type(r[k]) == "string" and AP.ExtractItemId(r[k]) == itemId) then
+                                        matchedItem = true
+                                        break
+                                    end
                                 end
                             end
-                            if matchedItem then
-                                local sEnc = tonumber(r[6]) or tonumber(r[5])
+                            if matchedItem and (not rec or not rec.ejId or not sInst or sInst == rec.ejId) then
+                                local sEnc = tonumber(r[6])
                                 if sEnc and sEnc > 0 then
                                     encId = sEnc
                                     break
@@ -670,7 +715,7 @@ do
                 pcall(dispEnc, encId)
                 openedBoss = true
             elseif type(openFn) == "function" then
-                pcall(openFn, rec and rec.tier, rec and rec.ejId, encId)
+                pcall(openFn, usedDiffId or -1, rec and rec.ejId, encId, nil, nil, itemId, rec and rec.tier)
                 openedBoss = true
             end
         end
@@ -700,6 +745,7 @@ do
         local ej = rawget(_G, "EncounterJournal")
         if not ej then return end
         if not ej:IsShown() then
+            if InCombatLockdown and InCombatLockdown() then return end
             if type(_G.ShowUIPanel) == "function" then
                 pcall(_G.ShowUIPanel, ej)
             else
@@ -733,7 +779,7 @@ do
                 if type(dispInst) == "function" then
                     pcall(dispInst, rec.ejId)
                 elseif type(openFn) == "function" then
-                    pcall(openFn, rec.tier, rec.ejId)
+                    pcall(openFn, -1, rec.ejId, nil, nil, nil, nil, rec.tier)
                 elseif type(selInst) == "function" then
                     pcall(selInst, rec.ejId)
                 end
@@ -795,6 +841,12 @@ do
         end
 
         if not ej:IsShown() then
+            if InCombatLockdown and InCombatLockdown() then
+                if DEFAULT_CHAT_FRAME then
+                    DEFAULT_CHAT_FRAME:AddMessage("|cff38bdf8[AttuneParser]|r Открытие Путеводителя недоступно в бою.")
+                end
+                return false
+            end
             local toggleFn = rawget(_G, "ToggleEncounterJournal")
             if type(toggleFn) == "function" then
                 pcall(toggleFn)
@@ -1433,6 +1485,9 @@ do
 
         local watcher = CreateFrame("Frame", nil, ej)
         watcher:SetScript("OnUpdate", function(_, elapsed)
+            if AP:GetSetting("showEJOverlay") == false and AP:GetSetting("showEJBadges") == false then
+                return
+            end
             badgeTimer = badgeTimer + elapsed
             if badgeTimer >= 0.35 then
                 badgeTimer = 0
@@ -1470,8 +1525,8 @@ end
 do
     local math_floor = math.floor
     local math_max = math.max
-    local AH_GAP = 0.32
-    local AH_BUSY_RETRY = 0.42
+    local AH_GAP = 0.27
+    local AH_BUSY_RETRY = 0.35
     local AH_TIMEOUT = 4.0
     local QMASK_ATTUNE = 124 -- q=2..6 (Необычное..Артефакт; серые и белые не поглощаются)
 
@@ -1483,6 +1538,7 @@ do
         SHAMAN      = { sub = 3, name = "Кольчуга" },
         ROGUE       = { sub = 2, name = "Кожа" },
         DRUID       = { sub = 2, name = "Кожа" },
+        DEMONHUNTER = { sub = 2, name = "Кожа" },
         MAGE        = { sub = 1, name = "Ткань" },
         PRIEST      = { sub = 1, name = "Ткань" },
         WARLOCK     = { sub = 1, name = "Ткань" },
@@ -1554,6 +1610,7 @@ do
         failedLotIds = {},
         boughtCount = 0,
         spentCopper = 0,
+        pendingSpentCopper = 0,
         gainedStats = 0,
         skippedCount = 0,
         failedCount = 0,
@@ -1561,6 +1618,8 @@ do
         lastErr = nil,
     }
     AP.aucEngine = eng
+
+    local FireEngineUpdate
 
     local function NextSeq()
         eng.seq = (eng.seq or 900000) + 1
@@ -1597,29 +1656,107 @@ do
     end
     eng.GetAutoBuyOpts = GetAutoBuyOpts
 
+    local CLASS_WEP_PASS1 = {
+        WARRIOR     = "2:0:-1,2:4:-1,2:7:-1,2:13:-1,2:15:-1",
+        PALADIN     = "2:0:-1,2:4:-1,2:7:-1",
+        DEATHKNIGHT = "2:0:-1,2:4:-1,2:7:-1",
+        HUNTER      = "2:0:-1,2:7:-1,2:13:-1,2:15:-1",
+        SHAMAN      = "2:0:-1,2:4:-1,2:13:-1,2:15:-1",
+        ROGUE       = "2:0:-1,2:4:-1,2:7:-1,2:13:-1,2:15:-1",
+        DRUID       = "2:4:-1,2:13:-1,2:15:-1",
+        DEMONHUNTER = "2:0:-1,2:7:-1,2:13:-1,2:15:-1",
+        PRIEST      = "2:4:-1,2:15:-1,2:19:-1",
+        MAGE        = "2:7:-1,2:15:-1,2:19:-1",
+        WARLOCK     = "2:7:-1,2:15:-1,2:19:-1",
+    }
+    local CLASS_WEP_PASS2 = {
+        WARRIOR     = "2:1:-1,2:5:-1,2:6:-1,2:8:-1,2:10:-1,2:2:-1,2:3:-1,2:16:-1,2:18:-1",
+        PALADIN     = "2:1:-1,2:5:-1,2:6:-1,2:8:-1",
+        DEATHKNIGHT = "2:1:-1,2:5:-1,2:6:-1,2:8:-1",
+        HUNTER      = "2:1:-1,2:6:-1,2:8:-1,2:10:-1,2:2:-1,2:3:-1,2:16:-1,2:18:-1",
+        SHAMAN      = "2:1:-1,2:5:-1,2:10:-1",
+        ROGUE       = "2:2:-1,2:3:-1,2:16:-1,2:18:-1",
+        DRUID       = "2:5:-1,2:6:-1,2:10:-1",
+        DEMONHUNTER = "2:0:-1,2:7:-1,2:13:-1",
+        PRIEST      = "2:10:-1",
+        MAGE        = "2:10:-1",
+        WARLOCK     = "2:10:-1",
+    }
+    local CLASS_SHIELD_OK = { WARRIOR = true, PALADIN = true, SHAMAN = true }
+    local CLASS_RELIC_SUB = { PALADIN = 7, DRUID = 8, SHAMAN = 9, DEATHKNIGHT = 10 }
+
     local function BuildScanPasses()
         local cls = (type(UnitClass) == "function") and select(2, UnitClass("player")) or nil
         local ai = cls and CLASS_ARMOR_INFO[cls] or nil
         local passes = {
-            { label = "Оружие (1H)", filter = "2:0:-1,2:4:-1,2:7:-1,2:13:-1,2:15:-1,2:19:-1" },
-            { label = "Оружие (2H/Дальн.)", filter = "2:1:-1,2:5:-1,2:6:-1,2:8:-1,2:10:-1,2:2:-1,2:3:-1,2:16:-1,2:18:-1" },
+            { label = "Оружие (1H)", filter = (cls and CLASS_WEP_PASS1[cls]) or "2:0:-1,2:4:-1,2:7:-1,2:13:-1,2:15:-1,2:19:-1" },
+            { label = "Оружие (2H/Дальн.)", filter = (cls and CLASS_WEP_PASS2[cls]) or "2:1:-1,2:5:-1,2:6:-1,2:8:-1,2:10:-1,2:2:-1,2:3:-1,2:16:-1,2:18:-1" },
         }
         if ai then
             passes[#passes + 1] = { label = "Доспехи (" .. ai.name .. ")", filter = "4:" .. ai.sub .. ":-1" }
         else
             passes[#passes + 1] = { label = "Доспехи", filter = "4:-1:-1" }
         end
-        passes[#passes + 1] = { label = "Бижутерия / Плащи / Щиты", filter = "4:0:-1,4:1:16,4:6:-1,4:7:-1,4:8:-1,4:9:-1,4:10:-1" }
+        local p4 = { "4:0:2", "4:0:11", "4:0:12", "4:0:23", "4:1:16" }
+        if not cls or CLASS_SHIELD_OK[cls] then p4[#p4 + 1] = "4:6:-1" end
+        if cls and CLASS_RELIC_SUB[cls] then
+            p4[#p4 + 1] = "4:" .. CLASS_RELIC_SUB[cls] .. ":-1"
+        elseif not cls then
+            p4[#p4 + 1] = "4:7:-1"
+            p4[#p4 + 1] = "4:8:-1"
+            p4[#p4 + 1] = "4:9:-1"
+            p4[#p4 + 1] = "4:10:-1"
+        end
+        passes[#passes + 1] = { label = "Бижутерия / Плащи / Щиты", filter = table.concat(p4, ",") }
         return passes
+    end
+
+    local aucWarmTip = nil
+    local function WarmAHItemEntry(entry)
+        if not entry or entry <= 0 then return false end
+        if type(GetItemInfo) == "function" and GetItemInfo(entry) then return false end
+        if (type(InCombatLockdown) == "function" and InCombatLockdown())
+           or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player")) then
+            return false
+        end
+        if type(AP.IsStoreCacheBusy) == "function" and AP:IsStoreCacheBusy() then return false end
+        local pah = rawget(_G, "PrimeAH")
+        if type(pah) == "table" and type(pah.CacheItem) == "function" then
+            pcall(pah.CacheItem, entry)
+            return true
+        end
+        if not aucWarmTip and type(CreateFrame) == "function" then
+            aucWarmTip = CreateFrame("GameTooltip", "AP_AHWarmScanTip", UIParent, "GameTooltipTemplate")
+        end
+        if aucWarmTip and type(aucWarmTip.SetHyperlink) == "function" then
+            aucWarmTip:SetOwner(UIParent, "ANCHOR_NONE")
+            pcall(aucWarmTip.SetHyperlink, aucWarmTip, "item:" .. entry)
+            aucWarmTip:Hide()
+            return true
+        end
+        return false
     end
 
     local function RebuildScanResults()
         local out = {}
+        local uncached = {}
+        local uncachedSeen = {}
+        local ownedIdx = (type(AP.BuildOwnedItemsIndex) == "function") and AP:BuildOwnedItemsIndex() or nil
         for _, row in pairs(eng.rawByKey) do
+            if row and row.entry and type(GetItemInfo) == "function" and not GetItemInfo(row.entry) then
+                if not uncachedSeen[row.entry] then
+                    uncachedSeen[row.entry] = true
+                    uncached[#uncached + 1] = row.entry
+                end
+            end
             local c = AP:BuildAuctionCandidate(row.entry, row.randProp, row.minBuy, row.qty, row.own, row.name, row.quality, {
                 commodity = row.commodity,
+                ilvl = row.ilvl,
+                class = row.class,
+                slots = row.slots,
                 primeRow = row,
                 forgeMap = eng.scanForgeMap,
+                ownedIndex = ownedIdx,
             })
             if c then out[#out + 1] = c end
         end
@@ -1627,25 +1764,85 @@ do
         eng.scanResults = out
         eng.hasScan = true
         eng.scanTime = GetTime()
-        return out
+        eng.uncachedCount = #uncached
+        return out, uncached
+    end
+
+    local function ScheduleScanWarmRefresh(uncached, wave)
+        wave = tonumber(wave) or 1
+        if not uncached or #uncached == 0 or wave > 3 then return end
+        local warmed = 0
+        for i = 1, #uncached do
+            if warmed >= 40 then break end
+            if WarmAHItemEntry(uncached[i]) then warmed = warmed + 1 end
+        end
+        if warmed > 0 and type(AP.After) == "function" then
+            AP.After(0.75, function()
+                if not eng.hasScan or eng.state ~= "IDLE" then return end
+                local kind = GetOpenAuctionKind()
+                if kind ~= "prime" then return end
+                local res, stillUncached = RebuildScanResults()
+                local elig, estC, estS = AP:GetAuctionAutoBuyPreview(res)
+                eng.statusText = string.format("Скан готов: %d лотов (под выкуп: %d, ~%s, +%d стат)%s",
+                    #res, #elig, FormatCoinsPlain(estC), estS,
+                    (#stillUncached > 0 and wave < 3) and (" | кэш: " .. #stillUncached) or "")
+                FireEngineUpdate()
+                if #stillUncached > 0 and wave < 3 then
+                    ScheduleScanWarmRefresh(stillUncached, wave + 1)
+                end
+            end, "ap_ah_warm_rebuild")
+        end
     end
 
     function AP:GetActiveAuctionCandidates()
         local kind = GetOpenAuctionKind()
         if kind == "prime" and eng.hasScan and type(eng.scanResults) == "table" then
-            -- Refresh dynamic ownership/blacklist/sort without losing scanned rows
+            -- Refresh dynamic ownership/blacklist/stats/sort in O(N) using single-pass ownership index
+            local ownedIdx = (type(AP.BuildOwnedItemsIndex) == "function") and AP:BuildOwnedItemsIndex() or nil
             local out = {}
             for _, it in ipairs(eng.scanResults) do
                 if it and it.itemId then
-                    local owned, ownedWhere = AP:GetItemOwnedWhere(it.itemId)
+                    local rp = tonumber(it.randProp) or 0
+                    local owned, ownedWhere = AP:GetItemOwnedWhere(it.itemId, rp, ownedIdx)
                     it.isOwned = owned
                     it.ownedWhere = ownedWhere
                     it.isBlacklisted = AP:IsItemBlacklisted(it.itemId, it.lotTier)
-                    -- Re-check if item was absorbed since scan
-                    local st = AP:GetItemServerStatus(it.itemId, it.sfx or 0)
+                    if rp ~= 0 and (it.coreStatsSum or 0) <= 0 and type(AP.GetItemStats) == "function" then
+                        local _, cs = AP:GetItemStats(it.itemId, it.link or rp, { ilvl = it.ilvl, quality = it.quality })
+                        if cs and cs > 0 then
+                            it.coreStatsSum = cs
+                            it.statsKnown = true
+                            local pct = tonumber(it.gainNowPct) or 0
+                            it.gainNowStats = math_floor(cs * (pct / 100) + 0.5)
+                            it.immediateNewStats = math_floor(cs * ((it.newBasePct or 20) / 100) + 0.5)
+                            if (it.buyout or 0) > 0 and (it.gainNowStats or 0) > 0 then
+                                it.goldPerStat = (it.buyout / 10000) / it.gainNowStats
+                            end
+                        end
+                    end
+                    -- Re-check if item was absorbed or tier advanced since scan
+                    local st = AP:GetItemServerStatus(it.itemId, it.sfx or rp)
                     if st and st.isCompleted then
                         it.isCompleted = true
+                    elseif st and it.lotTier ~= nil and (st.doneTier or -1) >= it.lotTier then
+                        -- Absorbed this tier since scan; lot no longer gives an upgrade
                     else
+                        if st then
+                            local newDone = st.doneTier or -1
+                            if newDone ~= it.doneTier then
+                                it.doneTier = newDone
+                                it.curPct = st.curPct or 0
+                                it.isNew = (newDone < 0)
+                                local targetPct = (it.lotTier ~= nil and AP.TIER_PCT and AP.TIER_PCT[it.lotTier]) or (it.isNew and (it.newBasePct or 20) or 100)
+                                it.gainNowPct = math_max(0, targetPct - (it.curPct or 0))
+                                it.gainNowStats = math_floor((it.coreStatsSum or 0) * ((it.gainNowPct or 0) / 100) + 0.5)
+                                if (it.buyout or 0) > 0 and (it.gainNowStats or 0) > 0 then
+                                    it.goldPerStat = (it.buyout / 10000) / it.gainNowStats
+                                else
+                                    it.goldPerStat = nil
+                                end
+                            end
+                        end
                         out[#out + 1] = it
                     end
                 end
@@ -1684,8 +1881,13 @@ do
     local driver = CreateFrame("Frame")
     driver:Hide()
 
-    local function FireEngineUpdate()
+    FireEngineUpdate = function()
         AP:Fire("AUCTION_ENGINE_UPDATED", eng.state)
+    end
+
+    local function EffectiveMoneyCopper()
+        local raw = (type(GetMoney) == "function" and GetMoney()) or 0
+        return math_max(0, raw - (eng.pendingSpentCopper or 0))
     end
 
     function AP:StopAuctionEngine(reason, silent)
@@ -1699,6 +1901,7 @@ do
         eng.curItem = nil
         eng.fetchedLots = nil
         eng.pendingBid = nil
+        eng.pendingSpentCopper = 0
         eng.buyQueue = {}
         eng.buyIdx = 0
         eng.buyTotal = 0
@@ -1725,6 +1928,7 @@ do
         eng.failedLotIds = {}
         eng.boughtCount = 0
         eng.spentCopper = 0
+        eng.pendingSpentCopper = 0
         eng.gainedStats = 0
         eng.skippedCount = 0
         eng.failedCount = 0
@@ -1755,6 +1959,7 @@ do
         eng.curItem = nil
         eng.fetchedLots = nil
         eng.pendingBid = nil
+        eng.pendingSpentCopper = 0
         eng.buyQueue = {}
         eng.buyIdx = 0
         eng.buyTotal = 0
@@ -1788,7 +1993,7 @@ do
             eng.buyIdx = eng.buyIdx + 1
             local it = eng.buyQueue[eng.buyIdx]
             if it and it.itemId then
-                local opts = GetAutoBuyOpts()
+                local opts = GetAutoBuyOpts(EffectiveMoneyCopper())
                 if eng.singleMode then
                     opts.maxPriceCopper = 0
                     opts.maxPerStatCopper = 0
@@ -1834,17 +2039,22 @@ do
 
     local function SendNextScanPass()
         if eng.scanPassIdx >= #eng.scanPasses then
-            local res = RebuildScanResults()
+            local res, uncached = RebuildScanResults()
             local elig, estC, estS = AP:GetAuctionAutoBuyPreview(res)
             eng.state = "IDLE"
             eng.curSeq = nil
             driver:Hide()
-            eng.statusText = string.format("Скан готов: %d лотов (под выкуп: %d, ~%s, +%d стат)",
-                #res, #elig, FormatCoinsPlain(estC), estS)
+            eng.statusText = string.format("Скан готов: %d лотов (под выкуп: %d, ~%s, +%d стат)%s",
+                #res, #elig, FormatCoinsPlain(estC), estS,
+                (uncached and #uncached > 0) and (" | кэш: " .. #uncached) or "")
             FireEngineUpdate()
+            if uncached and #uncached > 0 then
+                ScheduleScanWarmRefresh(uncached, 1)
+            end
             return
         end
         eng.scanPassIdx = eng.scanPassIdx + 1
+        eng.passRowCount = 0
         eng.retries = 0
         eng.curSeq = nil
         eng.waitUntil = eng.lastSendAt + AH_GAP
@@ -1952,6 +2162,7 @@ do
         eng.singleTargetMax = singleMaxCopper
         eng.skippedCount = 0
         eng.failedCount = 0
+        eng.pendingSpentCopper = 0
         eng.retries = 0
         eng.state = "BUY_FETCH_LOTS"
         AdvanceBuyQueue()
@@ -1988,7 +2199,7 @@ do
             return (a.id or 0) < (b.id or 0)
         end)
 
-        local opts = GetAutoBuyOpts()
+        local opts = GetAutoBuyOpts(EffectiveMoneyCopper())
         if eng.singleMode then
             opts.maxPriceCopper = eng.singleTargetMax or cur.buyout or 0
             opts.maxPerStatCopper = 0
@@ -2011,14 +2222,25 @@ do
                 local lotTier = cur.lotTier
                 local needsCheck = cur.needsForgeCheck
                 local gainPct = cur.gainNowPct or 0
-                local gainStats = cur.gainNowStats or 0
+                local liveCore = cur.coreStatsSum or 0
+                local exactCoreFound = nil
+                local rpLive = (lot.randProp and lot.randProp ~= 0) and lot.randProp or (cur.randProp or 0)
+                if rpLive ~= 0 and type(AP.GetItemStats) == "function" then
+                    local liveLink = "item:" .. cur.itemId .. ":" .. (lot.ench or 0) .. ":0:0:0:0:" .. rpLive .. ":" .. (lot.suffix or 0)
+                    local _, exactCore = AP:GetItemStats(cur.itemId, liveLink, { ilvl = cur.ilvl, quality = cur.quality })
+                    if exactCore and exactCore > 0 then
+                        liveCore = exactCore
+                        exactCoreFound = exactCore
+                    end
+                end
+                local gainStats = (liveCore > 0 and gainPct > 0) and math_floor(liveCore * (gainPct / 100) + 0.5) or (cur.gainNowStats or 0)
                 if liveTier ~= nil then
                     if liveTier > (cur.doneTier or -1) then
                         lotTier = liveTier
                         needsCheck = false
                         local lp = (AP.TIER_PCT and AP.TIER_PCT[liveTier]) or 20
                         gainPct = math_max(0, lp - (cur.curPct or 0))
-                        gainStats = math_floor((cur.coreStatsSum or 0) * (gainPct / 100) + 0.5)
+                        gainStats = math_floor(liveCore * (gainPct / 100) + 0.5)
                     else
                         lotTier = nil
                         needsCheck = true
@@ -2052,6 +2274,8 @@ do
                 }
                 local ok, code, rtxt = AP:EvaluateAuctionAutoBuy(probe, opts)
                 if ok then
+                    if exactCoreFound then cur.coreStatsSum = exactCoreFound end
+                    if gainStats > 0 then cur.gainNowStats = gainStats end
                     return lot, "ok", "ok", gainStats, lowestNonOwnBuyout
                 else
                     lastCode, lastReason = code, rtxt
@@ -2107,7 +2331,7 @@ do
                     local seq = NextSeq()
                     eng.curSeq = seq
                     eng.timeoutAt = now + AH_TIMEOUT
-                    SendAH("SEARCH", seq, -1, -1, QMASK_ATTUNE, 0, pass.filter, "")
+                    SendAH("SEARCH", seq, -1, -1, pass.qmask or QMASK_ATTUNE, 0, pass.filter, "")
                 end
             elseif eng.timeoutAt > 0 and now >= eng.timeoutAt then
                 eng.curSeq = nil
@@ -2178,13 +2402,16 @@ do
                 local liveId = id17 or (lnk and AP.ExtractItemId(lnk))
                 local liveBo = (id17 and bo10) or bo9 or 0
                 local maxAllow = eng.singleMode and (eng.singleTargetMax or cur.buyout or 0) or (GetAutoBuyOpts().maxPriceCopper or 0)
-                if nm and liveId == cur.itemId and liveBo > 0 and (maxAllow <= 0 or liveBo <= maxAllow) and liveBo <= (GetMoney and GetMoney() or 0) then
+                local resAllow = (not eng.singleMode) and (GetAutoBuyOpts().reserveCopper or 0) or 0
+                local availMoney = EffectiveMoneyCopper()
+                if nm and liveId == cur.itemId and liveBo > 0 and (maxAllow <= 0 or liveBo <= maxAllow) and liveBo <= availMoney and (availMoney - liveBo) >= resAllow then
                     eng.lastSendAt = now
                     local okCall = pcall(PlaceAuctionBid, "list", cur.auctionIndex, liveBo)
                     if okCall then
                         eng.sessionBought[cur.dedupKey or tostring(cur.itemId)] = true
                         eng.boughtCount = eng.boughtCount + 1
                         eng.spentCopper = eng.spentCopper + liveBo
+                        eng.pendingSpentCopper = (eng.pendingSpentCopper or 0) + liveBo
                         eng.gainedStats = eng.gainedStats + (cur.gainNowStats or 0)
                         if DEFAULT_CHAT_FRAME then
                             DEFAULT_CHAT_FRAME:AddMessage(string.format(
@@ -2232,6 +2459,7 @@ do
                     link = (type(GetItemInfo) == "function" and select(2, GetItemInfo("item:" .. entry .. ":0:0:0:0:0:" .. rp))) or nil,
                 }
                 local k = entry .. ":" .. rp
+                eng.passRowCount = (eng.passRowCount or 0) + 1
                 local prev = eng.rawByKey[k]
                 if not prev or (row.minBuy > 0 and (prev.minBuy <= 0 or row.minBuy < prev.minBuy)) then
                     eng.rawByKey[k] = row
@@ -2244,6 +2472,18 @@ do
                 eng.waitUntil = GetTime() + AH_BUSY_RETRY
                 eng.timeoutAt = 0
                 return
+            end
+            -- If a combined q=2..6 search pass hit a server cap (truncated / >=200 rows), enqueue a dedicated green-only pass (qmask=4)
+            local curPass = eng.scanPasses[eng.scanPassIdx]
+            local totSrv = tonumber(t[2]) or 0
+            local shownSrv = tonumber(t[3]) or 0
+            local maybeTrunc = (totSrv > shownSrv and shownSrv > 0) or ((eng.passRowCount or 0) >= 200)
+            if curPass and not curPass.qmask and maybeTrunc and #eng.scanPasses < 10 then
+                eng.scanPasses[#eng.scanPasses + 1] = {
+                    label = curPass.label .. " (зеленые)",
+                    filter = curPass.filter,
+                    qmask = 4,
+                }
             end
             SendNextScanPass()
         elseif op == "IT" and eng.state == "BUY_FETCH_LOTS" and eng.curSeq and tonumber(t[1]) == eng.curSeq then
@@ -2319,6 +2559,7 @@ do
                     eng.sessionBought[dkey] = true
                     eng.boughtCount = eng.boughtCount + 1
                     eng.spentCopper = eng.spentCopper + (pb.lot.buyout or 0)
+                    eng.pendingSpentCopper = (eng.pendingSpentCopper or 0) + (pb.lot.buyout or 0)
                     local stGain = pb.liveStats or pb.item.gainNowStats or 0
                     eng.gainedStats = eng.gainedStats + stGain
                     if DEFAULT_CHAT_FRAME then
@@ -2349,13 +2590,30 @@ do
         end
     end)
 
+    local AH_PLAYER_DIST = { WHISPER = true, PARTY = true, RAID = true, GUILD = true, BATTLEGROUND = true }
+    local function IsServerAHMsg(dist, sender)
+        if dist and AH_PLAYER_DIST[dist] and sender and sender ~= "" and type(UnitName) == "function" then
+            local me = UnitName("player")
+            local bare = tostring(sender):match("^([^%-]+)") or sender
+            if me and me ~= "" and bare ~= me then
+                return false
+            end
+        end
+        return true
+    end
+
     local engEv = CreateFrame("Frame")
     engEv:RegisterEvent("CHAT_MSG_ADDON")
     engEv:RegisterEvent("AUCTION_HOUSE_CLOSED")
     engEv:RegisterEvent("PLAYER_REGEN_DISABLED")
-    engEv:SetScript("OnEvent", function(_, event, a1, a2)
+    engEv:RegisterEvent("PLAYER_MONEY")
+    engEv:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         if event == "CHAT_MSG_ADDON" then
-            OnAHAddonMessage(a1, a2)
+            if IsServerAHMsg(a3, a4) then
+                OnAHAddonMessage(a1, a2)
+            end
+        elseif event == "PLAYER_MONEY" then
+            eng.pendingSpentCopper = 0
         elseif event == "AUCTION_HOUSE_CLOSED" then
             if eng.state ~= "IDLE" then
                 AP:StopAuctionEngine("Аукцион закрыт")
@@ -2728,6 +2986,7 @@ do
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:SetText("|cffffd200Сортировка списка|r")
             GameTooltip:AddLine("Переключает порядок: зол./стат (лучшая выгода), +стат (макс. прирост), цена (дешевле).", 0.9, 0.9, 0.9, true)
+            GameTooltip:AddLine("Недостающие вещи всегда сверху; уже имеющиеся, купленные и пропущенные автоматически уходят вниз.", 0.65, 0.92, 0.72, true)
             GameTooltip:Show()
         end)
         f.sortBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -2798,8 +3057,12 @@ do
                             tg = "|cff94a3b8[Проп.]|r "
                         elseif code == "owned" then
                             tg = "|cff94a3b8[Есть]|r "
+                        elseif code == "own" or it.own then
+                            tg = "|cff94a3b8[Свой]|r "
                         elseif code == "blacklist" then
                             tg = "|cffff6060[ЧС]|r "
+                        elseif it.ownedWhere then
+                            tg = "|cfffbbf24[Есть]|r "
                         elseif it.isNew then
                             tg = "|cff40ff40[Нов]|r "
                         elseif it.needsForgeCheck then
@@ -2838,7 +3101,7 @@ do
                                 r.buyBtn:SetAlpha(0.35)
                             end
                         end
-                        r:SetAlpha((code == "bought" or code == "skipped" or code == "owned") and 0.62 or 1.0)
+                        r:SetAlpha((code == "bought" or code == "skipped" or code == "owned" or code == "own" or it.own or code == "blacklist") and 0.62 or 1.0)
                         r:Show()
                     else
                         r._it = nil
@@ -2923,7 +3186,12 @@ do
                     return
                 end
                 if IsAltKeyDown() and mBtn == "LeftButton" then
-                    AP:BuySingleAuctionCandidate(it)
+                    local engBusy = AP.aucEngine and AP.aucEngine.state ~= "IDLE"
+                    local canSingle = (not engBusy) and (not it.own) and (not it.commodity) and ((it.buyout or 0) > 0)
+                        and self._eligCode ~= "bought" and self._eligCode ~= "unverified_forge"
+                    if canSingle then
+                        AP:BuySingleAuctionCandidate(it)
+                    end
                     return
                 end
                 if mBtn == "RightButton" then
@@ -3019,14 +3287,21 @@ do
     end
 
     local function UpdatePrimeAHRowBadges()
-        if AP:GetSetting("showAuctionUI") == false then return end
         local pah = rawget(_G, "PrimeAH")
         if not pah or not pah.browse or not pah.browse.list or not pah.browse.list.rows then return end
+        if AP:GetSetting("showAuctionUI") == false then
+            for _, row in ipairs(pah.browse.list.rows) do
+                if row and row._apTagBox then row._apTagBox:Hide() end
+            end
+            return
+        end
         for _, row in ipairs(pah.browse.list.rows) do
             if row and row:IsShown() and row.data and row.data.entry then
                 local eid = row.data.entry
                 local sfx = row.data.randProp or 0
-                local link = "item:" .. eid .. ":0:0:0:0:0:" .. sfx
+                local metaH = { ilvl = row.data.ilvl, quality = row.data.quality, class = row.data.class }
+                local uidP = (sfx < 0 and AP.EstimateRandomSuffixFactor) and AP.EstimateRandomSuffixFactor(row.data.ilvl, row.data.quality, nil) or 0
+                local link = "item:" .. eid .. ":0:0:0:0:0:" .. sfx .. ":" .. uidP
                 local host = (row.cells and row.cells[2]) or row
                 if not row._apTag then
                     local holder = CreateFrame("Frame", nil, host)
@@ -3052,8 +3327,8 @@ do
                     row._apTagBox = holder
                     row._apTag = fs
                 end
-                local usable = AP:CanHeroAbsorb(eid, link)
-                local info = usable and AP:GetItemInfo(eid, link) or nil
+                local usable = AP:CanHeroAbsorb(eid, link, metaH)
+                local info = usable and AP:GetItemInfo(eid, link, metaH) or nil
                 local isBl = AP.IsItemBlacklisted and AP:IsItemBlacklisted(eid, nil)
                 if info and not info.isCompleted then
                     if isBl then
@@ -3253,7 +3528,11 @@ do
             if aucFrame.emptyTxt then
                 if #cands == 0 then aucFrame.emptyTxt:Show() else aucFrame.emptyTxt:Hide() end
             end
-            local okS, errS = pcall(aucFrame.sf.SetTotal, aucFrame.sf, #cands, false)
+            local scanTs = (eng and eng.scanTime) or 0
+            local keepScroll = (aucFrame._lastScanTime == scanTs and aucFrame._lastSortKey == sortKey)
+            aucFrame._lastScanTime = scanTs
+            aucFrame._lastSortKey = sortKey
+            local okS, errS = pcall(aucFrame.sf.SetTotal, aucFrame.sf, #cands, keepScroll)
             if not okS then ReportAucErr("SetTotal", errS) end
         end
 
@@ -3330,6 +3609,26 @@ do
     AP:RegisterCallback("AUCTION_ENGINE_UPDATED", function()
         AP.After(0.03, function() AP:RefreshAuctionHelper() end, "ap_auc_eng")
     end)
+    AP:RegisterCallback("ATTUNE_UPDATED", function()
+        if IsAnyAuctionOpen() then
+            AP.After(0.12, function() AP:RefreshAuctionHelper() end, "ap_auc_attune")
+        end
+    end)
+    AP:RegisterCallback("FORGE_UPDATED", function()
+        if IsAnyAuctionOpen() then
+            AP.After(0.12, function() AP:RefreshAuctionHelper() end, "ap_auc_attune")
+        end
+    end)
+    AP:RegisterCallback("PETLOOT_UPDATED", function()
+        if IsAnyAuctionOpen() then
+            AP.After(0.15, function() AP:RefreshAuctionHelper() end, "ap_auc_inv")
+        end
+    end)
+    AP:RegisterCallback("SERVER_SYNC_UPDATED", function(_, tag)
+        if IsAnyAuctionOpen() and (tag == "ASMSG_WH_SET" or tag == "ASMSG_IB_RES") then
+            AP.After(0.15, function() AP:RefreshAuctionHelper() end, "ap_auc_inv")
+        end
+    end)
     AP:RegisterCallback("SETTINGS_UPDATED", function(_, k)
         if k == "showAuctionUI" or k == "aucBtnPos" or k == "aucDocked" or k == "aucFramePos"
             or k == "aucMaxPriceGold" or k == "aucMaxPerStatGold" or k == "aucReserveGold"
@@ -3345,12 +3644,18 @@ do
     aucEv:RegisterEvent("AUCTION_HOUSE_CLOSED")
     aucEv:RegisterEvent("AUCTION_ITEM_LIST_UPDATE")
     aucEv:RegisterEvent("PLAYER_MONEY")
+    aucEv:RegisterEvent("BAG_UPDATE")
+    aucEv:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
     aucEv:SetScript("OnEvent", function(_, event, a1)
         if event == "PLAYER_LOGIN" or (event == "ADDON_LOADED" and (a1 == "PrimeAuctionHouse" or a1 == "Blizzard_AuctionUI")) then
             TryHookAuctionFrames()
         elseif event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_ITEM_LIST_UPDATE" or event == "PLAYER_MONEY" then
             TryHookAuctionFrames()
             AP.After(0.10, function() AP:RefreshAuctionHelper() end, "ap_auc_ev")
+        elseif event == "BAG_UPDATE" or event == "PLAYER_EQUIPMENT_CHANGED" then
+            if IsAnyAuctionOpen() then
+                AP.After(0.15, function() AP:RefreshAuctionHelper() end, "ap_auc_inv")
+            end
         elseif event == "AUCTION_HOUSE_CLOSED" then
             AP:RefreshAuctionHelper()
         end
@@ -3372,20 +3677,27 @@ do
         local list = AP:GetInspectTradeCandidates("TRADE")
         if not list or #list == 0 then return end
 
-        local parts = {}
+        local parts, sigParts = {}, {}
         local totalGain = 0
-        for i = 1, math.min(4, #list) do
+        local extraCnt = 0
+        for i = 1, #list do
             local it = list[i]
             if it.canGainNow or it.isNew then
                 totalGain = totalGain + (it.gainNowStats or 0)
-                table.insert(parts, string.format("%s (+%d%%, +%d стат)", ItemColorName(it), it.gainNowPct or 0, it.gainNowStats or 0))
+                sigParts[#sigParts + 1] = tostring(it.itemId or 0) .. ":" .. tostring(it.sfx or 0) .. ":" .. tostring(it.lotTier or 0)
+                if #parts < 4 then
+                    parts[#parts + 1] = string.format("%s (+%d%%, +%d стат)", ItemColorName(it), it.gainNowPct or 0, it.gainNowStats or 0)
+                else
+                    extraCnt = extraCnt + 1
+                end
             end
         end
         if #parts > 0 then
-            local sig = tostring(#parts) .. ":" .. tostring(totalGain)
+            local sig = table.concat(sigParts, ",") .. "|" .. tostring(totalGain)
             if sig ~= lastTradeSig then
                 lastTradeSig = sig
-                DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff38bdf8[AttuneParser Обмен]|r Полезно к поглощению (|cff40ff40+%d стат|r): %s", totalGain, table.concat(parts, "; ")))
+                local tail = (extraCnt > 0) and (" и еще " .. extraCnt) or ""
+                DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff38bdf8[AttuneParser Обмен]|r Полезно к поглощению (|cff40ff40+%d стат|r): %s%s", totalGain, table.concat(parts, "; "), tail))
             end
         end
     end)
@@ -3403,7 +3715,8 @@ local PLAYER_DIST = { WHISPER = true, PARTY = true, RAID = true, GUILD = true, B
 local function IsServerAddonMsg(dist, sender)
     if dist and PLAYER_DIST[dist] and sender and sender ~= "" and type(UnitName) == "function" then
         local me = UnitName("player")
-        if me and me ~= "" and sender ~= me then
+        local bare = tostring(sender):match("^([^%-]+)") or sender
+        if me and me ~= "" and bare ~= me then
             return false
         end
     end
@@ -3592,6 +3905,7 @@ local function HandleServerAddon(prefix, msg)
             removedIb = true
         end
         local hadWh = guid and SS.wh and SS.wh.ibg and (SS.wh.ibg[guid] ~= nil) or false
+        if SS.ibPut then SS.ibPut.fullUntil = 0 end
         if guid and type(SS.onIBDel) == "function" then SS.onIBDel(guid) end
         if removedIb or hadWh then
             AP:Fire("SERVER_SYNC_UPDATED", prefix)
@@ -3603,6 +3917,7 @@ local function HandleServerAddon(prefix, msg)
             SS.ib.capLvl = tonumber(a[1]) or SS.ib.capLvl
             SS.ib.capMax = tonumber(a[2]) or SS.ib.capMax
             SS.ib.cap = tonumber(a[3]) or SS.ib.cap
+            if SS.ibPut then SS.ibPut.fullUntil = 0 end
         end
         SS.ib.loaded = true
         if prefix == "ASMSG_IB_DONE" then
@@ -3625,12 +3940,14 @@ local function HandleServerAddon(prefix, msg)
         end
     elseif prefix == "ASMSG_WH_RESET" then
         local src = msg:match("^(%S+)")
+        src = src and src:lower() or nil
         if src == "bk" then SS.wh.bk = {}
         elseif src == "pl" then SS.wh.pl = {}
         elseif src == "ib" then SS.wh.ib = {}; SS.wh.ibg = {} end
         SS.wh.loaded = true
     elseif prefix == "ASMSG_WH_SET" then
         local src, body = msg:match("^(%S+)\t(.*)$")
+        src = src and src:lower() or nil
         local dst = (src == "bk" and SS.wh.bk) or (src == "pl" and SS.wh.pl) or (src == "ib" and SS.wh.ib)
         if dst then
             for e, c in (body or ""):gmatch("(%d+):(%d+)") do
@@ -3641,13 +3958,19 @@ local function HandleServerAddon(prefix, msg)
             AP:Fire("SERVER_SYNC_UPDATED", prefix)
         end
     elseif prefix == "ASMSG_WH_IBG" then
-        SS.wh.ibg = {}
-        SS.wh.ib = {}
+        -- ASMSG_WH_IBG is streamed in multiple chunks (~15 GUIDs per message); reset happens on ASMSG_WH_RESET\tIB.
         for g, e in msg:gmatch("(%d+):(%d+)") do
             local guid, eid = tonumber(g), tonumber(e)
             if guid and eid then
-                SS.wh.ibg[guid] = eid
-                SS.wh.ib[eid] = (SS.wh.ib[eid] or 0) + 1
+                local prevEid = SS.wh.ibg[guid]
+                if prevEid ~= eid then
+                    if prevEid and SS.wh.ib[prevEid] then
+                        local dec = SS.wh.ib[prevEid] - 1
+                        SS.wh.ib[prevEid] = (dec > 0) and dec or nil
+                    end
+                    SS.wh.ibg[guid] = eid
+                    SS.wh.ib[eid] = (SS.wh.ib[eid] or 0) + 1
+                end
             end
         end
         SS.wh.loaded = true
@@ -3728,12 +4051,22 @@ local function HandleServerAddon(prefix, msg)
         local now, first, chunk = strsplit("\t", msg)
         SS.wb.srvNow = tonumber(now)
         SS.wb.locSnap = GetTime()
-        if first == "1" then SS.wb.cd = {} end
+        if first == "1" then
+            SS.wb.cd = {}
+            SS.wb.marathonDone = 0
+            SS.wb.marathonFail = 0
+        end
         if chunk and chunk ~= "" then
             for pr in chunk:gmatch("[^;]+") do
                 local e, r = strsplit(":", pr)
                 local eid, rdy = tonumber(e), tonumber(r)
-                if eid and rdy then SS.wb.cd[eid] = rdy end
+                if eid == 909998 then
+                    SS.wb.marathonDone = rdy or 0
+                elseif eid == 909997 then
+                    SS.wb.marathonFail = rdy or 0
+                elseif eid and rdy then
+                    SS.wb.cd[eid] = rdy
+                end
             end
         end
         SS.wb.loaded = true
@@ -3754,7 +4087,11 @@ local function HandleServerAddon(prefix, msg)
         if entry then
             if wIdx and wIdx > 0 then SS.wb.idx[entry] = wIdx end
             if iconPath then SS.wb.icons[entry] = iconPath end
-            if readyU and readyU > 0 then SS.wb.cd[entry] = readyU end
+            if readyU and readyU > 0 then
+                SS.wb.cd[entry] = readyU
+            elseif readyU == 0 then
+                SS.wb.cd[entry] = nil
+            end
             if a[8] and a[8] ~= "" then
                 SS.wb.names[entry] = a[8]
                 if entry >= 90060 and entry <= 90099 then
@@ -3833,6 +4170,8 @@ evFrame:RegisterEvent("PLAYER_LEVEL_UP")
 evFrame:RegisterEvent("SKILL_LINES_CHANGED")
 evFrame:RegisterEvent("LEARNED_SPELL_IN_TAB")
 evFrame:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
+evFrame:RegisterEvent("UNIT_SPELLCAST_STOP")
+evFrame:RegisterEvent("UNIT_SPELLCAST_CHANNEL_STOP")
 evFrame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
     if event == "ADDON_LOADED" and a1 == "AttuneParser" then
         LoadRBCacheFromDB()
@@ -3859,6 +4198,8 @@ evFrame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
                 HandleServerAddon(a1, a2)
             elseif a1:sub(1, 12) == "ASMSG_IPROG_" and type(SS.onIProgMsg) == "function" then
                 SS.onIProgMsg(a1, a2)
+            elseif a1:sub(1, 13) == "ASMSG_MORKEL_" and type(SS.onMorKelMsg) == "function" then
+                SS.onMorKelMsg(a1, a2)
             end
         end
     elseif type(SS.onWoWEvent) == "function" then
@@ -4496,6 +4837,7 @@ do
             local rbTi = rb[ids.dustTit or 70019] or 0
             local rbFr = rb[ids.frostEmblem or 49426] or 0
             local rbTr = rb[ids.triumphEmblem or 47241] or 0
+            local rbTok = rb[ids.masteryToken or 70000] or 0
 
             st.rbDustEpic = rbEp
             st.rbDustLeg = rbLg
@@ -4524,6 +4866,7 @@ do
 
             st.frostEmblem = (st.frostEmblem or 0) + rbFr
             st.triumphEmblem = (st.triumphEmblem or 0) + rbTr
+            st.masteryToken = (st.masteryToken or 0) + rbTok
             st.triToFrost = math_floor(st.triumphEmblem / 2)
             st.frostFromLowerEmblems = st.triToFrost
                 + math_floor(((rb[45624] or 0) + ((type(GetItemCount) == "function" and tonumber(GetItemCount(45624, true))) or 0)) / 3)
@@ -4532,6 +4875,14 @@ do
             st.totalFrostPotential = st.frostEmblem + st.frostFromLowerEmblems
             return st
         end
+    end
+
+    function AP:GetCurrencyCountTotal(itemId)
+        itemId = tonumber(itemId)
+        if not itemId or itemId <= 0 then return 0 end
+        local bagBank = (type(GetItemCount) == "function" and tonumber(GetItemCount(itemId, true))) or 0
+        local rb = (type(AP.GetResourceBankCounts) == "function") and AP:GetResourceBankCounts() or nil
+        return bagBank + (tonumber(rb and rb[itemId]) or 0)
     end
 
     local origOwned = AP.GetOwnedUpgradeCandidates
@@ -4904,14 +5255,16 @@ do
                     return true, n
                 end
                 if (sbGlobal and txt == sbGlobal)
-                   or (bopGlobal and txt == bopGlobal)
-                   or txt == "Персональный предмет"
+                   or txt == "Персональный предмет" then
+                    return false, n, false
+                end
+                if (bopGlobal and txt == bopGlobal)
                    or txt == "Становится персональным при получении" then
-                    return false, n
+                    return false, n, true
                 end
             end
         end
-        return false, n
+        return false, n, false
     end
 
     local function IsTipLineRed(fs)
@@ -4926,7 +5279,7 @@ do
 
     local function CanPlayerEquipTip(eid, link, bag, slot)
         if not link and not bag then return true end
-        if eid and canEquipCache[eid] ~= nil and not bag then
+        if eid and canEquipCache[eid] ~= nil then
             return canEquipCache[eid]
         end
         local t = EnsureScanTip()
@@ -4965,6 +5318,10 @@ do
 
     local function IsItemBoE(link, bag, slot, eid)
         if not link and not bag then return false end
+        -- Verified BoP / non-BoE base template never becomes BoE in bags: skip SetBagItem scan
+        if eid and boeCache[eid] == false then
+            return false
+        end
         local t = EnsureScanTip()
         if not t then return false end
         if bag and slot and type(t.SetBagItem) == "function" then
@@ -4972,8 +5329,9 @@ do
             if t.ClearLines then t:ClearLines() end
             local ok = pcall(t.SetBagItem, t, bag, slot)
             if ok then
-                local isB, n = ScanBindFromTip(t)
+                local isB, n, isBoP = ScanBindFromTip(t)
                 if n >= 2 then
+                    if eid and isBoP then boeCache[eid] = false end
                     if t.Hide then t:Hide() end
                     return isB
                 end
@@ -5074,7 +5432,7 @@ do
                             guid = g,
                             entry = e,
                             suffix = (pibIt and tonumber(pibIt.suffix)) or 0,
-                            forge = (pibIt and tonumber(pibIt.forge)) or (AP.forgeByEntry and AP.forgeByEntry[e]) or 0,
+                            forge = (pibIt and tonumber(pibIt.forge)) or 0,
                             link = (pibIt and pibIt.link) or ("item:" .. e),
                         }
                     end
@@ -5218,6 +5576,76 @@ do
         return a.forge > b.forge
     end
 
+    local function IsBagPreferredOverIB(bagCand, ibCand, orderWorst)
+        if not bagCand then return false end
+        if not ibCand then return true end
+        if bagCand.q ~= ibCand.q then
+            return orderWorst and (bagCand.q < ibCand.q) or (bagCand.q > ibCand.q)
+        end
+        if bagCand.ilvl ~= ibCand.ilvl then
+            return orderWorst and (bagCand.ilvl < ibCand.ilvl) or (bagCand.ilvl > ibCand.ilvl)
+        end
+        if bagCand.forge ~= ibCand.forge then
+            return orderWorst and (bagCand.forge < ibCand.forge) or (bagCand.forge > ibCand.forge)
+        end
+        -- Equal quality/ilvl/forge: prefer Bag (instant local swap, frees bag space, avoids IB server RTT)
+        return true
+    end
+
+    function AP:GetItemBankEquipOrder()
+        local mode = AP:GetSetting("ibEquipOrder")
+        if mode ~= "worst" and mode ~= "best" then
+            mode = "sync"
+        end
+        local as = (type(AP.GetAutoSwapSummary) == "function" and AP:GetAutoSwapSummary()) or {}
+        local orderWorst
+        if mode == "worst" then
+            orderWorst = true
+        elseif mode == "best" then
+            orderWorst = false
+        else
+            orderWorst = (as.orderWorst == true)
+        end
+        local shortLbl, longLbl
+        if mode == "worst" then
+            shortLbl = "Худш. -> Лучш."
+            longLbl = "От худшего к лучшему (сначала ниже качество/ilvl/ковка)"
+        elseif mode == "best" then
+            shortLbl = "Лучш. -> Худш."
+            longLbl = "От лучшего к худшему (сначала выше качество/ilvl/ковка)"
+        else
+            shortLbl = orderWorst and "Худш.->Лучш. (сток)" or "Лучш.->Худш. (сток)"
+            longLbl = "Как в стоковом автопоглощении (" .. (orderWorst and "от худшего к лучшему" or "от лучшего к худшему") .. ")"
+        end
+        return orderWorst, mode, shortLbl, longLbl
+    end
+
+    function AP:SetItemBankEquipOrder(mode)
+        if mode ~= "worst" and mode ~= "best" and mode ~= "sync" then
+            mode = "sync"
+        end
+        AP:SetSetting("ibEquipOrder", mode)
+        if AP:GetSetting("ibAutoEquip") == true then
+            AP:ScheduleItemBankAutoEquip(0.10)
+        end
+        AP:Fire("SERVER_SYNC_UPDATED", "IB_EQUIP_ORDER")
+        return AP:GetItemBankEquipOrder()
+    end
+
+    function AP:CycleItemBankEquipOrder()
+        local curWorst, curMode = AP:GetItemBankEquipOrder()
+        local nextMode
+        if curMode == "worst" then
+            nextMode = "best"
+        elseif curMode == "best" then
+            nextMode = "worst"
+        else
+            -- From "sync", flip directly to the opposite order so 1 click always reverses direction
+            nextMode = curWorst and "best" or "worst"
+        end
+        return AP:SetItemBankEquipOrder(nextMode)
+    end
+
     local function PairedSlotSafe(invName, candLoc, replaceableById, canTG, isDirectBag, candSubType)
         if invName == "MainHandSlot" and candLoc == "INVTYPE_2HWEAPON"
            and not (canTG and IsTGTwoHandSubType(candSubType)) then
@@ -5233,7 +5661,7 @@ do
             pairInv = "Finger0Slot"
         elseif invName == "Trinket1Slot" then
             pairInv = "Trinket0Slot"
-        elseif invName == "SecondaryHandSlot" and candLoc == "INVTYPE_WEAPON" then
+        elseif invName == "SecondaryHandSlot" and (candLoc == "INVTYPE_WEAPON" or candLoc == "INVTYPE_2HWEAPON") then
             pairInv = "MainHandSlot"
         end
         if not pairInv then return true end
@@ -5251,7 +5679,7 @@ do
         local useAAMask = (AP:GetSetting("ibUseAAMask") == true)
         local groupMask = useAAMask and (tonumber(as.groupMask) or 3) or 31
         local qualMask = tonumber(as.qualMask) or 60
-        local orderWorst = (as.orderWorst == true)
+        local orderWorst = AP:GetItemBankEquipOrder()
         local boeAllowed = (as.boeAllowed == true)
         local plvl = (type(UnitLevel) == "function" and UnitLevel("player")) or 80
 
@@ -5461,9 +5889,16 @@ do
         if type(PickupContainerItem) ~= "function" or type(EquipCursorItem) ~= "function" then
             return false
         end
+        if type(GetContainerItemLink) == "function" then
+            local liveLk = GetContainerItemLink(cand.bag, cand.slot)
+            if not liveLk or (AP.ExtractItemId and AP.ExtractItemId(liveLk) ~= cand.entry) then
+                return false
+            end
+        end
         local now = GetTime()
         ibEq.lastSwapAt = now
         ibEq.lastTryAt = now
+        ibEq.lastBagTryAt = now
         ibEq.lastBagSwapAt = now
         ibEq.lastBagSwapGrp = slotDef.grp
         ibEq.lastBagSwapKey = cand.key
@@ -5494,17 +5929,29 @@ do
         return true
     end
 
+    local function IsPlayerInCombat()
+        return ((type(InCombatLockdown) == "function" and InCombatLockdown())
+            or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player"))) and true or false
+    end
+
     function AP:CanItemBankAutoEquipNow(ignoreAutoSetting)
         if not ignoreAutoSetting and not (AP:GetSetting("ibAutoEquip") == true) then
             return false, "disabled"
         end
-        local inCombat = (type(InCombatLockdown) == "function" and InCombatLockdown())
-            or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player"))
+        local inCombat = IsPlayerInCombat()
         if inCombat and not (AP:GetSetting("ibEquipInCombat") == true) then
             return false, "combat"
         end
         if type(UnitIsDeadOrGhost) == "function" and UnitIsDeadOrGhost("player") then
             return false, "dead"
+        end
+        if type(UnitOnTaxi) == "function" and UnitOnTaxi("player") then
+            return false, "taxi"
+        end
+        if (type(UnitCastingInfo) == "function" and UnitCastingInfo("player"))
+           or (type(UnitChannelInfo) == "function" and UnitChannelInfo("player"))
+           or (type(SpellIsTargeting) == "function" and SpellIsTargeting()) then
+            return false, "casting"
         end
         if type(CursorHasItem) == "function" and CursorHasItem() then
             return false, "cursor"
@@ -5531,7 +5978,7 @@ do
             ibDrv:Hide()
             return false
         end
-        local targetAt = GetTime() + (delay or 0.25)
+        local targetAt = GetTime() + (delay or 0.15)
         if not ibEq.pending or targetAt < (ibEq.scheduledAt or 0) or (ibEq.scheduledAt or 0) <= GetTime() then
             ibEq.scheduledAt = targetAt
         end
@@ -5545,14 +5992,17 @@ do
         local items, loaded = GetIBItems()
         local ok, reason = AP:CanItemBankAutoEquipNow(false)
         local graceRem = math_max(0, math_floor((ibEq.graceUntil or 0) - now + 0.5))
+        local orderWorst, orderMode, orderShort, orderLong = AP:GetItemBankEquipOrder()
+        local fromBags = (AP:GetSetting("ibEquipFromBags") ~= false)
         local eligible, eligibleBag = 0, 0
         if withCounts then
             local p = EvaluateIBPlan()
             eligible = p.eligibleCount or 0
-            local inC = (type(InCombatLockdown) == "function" and InCombatLockdown())
-                or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player"))
-            local bp = ScanBagCandidatesPlan(p, inC, false)
-            eligibleBag = bp.eligibleCount or 0
+            if fromBags then
+                local inC = IsPlayerInCombat()
+                local bp = ScanBagCandidatesPlan(p, inC, false)
+                eligibleBag = bp.eligibleCount or 0
+            end
         end
         return {
             on = (AP:GetSetting("ibAutoEquip") == true),
@@ -5563,6 +6013,11 @@ do
             eligibleCount = eligible + eligibleBag,
             eligibleIB = eligible,
             eligibleBag = eligibleBag,
+            orderWorst = orderWorst,
+            orderMode = orderMode,
+            orderShort = orderShort,
+            orderLong = orderLong,
+            fromBags = fromBags,
             inFlight = (ibEq.inFlightGuid ~= nil) and ((now - (ibEq.inFlightAt or 0)) < 3.0),
             inFlightGuid = ibEq.inFlightGuid,
             lastEquipped = ibEq.lastEquipped,
@@ -5577,14 +6032,30 @@ do
         local canGo, reason = AP:CanItemBankAutoEquipNow(manual == true)
         ibEq.lastReason = reason
         if not canGo then
-            if reason == "combat" or reason == "dead" or reason == "cursor" or reason == "grace" or reason == "valdris" then
-                if AP:GetSetting("ibAutoEquip") == true then
+            if AP:GetSetting("ibAutoEquip") == true then
+                if reason == "combat" then
+                    if (now - (ibEq.regenLeftAt or 0)) < 2.5 then
+                        -- Just received PLAYER_REGEN_ENABLED while UnitAffectingCombat is settling: quick retry
+                        ibEq.pending = true
+                        ibEq.scheduledAt = now + 0.22
+                        ibDrv:Show()
+                    else
+                        -- Mid-combat with ibEquipInCombat=false: sleep until PLAYER_REGEN_ENABLED (zero CPU polling)
+                        ibEq.combatWaitRegen = true
+                        ibEq.pending = false
+                        ibDrv:Hide()
+                    end
+                elseif reason == "casting" then
+                    ibEq.pending = true
+                    ibEq.scheduledAt = now + 0.30
+                    ibDrv:Show()
+                elseif reason == "dead" or reason == "cursor" or reason == "taxi" or reason == "grace" or reason == "valdris" then
                     ibEq.pending = true
                     if reason == "grace" then
-                        ibEq.scheduledAt = (ibEq.graceUntil or now) + 0.25
+                        ibEq.scheduledAt = (ibEq.graceUntil or now) + 0.20
                     elseif reason == "valdris" then
                         local vUntil = (SS.valdris and SS.valdris.pauseEquipUntil) or 0
-                        ibEq.scheduledAt = (vUntil > now) and (vUntil + 0.25) or (now + 1.5)
+                        ibEq.scheduledAt = (vUntil > now) and (vUntil + 0.20) or (now + 1.2)
                     else
                         ibEq.scheduledAt = now + 1.0
                     end
@@ -5597,7 +6068,7 @@ do
         if ibEq.inFlightGuid then
             if (now - (ibEq.inFlightAt or 0)) < 3.0 then
                 if not manual and AP:GetSetting("ibAutoEquip") == true then
-                    AP:ScheduleItemBankAutoEquip(0.35)
+                    AP:ScheduleItemBankAutoEquip(0.20)
                 end
                 return false, "in_flight"
             end
@@ -5605,17 +6076,46 @@ do
             ibEq.inFlightGuid = nil
         end
 
-        if not manual and (now - (ibEq.lastTryAt or 0)) < 0.40 then
-            AP:ScheduleItemBankAutoEquip(0.45 - (now - (ibEq.lastTryAt or 0)))
-            return false, "rate_limit"
-        end
-
-        local inCombat = (type(InCombatLockdown) == "function" and InCombatLockdown())
-            or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player"))
-
+        local inCombat = IsPlayerInCombat()
+        local fromBags = (AP:GetSetting("ibEquipFromBags") ~= false)
         local plan = EvaluateIBPlan()
         local tryIB = plan.cand and (not inCombat or not ibEq.ibCombatBlocked)
-        if tryIB then
+        local bagPlan = fromBags and ScanBagCandidatesPlan(plan, inCombat, manual == true) or { eligibleCount = 0, needsWarm = false, cand = nil, slotDef = nil }
+
+        -- Out of combat: compare Bag vs ItemBank fairly by selected order (worst/best); prefer Bag on tie (instant & frees bag slot)
+        -- In combat: try IB first while allowed, fall back to bags when IB is combat-blocked or empty
+        local pickBagFirst = false
+        if bagPlan.cand then
+            if not tryIB then
+                pickBagFirst = true
+            elseif not inCombat then
+                pickBagFirst = IsBagPreferredOverIB(bagPlan.cand, plan.cand, plan.orderWorst)
+            end
+        end
+
+        local function DoBagEquip()
+            if not manual and (now - (ibEq.lastBagTryAt or 0)) < 0.10 then
+                AP:ScheduleItemBankAutoEquip(0.12 - (now - (ibEq.lastBagTryAt or 0)))
+                return false, "rate_limit"
+            end
+            local did = EquipCandidateFromBag(bagPlan.cand, bagPlan.slotDef, plan.boeAllowed)
+            if did then
+                ibEq.warmRetries = 0
+                ibEq.lastError = nil
+                if AP:GetSetting("ibAutoEquip") == true then
+                    AP:ScheduleItemBankAutoEquip(0.12)
+                end
+                AP:Fire("SERVER_SYNC_UPDATED", "IB_AUTO_EQUIP")
+                return true, "equipped_bag", bagPlan.cand
+            end
+            return nil
+        end
+
+        local function DoIBEquip()
+            if not manual and (now - (ibEq.lastIBTryAt or ibEq.lastTryAt or 0)) < 0.20 then
+                AP:ScheduleItemBankAutoEquip(0.22 - (now - (ibEq.lastIBTryAt or ibEq.lastTryAt or 0)))
+                return false, "rate_limit"
+            end
             local cand = plan.cand
             local sent = SendAddonWhisp("ACMSG_IB_EQUIP", tostring(cand.guid))
             if sent then
@@ -5625,6 +6125,7 @@ do
                 ibEq.inFlightSlot = plan.slotDef and plan.slotDef.inv or nil
                 ibEq.inFlightSlotId = plan.slotDef and plan.slotDef.id or nil
                 ibEq.lastTryAt = now
+                ibEq.lastIBTryAt = now
                 ibEq.lastSwapAt = now
                 ibEq.lastError = nil
                 ibEq.lastEquipped = cand.name
@@ -5642,35 +6143,39 @@ do
                     ibEq.prevIBWorn = nil
                 end
                 if AP:GetSetting("ibAutoEquip") == true then
-                    AP:ScheduleItemBankAutoEquip(0.65)
+                    AP:ScheduleItemBankAutoEquip(0.35)
                 end
                 AP:Fire("SERVER_SYNC_UPDATED", "IB_AUTO_EQUIP")
                 return true, "equipped", cand
             end
+            return nil
         end
 
-        -- Try equipping straight from bags (especially crucial in combat when custom_attune AutoSwap pauses or IB is combat-blocked!)
-        local bagPlan = ScanBagCandidatesPlan(plan, inCombat, manual == true)
-        if bagPlan.cand then
-            local did = EquipCandidateFromBag(bagPlan.cand, bagPlan.slotDef, plan.boeAllowed)
-            if did then
-                ibEq.warmRetries = 0
-                ibEq.lastError = nil
-                if AP:GetSetting("ibAutoEquip") == true then
-                    AP:ScheduleItemBankAutoEquip(0.45)
-                end
-                AP:Fire("SERVER_SYNC_UPDATED", "IB_AUTO_EQUIP")
-                return true, "equipped_bag", bagPlan.cand
+        if pickBagFirst then
+            local okB, rB, cB = DoBagEquip()
+            if okB ~= nil then return okB, rB, cB end
+            if tryIB then
+                local okI, rI, cI = DoIBEquip()
+                if okI ~= nil then return okI, rI, cI end
+            end
+        else
+            if tryIB then
+                local okI, rI, cI = DoIBEquip()
+                if okI ~= nil then return okI, rI, cI end
+            end
+            if bagPlan.cand then
+                local okB, rB, cB = DoBagEquip()
+                if okB ~= nil then return okB, rB, cB end
             end
         end
 
         if (plan.needsWarm or bagPlan.needsWarm) and (ibEq.warmRetries or 0) < 3 and AP:GetSetting("ibAutoEquip") == true then
             ibEq.warmRetries = (ibEq.warmRetries or 0) + 1
-            AP:ScheduleItemBankAutoEquip(1.0)
+            AP:ScheduleItemBankAutoEquip(0.8)
         elseif inCombat and AP:GetSetting("ibAutoEquip") == true and AP:GetSetting("ibEquipInCombat") == true
-               and (not ibEq.ibCombatBlocked or not ibEq.bagAllCombatBlocked) then
+               and (not ibEq.ibCombatBlocked or (fromBags and not ibEq.bagAllCombatBlocked)) then
             -- Keep periodic light scan alive during combat so any attunement completion flips immediately
-            AP:ScheduleItemBankAutoEquip(1.5)
+            AP:ScheduleItemBankAutoEquip(1.2)
         end
 
         if inCombat and ibEq.ibCombatBlocked and not bagPlan.cand then
@@ -5765,7 +6270,7 @@ do
 
     ibDrv:SetScript("OnUpdate", function(self, elapsed)
         self._acc = (self._acc or 0) + (elapsed or 0)
-        if self._acc < 0.12 then return end
+        if self._acc < 0.05 then return end
         self._acc = 0
         if not ibEq.pending then
             self:Hide()
@@ -5783,7 +6288,7 @@ do
 
     function SS.onIBUpdate()
         if AP:GetSetting("ibAutoEquip") == true then
-            AP:ScheduleItemBankAutoEquip(0.15)
+            AP:ScheduleItemBankAutoEquip(0.10)
         end
         if SS.valdris then
             if type(SS.valdrisRefreshPicker) == "function" then SS.valdrisRefreshPicker() end
@@ -5793,7 +6298,12 @@ do
 
     function SS.onIBDel(guid)
         if guid and SS.wh and SS.wh.ibg then
+            local delEid = SS.wh.ibg[guid]
             SS.wh.ibg[guid] = nil
+            if delEid and SS.wh.ib and SS.wh.ib[delEid] then
+                local rem = SS.wh.ib[delEid] - 1
+                SS.wh.ib[delEid] = (rem > 0) and rem or nil
+            end
         end
         if SS.valdris then
             if type(SS.valdrisRefreshPicker) == "function" then SS.valdrisRefreshPicker() end
@@ -5804,7 +6314,7 @@ do
             ibEq.inFlightAt = 0
             ibEq.lastError = nil
             if AP:GetSetting("ibAutoEquip") == true then
-                AP:ScheduleItemBankAutoEquip(0.35)
+                AP:ScheduleItemBankAutoEquip(0.06)
             end
         end
     end
@@ -5823,6 +6333,17 @@ do
                or (code and code ~= 0 and text ~= "split" and text ~= "splitn" and text ~= "take" and prIsNewest) then
                 SS.valdris.pendingBankReturn = nil
                 if code and code ~= 0 then
+                    local lowR = (type(text) == "string") and (AP.Norm and AP.Norm(text) or text:lower()) or ""
+                    local isThrR = (lowR ~= "") and (lowR:find("част", 1, true) or lowR:find("подожд", 1, true) or lowR:find("throttl", 1, true) or lowR:find("busy", 1, true))
+                    if isThrR and (pr.retries or 0) < 2 then
+                        SS.valdris.activeBankReturn = { entry = pr.entry, sfx = pr.sfx or 0, bag = pr.bag, slot = pr.slot, link = pr.link, retries = (pr.retries or 0) + 1 }
+                        SS.valdris.lastIbSendAt = now
+                        if SS.valdris.running and type(AP.ScheduleValdrisStep) == "function" then
+                            AP:ScheduleValdrisStep(0.22)
+                        end
+                        AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
+                        return
+                    end
                     SS.valdris.lastError = (text and text ~= "") and text or ("Код " .. tostring(code))
                     if DEFAULT_CHAT_FRAME then
                         DEFAULT_CHAT_FRAME:AddMessage("|cffff8040[Прогрессия]|r Не удалось вернуть в Банк вещей: " .. tostring(text or code))
@@ -5844,6 +6365,10 @@ do
             SS.onIBSplitRes(code, text)
             return
         end
+        if text == "capbuy" then
+            AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
+            return
+        end
         if code == 0 and text == "take" then
             if type(SS.onIBManualTake) == "function" then
                 SS.onIBManualTake()
@@ -5856,6 +6381,16 @@ do
                 local bt = SS.valdris.pendingBankTake
                 if (now - (bt.at or 0)) < 3.5 then
                     SS.valdris.pendingBankTake = nil
+                    local lowT = (type(text) == "string") and (AP.Norm and AP.Norm(text) or text:lower()) or ""
+                    local isThrT = (lowT ~= "") and (lowT:find("част", 1, true) or lowT:find("подожд", 1, true) or lowT:find("throttl", 1, true) or lowT:find("busy", 1, true))
+                    if isThrT and (bt.retries or 0) < 2 then
+                        SS.valdris.lastIbSendAt = now
+                        if SS.valdris.running and type(AP.ScheduleValdrisStep) == "function" then
+                            AP:ScheduleValdrisStep(0.22)
+                        end
+                        AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
+                        return
+                    end
                     if bt.guid and SS.valdris.skip then
                         SS.valdris.skip["ib:" .. bt.guid .. ":" .. (tonumber(bt.forge) or 0)] = code
                     end
@@ -5896,7 +6431,11 @@ do
                     DEFAULT_CHAT_FRAME:AddMessage("|cffffd200[AttuneParser]|r Банк вещей в бою отклонен (" .. tostring(text or code) .. ") - пробую надевать из сумок / до конца боя.")
                 end
             elseif ibEq.inFlightGuid then
-                ibEq.failUntil[ibEq.inFlightGuid] = now + 30
+                local lowEq = (type(text) == "string") and (AP.Norm and AP.Norm(text) or text:lower()) or ""
+                local isThrEq = (lowEq ~= "") and (lowEq:find("част", 1, true) or lowEq:find("подожд", 1, true) or lowEq:find("throttl", 1, true) or lowEq:find("busy", 1, true))
+                if not isThrEq then
+                    ibEq.failUntil[ibEq.inFlightGuid] = now + 30
+                end
                 ibEq.inFlightGuid = nil
             end
             ibEq.lastError = (text and text ~= "") and text or ("Код " .. tostring(code))
@@ -5904,16 +6443,36 @@ do
                 AP:ScheduleItemBankAutoEquip(0.25)
             end
         else
-            if ibEq.inFlightGuid and SS.wh and SS.wh.ibg then
-                SS.wh.ibg[ibEq.inFlightGuid] = nil
+            local isEqAck = (text == "equip" or text == "" or text == nil)
+            if text == "" or text == nil then
+                local putAt = (SS.ibPut and SS.ibPut.inFlightKey and (SS.ibPut.inFlightAt or 0)) or 0
+                local splitAt = (SS.ibSplit and SS.ibSplit.inFlightKind and (SS.ibSplit.inFlightAt or 0)) or 0
+                local eqAt = (ibEq.inFlightGuid and (ibEq.inFlightAt or 0)) or 0
+                if splitAt > putAt and splitAt > eqAt and type(SS.onIBSplitRes) == "function" then
+                    SS.onIBSplitRes(code, text)
+                    return
+                elseif putAt > eqAt and type(SS.onIBPutRes) == "function" then
+                    SS.onIBPutRes(code, text)
+                    return
+                end
             end
-            ibEq.inFlightGuid = nil
-            ibEq.inFlightSlotId = nil
-            ibEq.combatWaitRegen = false
-            ibEq.ibCombatBlocked = false
-            ibEq.lastError = nil
-            if AP:GetSetting("ibAutoEquip") == true then
-                AP:ScheduleItemBankAutoEquip(0.35)
+            if isEqAck then
+                if ibEq.inFlightGuid and SS.wh and SS.wh.ibg then
+                    local delEid = SS.wh.ibg[ibEq.inFlightGuid]
+                    SS.wh.ibg[ibEq.inFlightGuid] = nil
+                    if delEid and SS.wh.ib and SS.wh.ib[delEid] then
+                        local rem = SS.wh.ib[delEid] - 1
+                        SS.wh.ib[delEid] = (rem > 0) and rem or nil
+                    end
+                end
+                ibEq.inFlightGuid = nil
+                ibEq.inFlightSlotId = nil
+                ibEq.combatWaitRegen = false
+                ibEq.ibCombatBlocked = false
+                ibEq.lastError = nil
+                if AP:GetSetting("ibAutoEquip") == true then
+                    AP:ScheduleItemBankAutoEquip(0.06)
+                end
             end
         end
         AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
@@ -5922,6 +6481,7 @@ do
     function SS.onWoWEvent(event, a1)
         if event == "PLAYER_REGEN_DISABLED" then
             ibEq.combatNotified = false
+            ibEq.regenLeftAt = 0
             if SS.ibSplit and SS.ibSplit.running and type(AP.StopItemBankSplit) == "function" then
                 AP:StopItemBankSplit("combat")
             end
@@ -5929,9 +6489,11 @@ do
                 AP:StopValdrisAutoUpgrade("combat")
             end
             if AP:GetSetting("ibAutoEquip") == true and AP:GetSetting("ibEquipInCombat") == true then
-                AP:ScheduleItemBankAutoEquip(0.5)
+                AP:ScheduleItemBankAutoEquip(0.35)
             end
         elseif event == "PLAYER_REGEN_ENABLED" then
+            local now = GetTime()
+            ibEq.regenLeftAt = now
             ibEq.combatWaitRegen = false
             ibEq.ibCombatBlocked = false
             ibEq.bagNonWeaponCombatBlocked = false
@@ -5939,10 +6501,19 @@ do
             ibEq.combatNotified = false
             if SS.ibPut then SS.ibPut.combatBlocked = false end
             if AP:GetSetting("ibAutoEquip") == true then
-                AP:ScheduleItemBankAutoEquip(0.30)
+                AP:ScheduleItemBankAutoEquip(0.15)
             end
             if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
-                AP:ScheduleItemBankAutoPut(0.55)
+                AP:ScheduleItemBankAutoPut(0.45)
+            end
+        elseif event == "UNIT_SPELLCAST_STOP" or event == "UNIT_SPELLCAST_CHANNEL_STOP" then
+            if a1 == "player" then
+                if ibEq.lastReason == "casting" and AP:GetSetting("ibAutoEquip") == true then
+                    AP:ScheduleItemBankAutoEquip(0.10)
+                end
+                if SS.ibPut and SS.ibPut.lastReason == "casting" and AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
+                    AP:ScheduleItemBankAutoPut(0.15)
+                end
             end
         elseif event == "PLAYER_LEVEL_UP" or event == "SKILL_LINES_CHANGED" or event == "LEARNED_SPELL_IN_TAB" or event == "ACTIVE_TALENT_GROUP_CHANGED" then
             if type(SS._ibClearCaches) == "function" then
@@ -5954,19 +6525,34 @@ do
             ibEq.bagNonWeaponCombatBlocked = false
             ibEq.bagAllCombatBlocked = false
             if AP:GetSetting("ibAutoEquip") == true then
-                AP:ScheduleItemBankAutoEquip(0.35)
+                AP:ScheduleItemBankAutoEquip(0.25)
             end
         elseif event == "PLAYER_EQUIPMENT_CHANGED" then
             local now = GetTime()
+            local vp = SS.valdris
+            local vpBusy = vp and (vp.running or vp.pendingUnequip or vp.pendingRelocate or now < ((vp.pauseEquipUntil or 0) + 1.5))
             if (now - (ibEq.lastSwapAt or 0)) < 2.5 then
                 ibEq.inFlightGuid = nil
                 if AP:GetSetting("ibAutoEquip") == true then
-                    AP:ScheduleItemBankAutoEquip(0.35)
+                    AP:ScheduleItemBankAutoEquip(0.08)
                 end
+            elseif vpBusy then
+                -- Valdris unequip/restore swap: do not trigger 15s manual-swap grace lockout
             else
-                ibEq.graceUntil = now + 15.0
-                if AP:GetSetting("ibAutoEquip") == true then
-                    AP:ScheduleItemBankAutoEquip(15.2)
+                -- If the changed slot now holds an UNABSORBED item (e.g. stock AutoSwap after combat or player equipping a leveling item),
+                -- do not freeze auto-equip for the other 16 slots for 15 seconds; only grace-pause when empty or absorbed gear was equipped.
+                local slotId = tonumber(a1)
+                local curLk = (slotId and type(GetInventoryItemLink) == "function") and GetInventoryItemLink("player", slotId) or nil
+                local equippedUnabsorbed = (curLk ~= nil and not IsEquippedSlotReplaceable(curLk, slotId))
+                if equippedUnabsorbed then
+                    if AP:GetSetting("ibAutoEquip") == true then
+                        AP:ScheduleItemBankAutoEquip(0.18)
+                    end
+                else
+                    ibEq.graceUntil = now + 15.0
+                    if AP:GetSetting("ibAutoEquip") == true then
+                        AP:ScheduleItemBankAutoEquip(15.2)
+                    end
                 end
             end
         elseif event == "UI_ERROR_MESSAGE" then
@@ -5977,9 +6563,10 @@ do
                     ibEq.lastBagSwapSlotId = nil
                 end
                 local msg = tostring(a1 or "")
+                local msgLow = (AP.Norm and AP.Norm(msg)) or msg:lower()
                 local inC = (type(InCombatLockdown) == "function" and InCombatLockdown())
                     or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player"))
-                if inC and (msg:find("бо", 1, true) or msg:find("combat", 1, true)) then
+                if inC and (msgLow:find("бою", 1, true) or msgLow:find("боя", 1, true) or msgLow:find("combat", 1, true)) then
                     if (ibEq.lastBagSwapGrp or 0) < 4 then
                         ibEq.bagNonWeaponCombatBlocked = true
                     else
@@ -6053,6 +6640,8 @@ do
             if AP:GetSetting("ibAutoEquip") == true then
                 AP:ScheduleItemBankAutoEquip(0.10)
             end
+        elseif (key == "ibEquipOrder" or key == "ibEquipFromBags") and AP:GetSetting("ibAutoEquip") == true then
+            AP:ScheduleItemBankAutoEquip(0.10)
         end
     end)
 end
@@ -6084,10 +6673,19 @@ do
         if type(pib) == "table" and type(pib.F) == "table" and type(pib.F.IsShown) == "function" and pib.F:IsShown() then
             return true
         end
+        local pah = rawget(_G, "PrimeAH")
+        if type(pah) == "table" and type(pah.frame) == "table" and type(pah.frame.IsShown) == "function" and pah.frame:IsShown() then
+            return true
+        end
+        local pm = rawget(_G, "PRIME_Morkel")
+        if type(pm) == "table" and type(pm.F) == "table" and type(pm.F.IsShown) == "function" and pm.F:IsShown() then
+            return true
+        end
         if IsFrameShown("MerchantFrame") or IsFrameShown("BankFrame") or IsFrameShown("TradeFrame")
            or IsFrameShown("MailFrame") or IsFrameShown("SendMailFrame") or IsFrameShown("AuctionFrame")
            or IsFrameShown("PrimeAuctionFrame") or IsFrameShown("PrimeAuctionHouseFrame") or IsFrameShown("ItemProgressFrame")
-           or IsFrameShown("CustomItemProgressFrame") or IsFrameShown("GuildBankFrame") then
+           or IsFrameShown("CustomItemProgressFrame") or IsFrameShown("GuildBankFrame")
+           or IsFrameShown("MorkelFrame") or IsFrameShown("CustomMorkelFrame") then
             return true
         end
         return false
@@ -6166,7 +6764,11 @@ do
 
     local function EvaluateIBPutPlan()
         local now = GetTime()
-        local ibItems, ibLoaded = (SS._ibGetItems and SS._ibGetItems()) or {}, false
+        local ibItems, ibLoaded = {}, false
+        if SS._ibGetItems then
+            ibItems, ibLoaded = SS._ibGetItems()
+            ibItems = ibItems or {}
+        end
         local pib = rawget(_G, "PRIME_ItemBank")
         local cap = (type(pib) == "table" and tonumber(pib.cap)) or SS.ib.cap or 0
         if cap > 0 and #ibItems >= cap then
@@ -6184,7 +6786,7 @@ do
         local candidates = {}
         local seenWarm = 0
         local needsWarm = false
-        local keptUpgrade, keptSets, keptDoneOrCant = 0, 0, 0
+        local keptUpgrade, keptSets, keptDoneOrCant, keptTimed = 0, 0, 0, 0
         for bag = 0, 4 do
             local nSlots = (type(GetContainerNumSlots) == "function" and GetContainerNumSlots(bag)) or 0
             for slot = 1, nSlots do
@@ -6217,44 +6819,52 @@ do
                                 elseif slotLocs[equipLoc] then
                                     local sfx = AP.ExtractSuffix and AP.ExtractSuffix(link) or 0
                                     local key = eid .. ":" .. sfx
-                                    if (ibPut.failUntil[key] or 0) <= now then
-                                        q = tonumber(q) or 0
-                                        local bagForge = (AP.forgeBag and AP.forgeBag[bag] and AP.forgeBag[bag][slot]) or 0
-                                        local kind, isUpgrade = ClassifyBagItem(eid, bagForge, sfx, fullLink or link)
-                                        if kind == "done" and isUpgrade then
-                                            keptUpgrade = keptUpgrade + 1
-                                        end
-
-                                        local putOk = false
-                                        if q >= 2 then
-                                            local boeBlock = (not boeAllowed) and SS._ibIsBoE and SS._ibIsBoE(fullLink or link, bag, slot, eid)
-                                            if mode == "unabsorbed" then
-                                                putOk = (kind == "need") and HasBit(qualMask, q) and (not boeBlock)
-                                            elseif mode == "unabsorbed_other" then
-                                                if kind == "need" then
-                                                    putOk = HasBit(qualMask, q) and (not boeBlock)
-                                                elseif kind == "cant" then
-                                                    putOk = (not boeBlock)
-                                                end
-                                            elseif mode == "all_except_upgrade" then
-                                                putOk = not (kind == "done" and isUpgrade)
-                                            end
-                                        end
-
-                                        if putOk then
-                                            candidates[#candidates + 1] = {
-                                                bag = bag,
-                                                slot = slot,
-                                                srvBag = (bag == 0) and 255 or (18 + bag),
-                                                srvSlot = (bag == 0) and (22 + slot) or (slot - 1),
-                                                eid = eid,
-                                                forge = bagForge,
-                                                key = key,
-                                                name = name or ("#" .. eid),
-                                                link = fullLink or link,
-                                            }
+                                    local slotFailKey = key .. "@" .. bag .. ":" .. slot
+                                    if (ibPut.failUntil[key] or 0) <= now and (ibPut.failUntil[slotFailKey] or 0) <= now then
+                                        -- Server rejects putting vendor-refundable or raid-tradeable items into ItemBank
+                                        local isTimedLock = (type(AP.GetItemBankLockRemaining) == "function")
+                                            and AP:GetItemBankLockRemaining(bag, slot, fullLink or link, eid)
+                                        if isTimedLock then
+                                            keptTimed = keptTimed + 1
                                         else
-                                            keptDoneOrCant = keptDoneOrCant + 1
+                                            q = tonumber(q) or 0
+                                            local bagForge = (AP.forgeBag and AP.forgeBag[bag] and AP.forgeBag[bag][slot]) or 0
+                                            local kind, isUpgrade = ClassifyBagItem(eid, bagForge, sfx, fullLink or link)
+                                            if kind == "done" and isUpgrade then
+                                                keptUpgrade = keptUpgrade + 1
+                                            end
+
+                                            local putOk = false
+                                            if q >= 2 then
+                                                local boeBlock = (not boeAllowed) and SS._ibIsBoE and SS._ibIsBoE(fullLink or link, bag, slot, eid)
+                                                if mode == "unabsorbed" then
+                                                    putOk = (kind == "need") and HasBit(qualMask, q) and (not boeBlock)
+                                                elseif mode == "unabsorbed_other" then
+                                                    if kind == "need" then
+                                                        putOk = HasBit(qualMask, q) and (not boeBlock)
+                                                    elseif kind == "cant" then
+                                                        putOk = (not boeBlock)
+                                                    end
+                                                elseif mode == "all_except_upgrade" then
+                                                    putOk = not (kind == "done" and isUpgrade)
+                                                end
+                                            end
+
+                                            if putOk then
+                                                candidates[#candidates + 1] = {
+                                                    bag = bag,
+                                                    slot = slot,
+                                                    srvBag = (bag == 0) and 255 or (18 + bag),
+                                                    srvSlot = (bag == 0) and (22 + slot) or (slot - 1),
+                                                    eid = eid,
+                                                    forge = bagForge,
+                                                    key = key,
+                                                    name = name or ("#" .. eid),
+                                                    link = fullLink or link,
+                                                }
+                                            else
+                                                keptDoneOrCant = keptDoneOrCant + 1
+                                            end
                                         end
                                     end
                                 end
@@ -6273,6 +6883,7 @@ do
             eligibleCount = #candidates,
             keptUpgrade = keptUpgrade,
             keptSets = keptSets,
+            keptTimed = keptTimed,
             keptOther = keptDoneOrCant,
             needsWarm = needsWarm,
             cand = candidates[1],
@@ -6302,6 +6913,10 @@ do
         end
         if type(UnitIsDeadOrGhost) == "function" and UnitIsDeadOrGhost("player") then
             return false, "dead"
+        end
+        if (type(UnitCastingInfo) == "function" and UnitCastingInfo("player"))
+           or (type(UnitChannelInfo) == "function" and UnitChannelInfo("player")) then
+            return false, "casting"
         end
         if type(CursorHasItem) == "function" and CursorHasItem() then
             return false, "cursor"
@@ -6357,9 +6972,11 @@ do
     function AP:RunItemBankAutoPut(manual)
         local now = GetTime()
         local canGo, reason = AP:CanItemBankAutoPutNow(manual == true)
+        ibPut.lastReason = reason
         if not canGo then
-            if AP:GetSetting("ibAutoPut") == true and (reason == "manual_pause" or reason == "window_open" or reason == "cursor" or reason == "dead") then
-                local d = (reason == "manual_pause") and math_max(0.5, (ibPut.manualPauseUntil or now) - now + 0.25) or 1.5
+            if AP:GetSetting("ibAutoPut") == true and (reason == "manual_pause" or reason == "window_open" or reason == "cursor" or reason == "dead" or reason == "casting") then
+                local d = (reason == "manual_pause") and math_max(0.5, (ibPut.manualPauseUntil or now) - now + 0.25)
+                    or ((reason == "casting") and 0.35 or 1.5)
                 AP:ScheduleItemBankAutoPut(d)
             end
             return false, reason
@@ -6368,7 +6985,7 @@ do
         if ibPut.inFlightKey then
             if (now - (ibPut.inFlightAt or 0)) < 2.5 then
                 if not manual and AP:GetSetting("ibAutoPut") == true then
-                    AP:ScheduleItemBankAutoPut(0.45)
+                    AP:ScheduleItemBankAutoPut(0.22)
                 end
                 return false, "in_flight"
             end
@@ -6376,8 +6993,8 @@ do
             ibPut.inFlightKey = nil
         end
 
-        if not manual and (now - (ibPut.lastTryAt or 0)) < 0.35 then
-            AP:ScheduleItemBankAutoPut(0.40)
+        if not manual and (now - (ibPut.lastTryAt or 0)) < 0.20 then
+            AP:ScheduleItemBankAutoPut(0.22 - (now - (ibPut.lastTryAt or 0)))
             return false, "rate_limit"
         end
 
@@ -6392,7 +7009,8 @@ do
                 AP:ScheduleItemBankAutoPut(1.2)
             end
             if manual then
-                return false, string.format("нет вещей для переноса (оставлено под ковку/вендора: %d, комплекты: %d)", plan.keptUpgrade or 0, plan.keptSets or 0)
+                local extraT = ((plan.keptTimed or 0) > 0) and string.format(", возврат/обмен: %d", plan.keptTimed) or ""
+                return false, string.format("нет вещей для переноса (оставлено под ковку/вендора: %d, комплекты: %d%s)", plan.keptUpgrade or 0, plan.keptSets or 0, extraT)
             end
             return false, "no_candidates"
         end
@@ -6408,6 +7026,8 @@ do
         ibPut.inFlightBag = cand.bag
         ibPut.inFlightSlot = cand.slot
         ibPut.inFlightKey = cand.key
+        ibPut.inFlightLink = cand.link
+        ibPut.inFlightEid = cand.eid
         ibPut.inFlightAt = now
         ibPut.lastTryAt = now
         ibPut.lastError = nil
@@ -6415,7 +7035,7 @@ do
         ibPut.countSession = (ibPut.countSession or 0) + 1
 
         if AP:GetSetting("ibAutoPut") == true then
-            AP:ScheduleItemBankAutoPut(0.45)
+            AP:ScheduleItemBankAutoPut(0.30)
         end
         AP:Fire("SERVER_SYNC_UPDATED", "IB_AUTO_PUT")
         return true, "put", cand
@@ -6457,7 +7077,7 @@ do
 
     putDrv:SetScript("OnUpdate", function(self, elapsed)
         self._acc = (self._acc or 0) + (elapsed or 0)
-        if self._acc < 0.25 then return end
+        if self._acc < 0.08 then return end
         self._acc = 0
         if not ibPut.pending then
             self:Hide()
@@ -6480,26 +7100,76 @@ do
     function SS.onIBPutRes(code, text)
         local now = GetTime()
         if code and code ~= 0 then
-            if ibPut.inFlightKey then
-                ibPut.failUntil[ibPut.inFlightKey] = now + 30
-                ibPut.inFlightKey = nil
-            end
-            ibPut.lastError = (text and text ~= "") and text or ("Код " .. tostring(code))
-            if type(text) == "string" and (text:find("полн", 1, true) or text:find("мест", 1, true) or text:find("full", 1, true)) then
-                ibPut.fullUntil = now + 15
-            elseif ((type(InCombatLockdown) == "function" and InCombatLockdown()) or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player")))
-                   and type(text) == "string" and (text:find("бо", 1, true) or text:lower():find("combat", 1, true)) then
-                ibPut.combatBlocked = true
-            elseif AP:GetSetting("ibAutoPut") == true then
-                AP:ScheduleItemBankAutoPut(0.8)
-            end
-        else
+            local fKey = ibPut.inFlightKey
+            local fBag, fSlot, fLink, fEid = ibPut.inFlightBag, ibPut.inFlightSlot, ibPut.inFlightLink, ibPut.inFlightEid
             ibPut.inFlightKey = nil
             ibPut.inFlightBag = nil
             ibPut.inFlightSlot = nil
+            ibPut.inFlightLink = nil
+            ibPut.inFlightEid = nil
+            ibPut.lastError = (text and text ~= "") and text or ("Код " .. tostring(code))
+            local lowTxt = (type(text) == "string") and (AP.Norm and AP.Norm(text) or text:lower()) or ""
+            local isThrErr = (lowTxt ~= "") and (
+                lowTxt:find("част", 1, true) or lowTxt:find("подожд", 1, true)
+                or lowTxt:find("throttl", 1, true) or lowTxt:find("busy", 1, true)
+            )
+            if isThrErr and (ibPut.thrRetries or 0) < 2 then
+                ibPut.thrRetries = (ibPut.thrRetries or 0) + 1
+                ibPut.lastTryAt = now
+                if AP:GetSetting("ibAutoPut") == true then
+                    AP:ScheduleItemBankAutoPut(0.26)
+                end
+                AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
+                return
+            end
+            ibPut.thrRetries = 0
+            local isTimedErr = (lowTxt ~= "") and (
+                lowTxt:find("возврат", 1, true) or lowTxt:find("вернуть", 1, true)
+                or lowTxt:find("торговц", 1, true) or lowTxt:find("передать", 1, true)
+                or lowTxt:find("refund", 1, true) or lowTxt:find("trade", 1, true)
+            )
+            if fKey then
+                if isTimedErr then
+                    local kind = (lowTxt:find("передать", 1, true) or lowTxt:find("trade", 1, true)) and "trade" or "refund"
+                    local remSec = 180
+                    if type(AP.MarkItemBankLockBlocked) == "function" then
+                        remSec = AP:MarkItemBankLockBlocked(fBag, fSlot, fLink, fEid, kind) or 180
+                    end
+                    local blockSec = math_max(remSec, 180)
+                    if fBag ~= nil and fSlot ~= nil then
+                        ibPut.failUntil[fKey .. "@" .. fBag .. ":" .. fSlot] = now + blockSec
+                    else
+                        ibPut.failUntil[fKey] = now + blockSec
+                    end
+                else
+                    ibPut.failStrikes = ibPut.failStrikes or {}
+                    local strikes = (ibPut.failStrikes[fKey] or 0) + 1
+                    ibPut.failStrikes[fKey] = strikes
+                    local backoff = (strikes == 1) and 60 or ((strikes == 2) and 180 or 600)
+                    ibPut.failUntil[fKey] = now + backoff
+                end
+            end
+            if lowTxt ~= "" and (lowTxt:find("полн", 1, true) or lowTxt:find("мест", 1, true) or lowTxt:find("full", 1, true)) then
+                ibPut.fullUntil = now + 15
+            elseif ((type(InCombatLockdown) == "function" and InCombatLockdown()) or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player")))
+                   and lowTxt ~= "" and (lowTxt:find("бою", 1, true) or lowTxt:find("боя", 1, true) or lowTxt:find("combat", 1, true)) then
+                ibPut.combatBlocked = true
+            elseif AP:GetSetting("ibAutoPut") == true then
+                AP:ScheduleItemBankAutoPut(0.55)
+            end
+        else
+            ibPut.thrRetries = 0
+            if ibPut.inFlightKey and ibPut.failStrikes then
+                ibPut.failStrikes[ibPut.inFlightKey] = nil
+            end
+            ibPut.inFlightKey = nil
+            ibPut.inFlightBag = nil
+            ibPut.inFlightSlot = nil
+            ibPut.inFlightLink = nil
+            ibPut.inFlightEid = nil
             ibPut.lastError = nil
             if AP:GetSetting("ibAutoPut") == true then
-                AP:ScheduleItemBankAutoPut(0.35)
+                AP:ScheduleItemBankAutoPut(0.08)
             end
         end
         AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
@@ -6509,9 +7179,12 @@ do
         if ibPut.inFlightKey and ibPut.inFlightBag and ibPut.inFlightSlot and type(GetContainerItemLink) == "function" then
             local curLk = GetContainerItemLink(ibPut.inFlightBag, ibPut.inFlightSlot)
             if not curLk then
+                if ibPut.failStrikes then ibPut.failStrikes[ibPut.inFlightKey] = nil end
                 ibPut.inFlightKey = nil
                 ibPut.inFlightBag = nil
                 ibPut.inFlightSlot = nil
+                ibPut.inFlightLink = nil
+                ibPut.inFlightEid = nil
             end
         end
         if AP:GetSetting("ibAutoPut") == true then
@@ -6612,11 +7285,11 @@ function AP.BuildServerSyncTab(parent)
         AP:SetAutoAbsorbBoE(not (AP:GetAutoSwapSummary().boeAllowed == true))
     end, "Разрешает автопоглощению надевать не персональные (BoE) вещи, которые можно продать."))
 
-    AddUpd(MakeCheck(leftCard, 10, -48, 300, "Сначала простые вещи (качество/ilvl ниже)", function()
+    AddUpd(MakeCheck(leftCard, 10, -48, 300, "Порядок: от худшего к лучшему (сток)", function()
         return AP:GetAutoSwapSummary().orderWorst == true
     end, function()
         AP:SetAutoAbsorbOrder(not (AP:GetAutoSwapSummary().orderWorst == true))
-    end, "От слабых вещей к сильным: помогает быстрее разгрузить сумки и начать с недорогих предметов."))
+    end, "ВКЛ: от худшего к лучшему (сначала ниже качество и ilvl).\nВЫКЛ: от лучшего к худшему (сначала выше качество и ilvl)."))
 
     local grpLbl = leftCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     if PS.ApplyFont then PS.ApplyFont(grpLbl, "B", 11) end
@@ -6727,7 +7400,7 @@ function AP.BuildServerSyncTab(parent)
         return AP:GetSetting("ibEquipInCombat") == true
     end, function()
         AP:SetSetting("ibEquipInCombat", not (AP:GetSetting("ibEquipInCombat") == true))
-    end, "Меняет вещи из Банка вещей и сумок прямо во время боя по мере поглощения."))
+    end, "Меняет вещи из Банка вещей и сумок прямо во время боя по мере поглощения. Если ВЫКЛ - ждет выхода из боя и сразу переодевает."))
 
     AddUpd(MakeCheck(leftCard, 204, -314, 114, "Фильтр слотов", function()
         return AP:GetSetting("ibUseAAMask") == true
@@ -6735,18 +7408,50 @@ function AP.BuildServerSyncTab(parent)
         local nw = not (AP:GetSetting("ibUseAAMask") == true)
         AP:SetSetting("ibUseAAMask", nw)
         if AP:GetSetting("ibAutoEquip") == true then
-            AP:ScheduleItemBankAutoEquip(0.25)
+            AP:ScheduleItemBankAutoEquip(0.15)
         end
     end, "ВЫКЛ (по умолчанию): автонадевание проверяет все слоты экипировки. ВКЛ: только отмеченные выше слоты."))
 
-    AddUpd(MakeCheck(leftCard, 10, -334, 132, "Автосклад", function()
+    local ibOrderBtn = PS.MakeBtn(leftCard, 198, 19, "Порядок: Лучш. -> Худш.", "dark")
+    ibOrderBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 10, -336)
+    ibOrderBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    ibOrderBtn:SetScript("OnClick", function(_, mBtn)
+        if mBtn == "RightButton" then
+            AP:SetItemBankEquipOrder("sync")
+        else
+            AP:CycleItemBankEquipOrder()
+        end
+        AP.After(0.08, function() box.RefreshData() end, "ap_ib_ord_ref")
+    end)
+    ibOrderBtn:SetScript("OnEnter", function(self)
+        local _, mode, _, longLbl = AP:GetItemBankEquipOrder()
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Порядок автонадевания (Банк вещей + сумки)")
+        GameTooltip:AddLine("Сейчас: " .. tostring(longLbl or "?"), 1, 0.85, 0.2, true)
+        GameTooltip:AddLine("ЛКМ: переключить «От лучшего к худшему» / «От худшего к лучшему».", 0.9, 0.9, 0.9, true)
+        GameTooltip:AddLine("ПКМ: вернуть синхронизацию со стоковым автопоглощением (" .. (mode == "sync" and "активно" or "выкл.") .. ").", 0.4, 1.0, 0.4, true)
+        GameTooltip:Show()
+    end)
+    ibOrderBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    AddUpd(MakeCheck(leftCard, 214, -336, 108, "Из сумок", function()
+        return AP:GetSetting("ibEquipFromBags") ~= false
+    end, function()
+        local nw = not (AP:GetSetting("ibEquipFromBags") ~= false)
+        AP:SetSetting("ibEquipFromBags", nw)
+        if AP:GetSetting("ibAutoEquip") == true then
+            AP:ScheduleItemBankAutoEquip(0.12)
+        end
+    end, "ВКЛ (по умолчанию): автонадевание также мгновенно надевает подходящие вещи прямо из сумок (включая сразу после выхода из боя) с учетом выбранного порядка."))
+
+    AddUpd(MakeCheck(leftCard, 10, -360, 132, "Автосклад", function()
         return AP:GetSetting("ibAutoPut") == true
     end, function()
         AP:SetItemBankAutoPut(not (AP:GetSetting("ibAutoPut") == true))
     end, "Автоматически переносит лишние вещи из сумок в Банк вещей, оставляя предметы под ковку, продажу и комплекты."))
 
     local ibPutModeBtn = PS.MakeBtn(leftCard, 170, 19, "Режим: Неосвоенные", "dark")
-    ibPutModeBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 146, -334)
+    ibPutModeBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 146, -360)
     ibPutModeBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     ibPutModeBtn:SetScript("OnClick", function(_, mBtn)
         if mBtn == "RightButton" then
@@ -6991,27 +7696,26 @@ function AP.BuildServerSyncTab(parent)
                 if banksOn then
                     rDiv:Show()
                     wbHdr:SetPoint("TOPLEFT", 10, -194)
+                    wbHdr:SetPoint("RIGHT", rightCard, "RIGHT", -10, 0)
                     wbListBox:SetPoint("TOPLEFT", 10, -214)
                     wbListBox:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -10, 10)
                 else
                     rDiv:Hide()
-                    wbHdr:SetPoint("TOPLEFT", 10, -10)
-                    wbListBox:SetPoint("TOPLEFT", 10, -30)
-                    wbListBox:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -10, 10)
                     wbSyncBtn:Show()
                     wbSyncBtn:ClearAllPoints()
                     wbSyncBtn:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -10, -6)
+                    wbHdr:SetPoint("TOPLEFT", 10, -10)
+                    wbHdr:SetPoint("RIGHT", wbSyncBtn, "LEFT", -6, 0)
+                    if wbHdr.SetWordWrap then wbHdr:SetWordWrap(false) end
+                    wbListBox:SetPoint("TOPLEFT", 10, -30)
+                    wbListBox:SetPoint("BOTTOMRIGHT", rightCard, "BOTTOMRIGHT", -10, 10)
                 end
             else
                 rDiv:Hide()
                 wbHdr:Hide()
                 wbListBox:Hide()
             end
-            if banksOn and not bossOn then
-                statusTxt:SetSize(autoOn and 348 or 724, 240)
-            else
-                statusTxt:SetSize(autoOn and 348 or 724, 102)
-            end
+            statusTxt:SetSize(autoOn and 348 or 724, 102)
         else
             rightCard:Hide()
         end
@@ -7146,10 +7850,13 @@ function AP.BuildServerSyncTab(parent)
         box.wbRows[i] = r
     end
 
+    local wbHasActiveCD = false
     local function RefreshWBBosses()
         box.wbData = AP:GetWorldBossList({ includeAll = true })
         local rdyCnt, totCnt = 0, 0
+        wbHasActiveCD = false
         for _, b in ipairs(box.wbData) do
+            if not b.ready then wbHasActiveCD = true end
             if not b.isMarathon then
                 totCnt = totCnt + 1
                 if b.ready then rdyCnt = rdyCnt + 1 end
@@ -7173,7 +7880,7 @@ function AP.BuildServerSyncTab(parent)
         wbAcc = wbAcc + (el or 0)
         if wbAcc < 1.0 then return end
         wbAcc = 0
-        if not wbListBox:IsShown() then return end
+        if not wbListBox:IsShown() or not wbHasActiveCD then return end
         RefreshWBBosses()
     end)
 
@@ -7200,6 +7907,10 @@ function AP.BuildServerSyncTab(parent)
         local ibPutSum = AP:GetItemBankPutSummary(true)
         local ibCnt = ibSum.itemCount or 0
         PS.PaintBtn(ibEquipNowBtn, ((ibSum.eligibleCount or 0) > 0 or (ibPutSum.eligibleCount or 0) > 0) and "green" or "dark")
+        if ibOrderBtn and ibOrderBtn.label then
+            ibOrderBtn.label:SetText("Порядок: " .. tostring(ibSum.orderShort or "Лучш. -> Худш."))
+            PS.PaintBtn(ibOrderBtn, ibSum.on and "green" or "dark")
+        end
         ibPutModeBtn.label:SetText("Режим: " .. tostring(ibPutSum.modeLabel or "Неосвоенные"))
         PS.PaintBtn(ibPutModeBtn, ibPutSum.on and "green" or "dark")
 
@@ -7223,7 +7934,7 @@ function AP.BuildServerSyncTab(parent)
                 kParts[#kParts + 1] = "|cff40ff40Ежедн. сундук!|r"
             end
             if #kParts > 0 then
-                vtStr = (vt.loaded and (vtStr .. " | ") or "") .. table.concat(kParts, " · ")
+                vtStr = (vt.loaded and (vtStr .. " | ") or "") .. table.concat(kParts, " | ")
             end
         end
 
@@ -7237,10 +7948,12 @@ function AP.BuildServerSyncTab(parent)
         local ibPutStr = ibPutSum.on
             and ((ibPutSum.pauseRemain or 0) > 0 and string.format("|cffffd200пауза %dс|r", ibPutSum.pauseRemain) or "|cff40ff40ВКЛ|r")
             or "|cff94a3b8ВЫКЛ|r"
+        local pibRef = rawget(_G, "PRIME_ItemBank")
+        local ibCap = (type(pibRef) == "table" and tonumber(pibRef.cap) and tonumber(pibRef.cap) > 0 and tonumber(pibRef.cap)) or SS.ib.cap or 0
 
         statusTxt:SetText(string.format(
             "Банк вещей: |cffffffff%d / %d|r | Автонадевание: %s (%d) | Склад: %s (%d)\nБанк ресурсов: |cffffffff%d / %d|r | Пыль: %d Мерц. / %d Пыл. / %d Астр.\nРасщепление: навык |cff38bdf8%d / %d|r (ранг %d) | Осколки: %s\nДобыто за сессию: +%d пыли (+%d навык)\nСундук и ключ M+: %s",
-            ibCnt, SS.ib.cap or 0, ibAutoStr, ibSum.eligibleCount or 0, ibPutStr, ibPutSum.eligibleCount or 0,
+            ibCnt, ibCap, ibAutoStr, ibSum.eligibleCount or 0, ibPutStr, ibPutSum.eligibleCount or 0,
             st.rbUsed or 0, st.rbMax or 0, st.rbDustEpic or 0, st.rbDustLeg or 0, st.rbDustTit or 0,
             dsp.skill or 0, dsp.maxSkill or 0, dsp.rank or 0, shardStr,
             dsp.sessionDust or 0, dsp.sessionGained or 0,
@@ -7309,7 +8022,7 @@ do
                     if ok3 and done3 == true then
                         isCompleted = true
                     elseif type(AP.GetItemServerStatus) == "function" then
-                        local st = AP:GetItemServerStatus(eid)
+                        local st = AP:GetItemServerStatus(eid, sfx)
                         if st and st.isCompleted == true then
                             isCompleted = true
                         end
@@ -7319,7 +8032,7 @@ do
             end
         end
         if type(AP.GetItemServerStatus) == "function" then
-            local st = AP:GetItemServerStatus(eid)
+            local st = AP:GetItemServerStatus(eid, sfx)
             if st then
                 local isDone = (st.isCompleted == true) or ((st.doneTier or -1) >= forge)
                 local isCompleted = (st.isCompleted == true) or (forge >= 3)
@@ -7364,6 +8077,7 @@ do
         local evalList = {}
         local bucketUnsafe = {}
         local bucketKept = {}
+        local bucketHasEnchant = {}
         local keepPickByEid = {}
 
         for _, it in ipairs(ibItems) do
@@ -7374,6 +8088,9 @@ do
                 local forge = tonumber(it.forge) or 0
                 local dsp = tonumber(it.dsp) or 0
                 local bKey = sfxBatch and (eid .. ":" .. sfx) or tostring(eid)
+                if (tonumber(it.perm) or 0) > 0 or (tonumber(it.g1) or 0) > 0 or (tonumber(it.g2) or 0) > 0 or (tonumber(it.g3) or 0) > 0 then
+                    bucketHasEnchant[bKey] = true
+                end
                 local isDone, isCompleted = CheckIBCopyStatus(eid, forge, sfx)
                 local bl = (type(AP.IsItemBlacklisted) == "function") and AP:IsItemBlacklisted(eid, forge)
                 local failed = ((ibSplit.failUntil[guid] or 0) > now)
@@ -7410,6 +8127,7 @@ do
         end
 
         local groupsByKey = {}
+        local bucketGroupCount = {}
         local groups = {}
         local totalCount = 0
         for _, rec in ipairs(evalList) do
@@ -7430,6 +8148,7 @@ do
                         guids = {},
                     }
                     groupsByKey[gKey] = g
+                    bucketGroupCount[rec.bKey] = (bucketGroupCount[rec.bKey] or 0) + 1
                     groups[#groups + 1] = g
                 end
                 g.guids[#g.guids + 1] = rec.guid
@@ -7439,13 +8158,17 @@ do
         for _, g in ipairs(groups) do
             local canBatch = dspBatch and (#g.guids >= 2) and (g.sfx == 0 or sfxBatch)
                 and (not bucketUnsafe[g.bKey]) and ((bucketKept[g.bKey] or 0) == 0)
+                and (not bucketHasEnchant[g.bKey]) and ((bucketGroupCount[g.bKey] or 0) == 1)
             g.canBatch = canBatch
             if canBatch then
+                local cnt = math.min(#g.guids, 250)
+                g.batchCount = cnt
                 g.sendOp = "ACMSG_IB_SPLITN"
                 g.sendBody = sfxBatch
-                    and string.format("%d:%d:%d", g.entry, #g.guids, g.sfx)
-                    or string.format("%d:%d", g.entry, #g.guids)
+                    and string.format("%d:%d:%d", g.entry, cnt, g.sfx)
+                    or string.format("%d:%d", g.entry, cnt)
             else
+                g.batchCount = 1
                 g.sendOp = "ACMSG_IB_SPLIT"
                 g.sendBody = tostring(g.guids[1])
             end
@@ -7475,6 +8198,8 @@ do
         ibSplit.pending = false
         ibSplit.inFlightKind = nil
         ibSplit.inFlightGuid = nil
+        ibSplit.inFlightGuids = nil
+        ibSplit.inFlightCount = 0
         splitDrv:Hide()
         if why and DEFAULT_CHAT_FRAME then
             local msg = (why == "combat") and "остановлено (бой)"
@@ -7499,24 +8224,38 @@ do
             return false, "dead"
         end
         local now = GetTime()
+        if (type(UnitCastingInfo) == "function" and UnitCastingInfo("player"))
+           or (type(UnitChannelInfo) == "function" and UnitChannelInfo("player")) then
+            ibSplit.pending = true
+            ibSplit.scheduledAt = now + 0.30
+            splitDrv:Show()
+            return false, "casting"
+        end
         if ibSplit.inFlightKind then
             if (now - (ibSplit.inFlightAt or 0)) < 3.5 then
                 ibSplit.pending = true
-                ibSplit.scheduledAt = now + 0.35
+                ibSplit.scheduledAt = now + 0.25
                 splitDrv:Show()
                 return false, "in_flight"
             end
             if ibSplit.inFlightGuid then
                 ibSplit.failUntil[ibSplit.inFlightGuid] = now + 30
             end
+            if type(ibSplit.inFlightGuids) == "table" then
+                for _, fg in ipairs(ibSplit.inFlightGuids) do
+                    ibSplit.failUntil[fg] = now + 30
+                end
+            end
             ibSplit.inFlightKind = nil
             ibSplit.inFlightGuid = nil
+            ibSplit.inFlightGuids = nil
+            ibSplit.inFlightCount = 0
         end
 
         local sp = AP:GetItemBankSplitPlan(ibSplit.keepForgeCopy ~= false)
         if not sp.available or not sp.first then
             local cnt = ibSplit.doneCount or 0
-            AP:StopItemBankSplit(cnt > 0 and ("завершено (запросов: " .. cnt .. ")") or (sp.reason or "готово"))
+            AP:StopItemBankSplit(cnt > 0 and ("завершено (расщеплено: " .. cnt .. ")") or (sp.reason or "готово"))
             return false, sp.reason or "done"
         end
 
@@ -7527,13 +8266,23 @@ do
             return false, "send_failed"
         end
 
+        local sendCnt = g.canBatch and (g.batchCount or #g.guids) or 1
+        local flightGuids = {}
+        if g.canBatch then
+            for i = 1, sendCnt do
+                if g.guids[i] then flightGuids[#flightGuids + 1] = g.guids[i] end
+            end
+        elseif g.guids[1] then
+            flightGuids[1] = g.guids[1]
+        end
         ibSplit.inFlightKind = g.canBatch and "splitn" or "split"
         ibSplit.inFlightGuid = (not g.canBatch) and g.guids[1] or nil
+        ibSplit.inFlightGuids = flightGuids
+        ibSplit.inFlightCount = sendCnt
         ibSplit.inFlightAt = now
         ibSplit.lastTryAt = now
-        ibSplit.doneCount = (ibSplit.doneCount or 0) + (g.canBatch and #g.guids or 1)
         ibSplit.pending = true
-        ibSplit.scheduledAt = now + (sp.dspBatch and 0.40 or 1.75)
+        ibSplit.scheduledAt = now + (sp.dspBatch and 0.30 or 1.60)
         splitDrv:Show()
         AP:Fire("SERVER_SYNC_UPDATED", "IB_SPLIT_STEP")
         return true, g.canBatch and "splitn" or "split", g
@@ -7555,6 +8304,8 @@ do
         ibSplit.lastError = nil
         ibSplit.inFlightKind = nil
         ibSplit.inFlightGuid = nil
+        ibSplit.inFlightGuids = nil
+        ibSplit.inFlightCount = 0
         return AP:RunItemBankSplitStep()
     end
 
@@ -7586,21 +8337,46 @@ do
     function SS.onIBSplitRes(code, text)
         local now = GetTime()
         if code and code ~= 0 then
-            if ibSplit.inFlightGuid then
-                ibSplit.failUntil[ibSplit.inFlightGuid] = now + 30
-            end
+            local fGuid = ibSplit.inFlightGuid
+            local fGuids = ibSplit.inFlightGuids
+            local lowS = (type(text) == "string") and (AP.Norm and AP.Norm(text) or text:lower()) or ""
+            local isThrS = (lowS ~= "") and (lowS:find("част", 1, true) or lowS:find("подожд", 1, true) or lowS:find("throttl", 1, true) or lowS:find("busy", 1, true))
             ibSplit.inFlightKind = nil
             ibSplit.inFlightGuid = nil
+            ibSplit.inFlightGuids = nil
+            ibSplit.inFlightCount = 0
+            if isThrS and ibSplit.running and (ibSplit.thrRetries or 0) < 3 then
+                ibSplit.thrRetries = (ibSplit.thrRetries or 0) + 1
+                ibSplit.pending = true
+                ibSplit.scheduledAt = now + 0.28
+                splitDrv:Show()
+                AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
+                return
+            end
+            ibSplit.thrRetries = 0
+            if fGuid then
+                ibSplit.failUntil[fGuid] = now + 30
+            end
+            if type(fGuids) == "table" then
+                for _, fg in ipairs(fGuids) do
+                    ibSplit.failUntil[fg] = now + 30
+                end
+            end
             ibSplit.lastError = (text and text ~= "") and text or ("Код " .. tostring(code))
             AP:StopItemBankSplit("отклонен: " .. ibSplit.lastError)
             return
         end
+        local ackCnt = tonumber(ibSplit.inFlightCount) or 1
+        ibSplit.doneCount = (ibSplit.doneCount or 0) + ackCnt
+        ibSplit.thrRetries = 0
         ibSplit.inFlightKind = nil
         ibSplit.inFlightGuid = nil
+        ibSplit.inFlightGuids = nil
+        ibSplit.inFlightCount = 0
         ibSplit.lastError = nil
         if ibSplit.running then
             ibSplit.pending = true
-            ibSplit.scheduledAt = now + ((SS.ib and SS.ib.dspBatch) and 0.20 or 1.45)
+            ibSplit.scheduledAt = now + ((SS.ib and SS.ib.dspBatch) and 0.18 or 1.40)
             splitDrv:Show()
         end
         AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
@@ -7608,7 +8384,7 @@ do
 
     splitDrv:SetScript("OnUpdate", function(self, elapsed)
         self._acc = (self._acc or 0) + (elapsed or 0)
-        if self._acc < 0.12 then return end
+        if self._acc < 0.06 then return end
         self._acc = 0
         if not ibSplit.running or not ibSplit.pending then
             self:Hide()
@@ -7844,7 +8620,242 @@ do
         return false, nil
     end
 
-    local RefreshValdrisBar, RefreshValdrisPicker
+    local refundScanTip = nil
+    local function EnsureRefundScanTip()
+        if refundScanTip then return refundScanTip end
+        if type(CreateFrame) ~= "function" then return nil end
+        refundScanTip = CreateFrame("GameTooltip", "AP_ValdrisRefundScanTip", UIParent, "GameTooltipTemplate")
+        return refundScanTip
+    end
+
+    local function ParseDurationFromText(low)
+        local h = tonumber(low:match("(%d+)%s*ч")) or tonumber(low:match("(%d+)%s*hr")) or tonumber(low:match("(%d+)%s*hour")) or 0
+        local m = tonumber(low:match("(%d+)%s*мин")) or tonumber(low:match("(%d+)%s*min")) or 0
+        local s = tonumber(low:match("(%d+)%s*сек")) or tonumber(low:match("(%d+)%s*sec")) or 0
+        local total = h * 3600 + m * 60 + s
+        if total <= 0 then total = 60 end
+        return total
+    end
+
+    local function ParseRefundDurationSec(txt)
+        if type(txt) ~= "string" or txt == "" then return 0 end
+        local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        local low = AP.Norm and AP.Norm(clean) or clean:lower()
+        local isRefund = low:find("вернуть торговц", 1, true)
+            or low:find("срок возврата", 1, true)
+            or low:find("sell this item to a vendor within", 1, true)
+        if not isRefund and type(_G.REFUND_TIME_REMAINING) == "string" and _G.REFUND_TIME_REMAINING ~= "" then
+            local pfx = _G.REFUND_TIME_REMAINING:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):match("^(.-)%%s")
+            if pfx and #pfx >= 8 then
+                local pNorm = AP.Norm and AP.Norm(pfx) or pfx:lower()
+                if pNorm ~= "" and low:find(pNorm, 1, true) then isRefund = true end
+            end
+        end
+        if not isRefund then return 0 end
+        return ParseDurationFromText(low)
+    end
+
+    local function ParseTradeDurationSec(txt)
+        if type(txt) ~= "string" or txt == "" then return 0 end
+        local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        local low = AP.Norm and AP.Norm(clean) or clean:lower()
+        local isTrade = low:find("передать этот предмет", 1, true)
+            or low:find("можно передать", 1, true)
+            or low:find("trade this item with players", 1, true)
+        if not isTrade and type(_G.BIND_TRADE_TIME_REMAINING) == "string" and _G.BIND_TRADE_TIME_REMAINING ~= "" then
+            local pfx = _G.BIND_TRADE_TIME_REMAINING:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):match("^(.-)%%s")
+            if pfx and #pfx >= 8 then
+                local pNorm = AP.Norm and AP.Norm(pfx) or pfx:lower()
+                if pNorm ~= "" and low:find(pNorm, 1, true) then isTrade = true end
+            end
+        end
+        if not isTrade then return 0 end
+        return ParseDurationFromText(low)
+    end
+
+    local function FormatRefundRemShort(sec)
+        sec = tonumber(sec) or 0
+        if sec <= 0 then return nil end
+        if sec >= 3600 then
+            local h = math_floor(sec / 3600)
+            local m = math_floor((sec % 3600) / 60)
+            return (m > 0) and string.format("%dч %dм", h, m) or string.format("%dч", h)
+        elseif sec >= 60 then
+            return string.format("%dм", math.ceil(sec / 60))
+        end
+        return "<1м"
+    end
+
+    -- Unified single-pass tooltip lock scanner shared by Valdris (refund) and ItemBank Auto-Put (refund + raid trade)
+    local function ScanSlotTimedLock(bag, slot, invSlot, link, eid)
+        local now = (type(GetTime) == "function" and GetTime()) or 0
+        vp.refundBlocked = vp.refundBlocked or {}
+        local locKey = invSlot and ("eq:" .. invSlot) or ((bag ~= nil and slot ~= nil) and ("b:" .. bag .. ":" .. slot) or nil)
+        local rec = locKey and vp.refundBlocked[locKey] or nil
+        if rec then
+            if link and rec.link and rec.link ~= link then
+                vp.refundBlocked[locKey] = nil
+                rec = nil
+            elseif now > 0 and (rec.checkAt or 0) > now then
+                return rec, now, locKey, true
+            end
+        end
+
+        local inC = (type(InCombatLockdown) == "function" and InCombatLockdown())
+            or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player"))
+        if locKey and not inC then
+            local tip = EnsureRefundScanTip()
+            if tip then
+                tip:SetOwner(UIParent, "ANCHOR_NONE")
+                tip:ClearLines()
+                local ok = false
+                if invSlot and type(tip.SetInventoryItem) == "function" then
+                    ok = pcall(tip.SetInventoryItem, tip, "player", invSlot)
+                elseif bag ~= nil and slot ~= nil and type(tip.SetBagItem) == "function" then
+                    ok = pcall(tip.SetBagItem, tip, bag, slot)
+                end
+                local refundSec, tradeSec = 0, 0
+                if ok then
+                    local nL = (type(tip.NumLines) == "function" and tip:NumLines()) or 0
+                    for i = 2, nL do
+                        local fs = _G["AP_ValdrisRefundScanTipTextLeft" .. i]
+                        local txt = (fs and type(fs.GetText) == "function" and fs:GetText()) or (tip.lines and tip.lines[i]) or nil
+                        if txt and txt ~= "" then
+                            if refundSec == 0 then
+                                local rs = ParseRefundDurationSec(txt)
+                                if rs > 0 then refundSec = rs end
+                            end
+                            if tradeSec == 0 then
+                                local ts = ParseTradeDurationSec(txt)
+                                if ts > 0 then tradeSec = ts end
+                            end
+                            if refundSec > 0 and tradeSec > 0 then break end
+                        end
+                    end
+                end
+                tip:Hide()
+                local maxSec = math_max(refundSec, tradeSec)
+                local newRec = {
+                    link = link,
+                    eid = eid,
+                    untilAt = (refundSec > 0) and (now + refundSec) or 0,
+                    refundUntil = (refundSec > 0) and (now + refundSec) or 0,
+                    tradeUntil = (tradeSec > 0) and (now + tradeSec) or 0,
+                    checkAt = now + ((maxSec > 0) and math.min(maxSec, 15) or 3),
+                }
+                vp.refundBlocked[locKey] = newRec
+                if refundSec <= 0 and eid and vp.refundBlockedByEntry then
+                    vp.refundBlockedByEntry[eid] = nil
+                end
+                return newRec, now, locKey, true
+            end
+        end
+
+        return rec, now, locKey, false
+    end
+
+    function AP:GetItemRefundRemaining(bag, slot, invSlot, link, eid)
+        local rec, now, locKey, scanned = ScanSlotTimedLock(bag, slot, invSlot, link, eid)
+        local rUntil = rec and (rec.refundUntil or rec.untilAt or 0) or 0
+        if rUntil > now then
+            local rem = math.ceil(rUntil - now)
+            return true, rem, FormatRefundRemShort(rem)
+        end
+        if scanned then
+            return false, 0, nil
+        end
+        if eid and vp.refundBlockedByEntry and vp.refundBlockedByEntry[eid] then
+            local be = vp.refundBlockedByEntry[eid]
+            if (be.untilAt or 0) > now and (not locKey) then
+                local rem = math.ceil(be.untilAt - now)
+                return true, rem, FormatRefundRemShort(rem)
+            elseif (be.untilAt or 0) <= now then
+                vp.refundBlockedByEntry[eid] = nil
+            end
+        end
+        return false, 0, nil
+    end
+
+    function AP:GetItemBankLockRemaining(bag, slot, link, eid)
+        local rec, now = ScanSlotTimedLock(bag, slot, nil, link, eid)
+        if rec then
+            local rUntil = rec.refundUntil or rec.untilAt or 0
+            local tUntil = rec.tradeUntil or 0
+            if rUntil > now and rUntil >= tUntil then
+                local rem = math.ceil(rUntil - now)
+                return true, rem, FormatRefundRemShort(rem), "refund"
+            elseif tUntil > now then
+                local rem = math.ceil(tUntil - now)
+                return true, rem, FormatRefundRemShort(rem), "trade"
+            end
+        end
+        return false, 0, nil, nil
+    end
+
+    function AP:MarkItemBankLockBlocked(bag, slot, link, eid, kind)
+        local now = (type(GetTime) == "function" and GetTime()) or 0
+        vp.refundBlocked = vp.refundBlocked or {}
+        local locKey = (bag ~= nil and slot ~= nil) and ("b:" .. bag .. ":" .. slot) or nil
+        if locKey then vp.refundBlocked[locKey] = nil end
+        local isLk, remSec = AP:GetItemBankLockRemaining(bag, slot, link, eid)
+        if isLk and remSec and remSec > 0 then
+            return remSec
+        end
+        remSec = 180
+        if locKey then
+            local isTrade = (kind == "trade")
+            vp.refundBlocked[locKey] = {
+                link = link,
+                eid = eid,
+                untilAt = isTrade and 0 or (now + remSec),
+                refundUntil = isTrade and 0 or (now + remSec),
+                tradeUntil = isTrade and (now + remSec) or 0,
+                checkAt = now + 20,
+            }
+        end
+        return remSec
+    end
+
+    local function MarkValdrisRefundBlocked(bag, slot, invSlot, link, eid)
+        local now = (type(GetTime) == "function" and GetTime()) or 0
+        vp.refundBlocked = vp.refundBlocked or {}
+        vp.refundBlockedByEntry = vp.refundBlockedByEntry or {}
+        local locKey = invSlot and ("eq:" .. invSlot) or ((bag ~= nil and slot ~= nil) and ("b:" .. bag .. ":" .. slot) or nil)
+        if locKey then vp.refundBlocked[locKey] = nil end
+        local isRef, remSec, lbl = AP:GetItemRefundRemaining(bag, slot, invSlot, link, eid)
+        if not isRef or remSec <= 0 then
+            remSec = 90
+            lbl = FormatRefundRemShort(remSec)
+            if locKey then
+                vp.refundBlocked[locKey] = { link = link, eid = eid, untilAt = now + remSec, refundUntil = now + remSec, tradeUntil = 0, checkAt = now + 15 }
+            end
+        end
+        if eid and eid > 0 then
+            vp.refundBlockedByEntry[eid] = { untilAt = now + remSec }
+        end
+        return remSec, lbl
+    end
+
+    local function ParseIProgCostInfo(raw)
+        if type(raw) ~= "string" or raw == "" then return nil, false, false end
+        local list = {}
+        local anyZero = false
+        local anyShort = false
+        for part in raw:gmatch("[^|]+") do
+            local en, need, have = strsplit(",", part)
+            en, need, have = tonumber(en), tonumber(need) or 0, tonumber(have) or 0
+            if en and need > 0 then
+                list[#list + 1] = { entry = en, need = need, have = have }
+                if have < need then
+                    anyShort = true
+                    if have <= 0 then anyZero = true end
+                end
+            end
+        end
+        return list, anyShort, anyZero
+    end
+
+    local RefreshValdrisBar, RefreshValdrisPicker, RefreshValdrisRunningBtn
 
     local function SendIProgSrv(prefix, body)
         if type(AP.SendPrimeMessage) == "function" then
@@ -7961,6 +8972,8 @@ do
         AP:SetSetting("valdrisMaxTier", t)
         vp.skip = {}
         vp.blockedByTier = {}
+        vp.blockedRules = {}
+        vp.absorbedMaxSession = {}
         vp.readyInfo = {}
         if RefreshValdrisBar then RefreshValdrisBar() end
         if RefreshValdrisPicker then RefreshValdrisPicker() end
@@ -7986,6 +8999,7 @@ do
         AP:SetSetting("valdrisIncludeEquipped", val)
         vp.skip = {}
         vp.blockedByTier = {}
+        vp.blockedRules = {}
         if RefreshValdrisBar then RefreshValdrisBar() end
         if RefreshValdrisPicker then RefreshValdrisPicker() end
         AP:Fire("SERVER_SYNC_UPDATED", "VALDRIS_EQUIPPED")
@@ -7997,6 +9011,7 @@ do
         AP:SetSetting("valdrisIncludeBank", val)
         vp.skip = {}
         vp.blockedByTier = {}
+        vp.blockedRules = {}
         vp.bankSpaceFull = false
         if RefreshValdrisBar then RefreshValdrisBar() end
         if RefreshValdrisPicker then RefreshValdrisPicker() end
@@ -8088,6 +9103,11 @@ do
     local function ResolveValdrisSortMeta(eid, sfx, link, qHint, ilvlHint)
         local q = tonumber(qHint)
         local il = tonumber(ilvlHint)
+        local cKey = eid and (eid .. ":" .. (tonumber(sfx) or 0)) or nil
+        local cached = cKey and vp.sortMetaCache and vp.sortMetaCache[cKey] or nil
+        if cached then
+            return (q and q > 0) and q or cached.q, (il and il > 0) and il or cached.il, cached.cs
+        end
         local rec = (eid and type(AP.ParseItemRecord) == "function") and AP.ParseItemRecord(eid) or nil
         if (not q or q <= 0) and rec and (rec.quality or 0) > 0 then
             q = rec.quality
@@ -8103,7 +9123,13 @@ do
         elseif rec and rec.coreSum then
             coreSum = tonumber(rec.coreSum) or 0
         end
-        return q or 0, il or 0, coreSum
+        q = q or 0
+        il = il or 0
+        if cKey and (il > 0 or coreSum > 0) then
+            vp.sortMetaCache = vp.sortMetaCache or {}
+            vp.sortMetaCache[cKey] = { q = q, il = il, cs = coreSum }
+        end
+        return q, il, coreSum
     end
 
     local function CompareValdrisItems(a, b, mode)
@@ -8149,7 +9175,7 @@ do
         return AP:SetValdrisSort(VALDRIS_SORT_MODES[idx].key)
     end
 
-    local function EvalItemForValdris(eid, sfx, bagForge, wantMax, link, equipLoc, bag, slot, invSlot)
+    local function EvalItemForValdris(eid, sfx, bagForge, wantMax, link, equipLoc, bag, slot, invSlot, isBank)
         if not eid or eid <= 0 or (eid >= 1702000 and eid <= 1702999) then
             return false, "no_rule"
         end
@@ -8162,6 +9188,21 @@ do
         end
         if bagForge >= wantMax then
             return false, "max_tier"
+        end
+        if vp.absorbedMaxSession and vp.absorbedMaxSession[eid .. ":" .. (tonumber(sfx) or 0)] then
+            return false, "max_tier"
+        end
+        if vp.blockedRules and vp.ruleByItem then
+            local knownRule = vp.ruleByItem[eid .. ":" .. bagForge]
+            if knownRule and vp.blockedRules[knownRule] then
+                return false, "no_res"
+            end
+        end
+        if not isBank then
+            local isRef, _, refLbl = AP:GetItemRefundRemaining(bag, slot, invSlot, link, eid)
+            if isRef then
+                return false, "refund_timer", refLbl
+            end
         end
         local fnSrv = rawget(_G, "CustomAttuneItemStatus")
         local curDone, nextOpen = false, true
@@ -8229,7 +9270,7 @@ do
         if tries >= 4 then
             return seenWarm, false
         end
-        if seenWarm < 20 and SS._ibWarmCache then
+        if seenWarm < 40 and SS._ibWarmCache then
             vp.warmAttempts[eid] = tries + 1
             seenWarm = seenWarm + 1
             SS._ibWarmCache("item:" .. eid)
@@ -8312,7 +9353,7 @@ do
                                 if didNeed then needsWarm = true end
                             elseif slotLocs[equipLoc] and (tonumber(q) or 0) >= 2 then
                                 local sfx = tonumber(it.suffix) or (AP.ExtractSuffix and AP.ExtractSuffix(lk)) or 0
-                                if EvalItemForValdris(eid, sfx, fTier, wantMax, lk, equipLoc, nil, nil, nil) then
+                                if EvalItemForValdris(eid, sfx, fTier, wantMax, lk, equipLoc, nil, nil, nil, true) then
                                     totalEligible = totalEligible + 1
                                     local cand = MakeBagCand(nil, nil, nil, lk, eid, sfx, fTier, q, ilvl, name, it.guid)
                                     if not vp.skip[cand.key] and not vp.blockedByTier[fTier + 1] and not vp.bankSpaceFull then
@@ -8437,7 +9478,7 @@ do
                     statusKey = "warming"
                     statusOrder = 5
                 else
-                    local ready, why = EvalItemForValdris(eid, sfx, forge, wantMax, link, equipLoc, bag, slot, invSlot)
+                    local ready, why, whyExtra = EvalItemForValdris(eid, sfx, forge, wantMax, link, equipLoc, bag, slot, invSlot, isBank)
                     statusKey = why
                     if ready then
                         statusTag = "|cff40ff40-> " .. (TIER_SHORT[forge + 1] or ("Т" .. (forge + 1))) .. "|r"
@@ -8445,6 +9486,9 @@ do
                     elseif why == "unabsorbed" then
                         statusTag = "|cffffb020Не погл.|r"
                         statusOrder = 2
+                    elseif why == "refund_timer" then
+                        statusTag = "|cffff9f40Возврат" .. (whyExtra and (" (" .. whyExtra .. ")") or "") .. "|r"
+                        statusOrder = 3
                     elseif why == "max_tier" then
                         statusTag = "|cff888888Готово (Т" .. forge .. ")|r"
                         statusOrder = 4
@@ -8617,6 +9661,10 @@ do
                 if skip then
                     return false, (skipWhy == "morkel") and "Эту вещь улучшает другой мастер (не Прогрессия)" or "Этот предмет не улучшается в Прогрессии"
                 end
+                local isRef, _, refLbl = AP:GetItemRefundRemaining(bag, slot, nil, link, eid)
+                if isRef then
+                    return false, "Идет срок возврата торговцу" .. (refLbl and (" (" .. refLbl .. ")") or "") .. " - улучшение доступно после окончания таймера"
+                end
             end
         end
         local ok, err = SelectBagSlotInValdris(bag, slot)
@@ -8646,6 +9694,10 @@ do
             if skip then
                 return false, (skipWhy == "morkel") and "Эту вещь улучшает другой мастер (не Прогрессия)" or "Этот предмет не улучшается в Прогрессии"
             end
+            local isRef, _, refLbl = AP:GetItemRefundRemaining(nil, nil, invSlot, link, eid)
+            if isRef then
+                return false, "Идет срок возврата торговцу" .. (refLbl and (" (" .. refLbl .. ")") or "") .. " - улучшение доступно после окончания таймера"
+            end
         end
         if type(PickupInventoryItem) ~= "function" or type(PickupContainerItem) ~= "function" then
             return false, "API недоступен"
@@ -8662,9 +9714,11 @@ do
         local eqForge = ResolveEquipForge(invSlot, eid)
         vp.pauseEquipUntil = now + 12.0
         PickupInventoryItem(invSlot)
-        if type(CursorHasItem) ~= "function" or CursorHasItem() then
-            PickupContainerItem(fb, fs)
+        if type(CursorHasItem) == "function" and not CursorHasItem() then
+            vp.pauseEquipUntil = 0
+            return false, "unequip_failed"
         end
+        PickupContainerItem(fb, fs)
         if type(CursorHasItem) == "function" and CursorHasItem() then
             if type(EquipCursorItem) == "function" then pcall(EquipCursorItem, invSlot) end
             ClearCursorSafe()
@@ -8721,37 +9775,44 @@ do
         end
         if type(PickupContainerItem) ~= "function" or type(EquipCursorItem) ~= "function" then return false end
 
-        local bestB, bestS, bestF = nil, nil, -1
+        local wantSfx = tonumber(r.sfx)
+        local bestB, bestS, bestF, bestExact = nil, nil, -1, false
         for b = 0, 4 do
             local nS = (type(GetContainerNumSlots) == "function" and GetContainerNumSlots(b)) or 0
             for s = 1, nS do
                 local lk = GetContainerItemLink(b, s)
                 local e = lk and AP.ExtractItemId and AP.ExtractItemId(lk)
                 if e and e == r.entry then
+                    local sfxNow = (AP.ExtractSuffix and AP.ExtractSuffix(lk)) or 0
+                    local exactSfx = (wantSfx == nil) or (sfxNow == wantSfx)
                     local f = ResolveBagForge(b, s, e)
-                    if b == r.bag and s == r.slot then
-                        bestB, bestS, bestF = b, s, f
+                    if b == r.bag and s == r.slot and exactSfx then
+                        bestB, bestS, bestF, bestExact = b, s, f, true
                         break
-                    elseif f > bestF then
-                        bestB, bestS, bestF = b, s, f
+                    elseif (exactSfx and not bestExact) or (exactSfx == bestExact and f > bestF) then
+                        bestB, bestS, bestF, bestExact = b, s, f, exactSfx
                     end
                 end
             end
-            if bestB == r.bag and bestS == r.slot then break end
+            if bestB == r.bag and bestS == r.slot and bestExact then break end
         end
-        vp.activeEquippedRestore = nil
         if bestB and bestS then
+            vp.pauseEquipUntil = GetTime() + 4.0
             PickupContainerItem(bestB, bestS)
             if type(CursorHasItem) ~= "function" or CursorHasItem() then
                 EquipCursorItem(r.invSlot)
+                ClearCursorSafe()
+                vp.activeEquippedRestore = nil
+                if bestF >= 0 then
+                    AP.forgeEquip = AP.forgeEquip or {}
+                    AP.forgeEquip[r.invSlot] = bestF
+                end
+                return true
             end
             ClearCursorSafe()
-            if bestF >= 0 then
-                AP.forgeEquip = AP.forgeEquip or {}
-                AP.forgeEquip[r.invSlot] = bestF
-            end
-            return true
+            return false
         end
+        vp.activeEquippedRestore = nil
         return false
     end
 
@@ -8851,10 +9912,14 @@ do
         if busy or type(SS._ibSendAddon) ~= "function" then return false end
         if type(GetContainerNumSlots) ~= "function" or type(GetContainerItemLink) ~= "function" then return false end
         local b, s, lk
+        local wantSfx = tonumber(br.sfx)
         if br.bag and br.slot then
             local cl = GetContainerItemLink(br.bag, br.slot)
             if cl and AP.ExtractItemId and AP.ExtractItemId(cl) == br.entry then
-                b, s, lk = br.bag, br.slot, cl
+                local sfxNow = (AP.ExtractSuffix and AP.ExtractSuffix(cl)) or 0
+                if wantSfx == nil or sfxNow == wantSfx then
+                    b, s, lk = br.bag, br.slot, cl
+                end
             end
         end
         if not b then
@@ -8863,11 +9928,16 @@ do
                 for cs = 1, nS do
                     local cl = GetContainerItemLink(cb, cs)
                     if cl and AP.ExtractItemId and AP.ExtractItemId(cl) == br.entry then
-                        b, s, lk = cb, cs, cl
-                        break
+                        local sfxNow = (AP.ExtractSuffix and AP.ExtractSuffix(cl)) or 0
+                        if wantSfx == nil or sfxNow == wantSfx then
+                            b, s, lk = cb, cs, cl
+                            break
+                        elseif not b then
+                            b, s, lk = cb, cs, cl
+                        end
                     end
                 end
-                if b then break end
+                if b and (wantSfx == nil or ((AP.ExtractSuffix and AP.ExtractSuffix(lk)) or 0) == wantSfx) then break end
             end
         end
         if not b or not s then
@@ -8877,8 +9947,10 @@ do
         local srvBag = (b == 0) and 255 or (18 + b)
         local srvSlot = (b == 0) and (22 + s) or (s - 1)
         if SS._ibSendAddon("ACMSG_IB_PUT", srvBag .. ":" .. srvSlot) then
+            local nowT = GetTime()
+            vp.lastIbSendAt = nowT
             vp.activeBankReturn = nil
-            vp.pendingBankReturn = { bag = b, slot = s, entry = br.entry, link = lk, at = GetTime() }
+            vp.pendingBankReturn = { bag = b, slot = s, entry = br.entry, sfx = br.sfx, link = lk, retries = br.retries or 0, at = nowT }
             return true
         end
         return false
@@ -8917,6 +9989,10 @@ do
             if skip then
                 return false, (skipWhy == "morkel") and "Эту вещь улучшает другой мастер (не Прогрессия)" or "Этот предмет не улучшается в Прогрессии"
             end
+            local isRef, _, refLbl = AP:GetItemRefundRemaining(nil, nil, nil, link, eid)
+            if isRef then
+                return false, "Идет срок возврата торговцу" .. (refLbl and (" (" .. refLbl .. ")") or "") .. " - улучшение доступно после окончания таймера"
+            end
         end
         if vp.pendingBankTake and (GetTime() - (vp.pendingBankTake.at or 0)) <= 3.2 then
             return false, "Ожидается забор вещи из Банка вещей"
@@ -8954,6 +10030,7 @@ do
             vp.pendingBankTake = nil
             return false, "Ошибка запроса предмета из Банка вещей"
         end
+        vp.lastIbSendAt = GetTime()
         if vpPicker and vpPicker:IsShown() and not (opts and opts.keepPicker) then vpPicker:Hide() end
         if CheckPendingBankTake() then
             return true, "picked"
@@ -8970,19 +10047,57 @@ do
             vp.pendingRelocate = nil
             return false
         end
-        local lkR = (pr.rBag and pr.rSlot and type(GetContainerItemLink) == "function") and GetContainerItemLink(pr.rBag, pr.rSlot)
-        if lkR and AP.ExtractItemId and AP.ExtractItemId(lkR) == pr.entry then
+        if type(GetContainerItemLink) ~= "function" then return false end
+        local wantSfx = tonumber(pr.sfx)
+        local fb, fs, flk = nil, nil, nil
+        -- 1) Direct slot from ASMSG_IPROG_RESULT
+        if pr.rBag and pr.rSlot then
+            local lkR = GetContainerItemLink(pr.rBag, pr.rSlot)
+            if lkR and AP.ExtractItemId and AP.ExtractItemId(lkR) == pr.entry then
+                local sfxR = (AP.ExtractSuffix and AP.ExtractSuffix(lkR)) or 0
+                if wantSfx == nil or sfxR == wantSfx then
+                    fb, fs, flk = pr.rBag, pr.rSlot, lkR
+                end
+            end
+        end
+        -- 2) Full bag scan for relocated recreated item (preferring newly-changed slots)
+        if not fb and type(GetContainerNumSlots) == "function" then
+            local fallbackB, fallbackS, fallbackLk = nil, nil, nil
+            for b = 0, 4 do
+                local nS = GetContainerNumSlots(b) or 0
+                for s = 1, nS do
+                    local lk = GetContainerItemLink(b, s)
+                    if lk and AP.ExtractItemId and AP.ExtractItemId(lk) == pr.entry then
+                        local sfxNow = (AP.ExtractSuffix and AP.ExtractSuffix(lk)) or 0
+                        if wantSfx == nil or sfxNow == wantSfx then
+                            local prevLk = pr.beforeLinks and pr.beforeLinks[b * 100 + s] or nil
+                            if prevLk ~= lk then
+                                fb, fs, flk = b, s, lk
+                                break
+                            elseif not fallbackB and (b ~= pr.fromBag or s ~= pr.fromSlot) then
+                                fallbackB, fallbackS, fallbackLk = b, s, lk
+                            end
+                        end
+                    end
+                end
+                if fb then break end
+            end
+            if not fb and fallbackB then
+                fb, fs, flk = fallbackB, fallbackS, fallbackLk
+            end
+        end
+        if fb and fs and flk then
             AP.forgeBag = AP.forgeBag or {}
-            AP.forgeBag[pr.rBag] = AP.forgeBag[pr.rBag] or {}
-            AP.forgeBag[pr.rBag][pr.rSlot] = pr.to
+            AP.forgeBag[fb] = AP.forgeBag[fb] or {}
+            AP.forgeBag[fb][fs] = pr.to
             if vp.activeEquippedRestore and vp.activeEquippedRestore.entry == pr.entry then
-                vp.activeEquippedRestore.bag = pr.rBag
-                vp.activeEquippedRestore.slot = pr.rSlot
+                vp.activeEquippedRestore.bag = fb
+                vp.activeEquippedRestore.slot = fs
             end
             if vp.activeBankReturn and vp.activeBankReturn.entry == pr.entry then
-                vp.activeBankReturn.bag = pr.rBag
-                vp.activeBankReturn.slot = pr.rSlot
-                vp.activeBankReturn.link = lkR
+                vp.activeBankReturn.bag = fb
+                vp.activeBankReturn.slot = fs
+                vp.activeBankReturn.link = flk
             end
             vp.pendingRelocate = nil
             return true
@@ -9020,6 +10135,21 @@ do
         end
     end
 
+    RefreshValdrisRunningBtn = function()
+        if not (vpBar and vpBar.goBtn and vpBar.goBtn.label) then return end
+        vp.lastBarUiAt = GetTime()
+        if not vp.running then return end
+        PS.PaintBtn(vpBar.goBtn, "red")
+        local wait = (vp.nextDoAt or 0) - vp.lastBarUiAt
+        if wait > 0.2 then
+            vpBar.goBtn.label:SetText(string.format("Стоп %dс (%d)", math.ceil(wait), vp.doneCount or 0))
+        elseif (vp.warmRetries or 0) > 0 and not vp.inFlightQuery and not vp.inFlightDo then
+            vpBar.goBtn.label:SetText("Кэш (" .. (vp.doneCount or 0) .. ")...")
+        else
+            vpBar.goBtn.label:SetText("Стоп (" .. (vp.doneCount or 0) .. ")")
+        end
+    end
+
     RefreshValdrisBar = function()
         if not vpBar then return end
         local open = IsValdrisFrameOpen()
@@ -9031,8 +10161,9 @@ do
         end
         vp.lastBarUiAt = GetTime()
         vpBar:Show()
-        local sum = AP:GetValdrisUpgradeSummary(false)
-        local maxT = sum.maxTier or 3
+        -- Skip expensive full bag+ItemBank candidate scan while auto-upgrade is actively running
+        local sum = (not vp.running) and AP:GetValdrisUpgradeSummary(false) or nil
+        local maxT = (sum and sum.maxTier) or AP:GetValdrisMaxTier() or 3
         if vpBar.pickBtn then
             local lp = vp.lastPicked
             local curLk = (lp and lp.bag and lp.slot and type(GetContainerItemLink) == "function")
@@ -9098,26 +10229,17 @@ do
         end
         if vpBar.goBtn and vpBar.goBtn.label then
             if vp.running then
-                PS.PaintBtn(vpBar.goBtn, "red")
-                local now = GetTime()
-                local wait = (vp.nextDoAt or 0) - now
-                if wait > 0.2 then
-                    vpBar.goBtn.label:SetText(string.format("Стоп %dс (%d)", math.ceil(wait), vp.doneCount or 0))
-                elseif (vp.warmRetries or 0) > 0 and not vp.inFlightQuery and not vp.inFlightDo then
-                    vpBar.goBtn.label:SetText("Кэш (" .. (vp.doneCount or 0) .. ")...")
-                else
-                    vpBar.goBtn.label:SetText("Стоп (" .. (vp.doneCount or 0) .. ")")
-                end
+                RefreshValdrisRunningBtn()
             else
-                local cnt = sum.totalEligible or 0
+                local cnt = (sum and sum.totalEligible) or 0
                 PS.PaintBtn(vpBar.goBtn, cnt > 0 and "green" or "dark")
                 vpBar.goBtn.label:SetText("Улучшать (" .. cnt .. ")")
             end
         end
-        if sum.needsWarm and not vp.running and AP.After and not vp.barWarmScheduled and (vp.barWarmCount or 0) < 3 then
+        if sum and sum.needsWarm and not vp.running and AP.After and not vp.barWarmScheduled and (vp.barWarmCount or 0) < 3 then
             vp.barWarmScheduled = true
             vp.barWarmCount = (vp.barWarmCount or 0) + 1
-            AP.After(0.75, function()
+            AP.After(0.55, function()
                 vp.barWarmScheduled = false
                 if IsValdrisFrameOpen() and not vp.running then RefreshValdrisBar() end
             end, "ap_vp_bar_warm")
@@ -9130,12 +10252,24 @@ do
         vp.pending = false
         vp.inFlightQuery = nil
         vp.inFlightDo = nil
-        vp.pendingRelocate = nil
-        if why ~= "combat" and why ~= "dead" then
+        local hasDeferredRestore = (vp.activeEquippedRestore ~= nil) or (vp.activeBankReturn ~= nil)
+        if not hasDeferredRestore then
+            vp.pendingRelocate = nil
+        elseif vp.pendingRelocate then
+            ResolvePendingRelocate()
+        end
+        if why ~= "combat" and why ~= "dead" and not vp.pendingRelocate then
             RestoreActiveEquippedItem()
             ReturnActiveBankItem()
         end
-        if not vp.pendingUnequip and not vp.pendingBankTake and not vp.pendingBankReturn then vpDrv:Hide() end
+        local stillNeedsDrv = (vp.pendingUnequip ~= nil) or (vp.pendingBankTake ~= nil)
+            or (vp.pendingBankReturn ~= nil) or (vp.pendingRelocate ~= nil)
+            or (vp.activeEquippedRestore ~= nil) or (vp.activeBankReturn ~= nil)
+        if stillNeedsDrv then
+            vpDrv:Show()
+        else
+            vpDrv:Hide()
+        end
         RefreshValdrisBar()
         if wasRunning and DEFAULT_CHAT_FRAME and why then
             if why == "done" then
@@ -9190,7 +10324,7 @@ do
             if CheckPendingUnequip() then
                 AP:ScheduleValdrisStep(0.01)
             else
-                AP:ScheduleValdrisStep(0.08)
+                AP:ScheduleValdrisStep(0.04)
             end
             return false, "unequipping"
         end
@@ -9198,13 +10332,13 @@ do
             if CheckPendingBankTake() then
                 AP:ScheduleValdrisStep(0.01)
             else
-                AP:ScheduleValdrisStep(0.08)
+                AP:ScheduleValdrisStep(0.04)
             end
             return false, "bank_taking"
         end
         if vp.pendingBankReturn then
             if not CheckPendingBankReturn() then
-                AP:ScheduleValdrisStep(0.08)
+                AP:ScheduleValdrisStep(0.04)
                 return false, "bank_returning"
             end
         end
@@ -9212,7 +10346,7 @@ do
             if ResolvePendingRelocate() then
                 AP:ScheduleValdrisStep(0.01)
             else
-                AP:ScheduleValdrisStep(0.08)
+                AP:ScheduleValdrisStep(0.04)
             end
             return false, "relocating"
         end
@@ -9220,7 +10354,7 @@ do
         local now = GetTime()
         if vp.inFlightDo then
             if (now - (vp.inFlightDo.at or 0)) < 5.0 then
-                AP:ScheduleValdrisStep(0.20)
+                AP:ScheduleValdrisStep(0.15)
                 return false, "in_flight_do"
             end
             vp.skip[vp.inFlightDo.key] = "timeout"
@@ -9228,7 +10362,7 @@ do
         end
         if vp.inFlightQuery then
             if (now - (vp.inFlightQuery.at or 0)) < 2.2 then
-                AP:ScheduleValdrisStep(0.15)
+                AP:ScheduleValdrisStep(0.12)
                 return false, "in_flight_query"
             end
             vp.skip[vp.inFlightQuery.key] = "q_timeout"
@@ -9237,9 +10371,19 @@ do
 
         local cands, _, needsWarm = AP:GetValdrisCandidates()
         local cand = cands[1]
+        -- Finish remaining tiers on the currently active unequipped/bank-taken item before switching to another item
         if vp.activeEquippedRestore then
             local ar = vp.activeEquippedRestore
-            if not cand or cand.isEquipped or cand.isBank or cand.eid ~= ar.entry then
+            local activeCand = nil
+            for _, c in ipairs(cands) do
+                if not c.isEquipped and not c.isBank and c.eid == ar.entry and (ar.sfx == nil or (c.sfx or 0) == ar.sfx) then
+                    activeCand = c
+                    break
+                end
+            end
+            if activeCand then
+                cand = activeCand
+            else
                 RestoreActiveEquippedItem()
                 cands, _, needsWarm = AP:GetValdrisCandidates()
                 cand = cands[1]
@@ -9247,9 +10391,23 @@ do
         end
         if vp.activeBankReturn then
             local br = vp.activeBankReturn
-            if not cand or cand.isBank or cand.isEquipped or cand.eid ~= br.entry then
+            local activeCand = nil
+            for _, c in ipairs(cands) do
+                if not c.isBank and not c.isEquipped and c.eid == br.entry and (br.sfx == nil or (c.sfx or 0) == br.sfx) then
+                    activeCand = c
+                    break
+                end
+            end
+            if activeCand then
+                cand = activeCand
+            else
+                local ibGap = (vp.lastIbSendAt or 0) + 0.16 - now
+                if ibGap > 0 then
+                    AP:ScheduleValdrisStep(ibGap)
+                    return false, "ib_throttle"
+                end
                 if ReturnActiveBankItem() then
-                    AP:ScheduleValdrisStep(0.08)
+                    AP:ScheduleValdrisStep(0.04)
                     return false, "bank_returning"
                 end
                 cands, _, needsWarm = AP:GetValdrisCandidates()
@@ -9263,8 +10421,8 @@ do
                 if vp.warmRetries == 1 and DEFAULT_CHAT_FRAME then
                     DEFAULT_CHAT_FRAME:AddMessage("|cff38bdf8[Прогрессия]|r Загрузка кэша предметов...")
                 end
-                AP:ScheduleValdrisStep(0.50)
-                RefreshValdrisBar()
+                AP:ScheduleValdrisStep(0.35)
+                RefreshValdrisRunningBtn()
                 return true, "warming"
             end
             AP:StopValdrisAutoUpgrade((vp.doneCount or 0) > 0 and "done" or "Нет вещей, готовых к улучшению")
@@ -9273,11 +10431,16 @@ do
         vp.warmRetries = 0
 
         if cand.isBank then
+            local ibGap = (vp.lastIbSendAt or 0) + 0.16 - now
+            if ibGap > 0 then
+                AP:ScheduleValdrisStep(ibGap)
+                return false, "ib_throttle"
+            end
             local okBk, resBk = AP:PickBankItemForValdris(cand.ibGuid, cand.link, cand.forge, {
                 silent = true,
                 keepPicker = true,
                 onReady = function(ab, as, eid)
-                    vp.activeBankReturn = { entry = eid, bag = ab, slot = as, link = cand.link }
+                    vp.activeBankReturn = { entry = eid, sfx = cand.sfx or 0, bag = ab, slot = as, link = cand.link }
                     if vp.running then AP:ScheduleValdrisStep(0.01) end
                 end,
             })
@@ -9290,7 +10453,7 @@ do
                 AP:ScheduleValdrisStep(0.01)
                 return false, resBk
             end
-            AP:ScheduleValdrisStep((resBk == "picked") and 0.01 or 0.08)
+            AP:ScheduleValdrisStep((resBk == "picked") and 0.01 or 0.04)
             return true, "bank_take", cand
         end
 
@@ -9299,7 +10462,7 @@ do
                 silent = true,
                 keepPicker = true,
                 onReady = function(fb, fs, origInv)
-                    vp.activeEquippedRestore = { invSlot = origInv, entry = cand.eid, bag = fb, slot = fs }
+                    vp.activeEquippedRestore = { invSlot = origInv, entry = cand.eid, sfx = cand.sfx or 0, bag = fb, slot = fs }
                     if vp.running then AP:ScheduleValdrisStep(0.01) end
                 end,
             })
@@ -9308,7 +10471,7 @@ do
                 AP:ScheduleValdrisStep(0.01)
                 return false, resEq
             end
-            AP:ScheduleValdrisStep((resEq == "picked") and 0.01 or 0.08)
+            AP:ScheduleValdrisStep((resEq == "picked") and 0.01 or 0.04)
             return true, "unequip", cand
         end
 
@@ -9320,8 +10483,8 @@ do
                 return false, "send_failed"
             end
             vp.inFlightQuery = { key = cand.key, bag = cand.bag, slot = cand.slot, link = cand.link, at = now }
-            AP:ScheduleValdrisStep(0.25)
-            RefreshValdrisBar()
+            AP:ScheduleValdrisStep(0.20)
+            RefreshValdrisRunningBtn()
             return true, "query", cand
         end
 
@@ -9334,8 +10497,20 @@ do
 
         if now < (vp.nextDoAt or 0) then
             AP:ScheduleValdrisStep(math_max(0.01, (vp.nextDoAt or now) - now))
-            RefreshValdrisBar()
+            RefreshValdrisRunningBtn()
             return false, "throttle_wait"
+        end
+
+        -- Snapshot occupied bag slots so relocation to another bag/slot resolves in 0ms instead of timing out 2.5s
+        local beforeLinks = {}
+        if type(GetContainerNumSlots) == "function" and type(GetContainerItemLink) == "function" then
+            for b = 0, 4 do
+                local nS = GetContainerNumSlots(b) or 0
+                for s = 1, nS do
+                    local lk = GetContainerItemLink(b, s)
+                    if lk then beforeLinks[b * 100 + s] = lk end
+                end
+            end
         end
 
         local sent = SendIProgSrv("ACMSG_IPROG_DO", rec.bag .. ":" .. rec.slot .. ":" .. rec.guid)
@@ -9350,15 +10525,18 @@ do
             slot = rec.slot,
             guid = rec.guid,
             entry = rec.entry,
+            sfx = rec.suffix or cand.sfx or 0,
+            rule = rec.rule or 0,
             from = rec.cur,
             to = rec.next,
             name = cand.name,
             link = cand.link,
+            beforeLinks = beforeLinks,
             at = now,
         }
         vp.lastName = cand.name
-        AP:ScheduleValdrisStep(0.35)
-        RefreshValdrisBar()
+        AP:ScheduleValdrisStep(0.25)
+        RefreshValdrisRunningBtn()
         return true, "do", cand
     end
 
@@ -9375,9 +10553,16 @@ do
            and type(_G.ItemProgress_SetTab) == "function" then
             pcall(_G.ItemProgress_SetTab, 1)
         end
+        if not vp.hello and (GetTime() - (vp.lastSyncAt or 0)) >= 2.0 then
+            vp.lastSyncAt = GetTime()
+            SendIProgSrv("ACMSG_IPROG_SYNC", "")
+        end
         vp.running = true
         vp.skip = {}
         vp.blockedByTier = {}
+        vp.blockedRules = {}
+        vp.absorbedMaxSession = {}
+        vp.sortMetaCache = {}
         vp.readyInfo = {}
         if type(vp.passiveInfo) == "table" and type(GetContainerItemLink) == "function" then
             local now = GetTime()
@@ -9391,6 +10576,7 @@ do
                         guid = p.guid,
                         entry = p.entry,
                         suffix = p.suffix,
+                        rule = p.rule or 0,
                         cur = p.cur,
                         next = p.nxt,
                     }
@@ -9400,6 +10586,7 @@ do
             end
         end
         vp.doneCount = 0
+        vp.cleanStreak = 0
         vp.warmRetries = 0
         vp.warmAttempts = {}
         vp.lastError = nil
@@ -9436,7 +10623,7 @@ do
                 SS.tryHookValdris()
                 RefreshValdrisBar()
                 if AP:GetSetting("valdrisAutoOpen") == true and IsValdrisFrameOpen() and not vp.running then
-                    AP.After(0.25, function()
+                    AP.After(0.08, function()
                         if IsValdrisFrameOpen() and not vp.running and AP:GetSetting("valdrisAutoOpen") == true then
                             AP:StartValdrisAutoUpgrade()
                         end
@@ -9453,22 +10640,36 @@ do
                 rules = tonumber(rules) or 0,
                 enabled = (tonumber(en) or 0) ~= 0,
             }
-            vp.throttleMargin = vp.throttleMargin or 0.04
-            vp.throttleSec = (thr > 0) and (thr / 1000 + vp.throttleMargin) or 0.03
+            vp.throttleMargin = vp.throttleMargin or 0.02
+            vp.throttleSec = (thr > 0) and (thr / 1000 + vp.throttleMargin) or 0.02
             RefreshValdrisBar()
         elseif prefix == "ASMSG_IPROG_INFO" then
-            local head = strsplit("\t", msg)
+            local head, costRaw = strsplit("\t", msg)
             if not head then return end
-            local bag, slot, guid, entry, sfx, cur, nxt, _, st = strsplit(":", head)
+            local bag, slot, guid, entry, sfx, cur, nxt, ruleId, st = strsplit(":", head)
             bag, slot, st = tonumber(bag), tonumber(slot), tonumber(st)
             if not bag or not slot or not st then return end
             local curN, nxtN = tonumber(cur) or 0, tonumber(nxt) or 0
             local guidN = tonumber(guid) or 0
+            local ruleN = tonumber(ruleId) or 0
+            local sfxN = tonumber(sfx) or 0
             local rBag, rSlot = NormalizeIProgBagSlot(bag, slot)
             local linkHere = (rBag and rSlot and type(GetContainerItemLink) == "function") and GetContainerItemLink(rBag, rSlot) or nil
             local entryNum = tonumber(entry) or 0
+            if entryNum > 0 and ruleN > 0 then
+                vp.ruleByItem = vp.ruleByItem or {}
+                vp.ruleByItem[entryNum .. ":" .. curN] = ruleN
+            end
             if (st == 21 or st == 9 or st == 10) and entryNum > 0 then
                 SaveValdrisKnownSkip(entryNum, st)
+            elseif st == 25 and entryNum > 0 then
+                vp.absorbedMaxSession = vp.absorbedMaxSession or {}
+                vp.absorbedMaxSession[entryNum .. ":" .. sfxN] = true
+            elseif st == 26 then
+                MarkValdrisRefundBlocked(rBag, rSlot, nil, linkHere, entryNum)
+                if vp.passiveInfo and rBag and rSlot then
+                    vp.passiveInfo[rBag .. ":" .. rSlot] = nil
+                end
             end
             if linkHere and entryNum > 0 and AP.ExtractItemId and AP.ExtractItemId(linkHere) == entryNum and st ~= 9 and st ~= 10 and st ~= 21 then
                 AP.forgeBag = AP.forgeBag or {}
@@ -9481,7 +10682,8 @@ do
                         slot = rSlot,
                         guid = guidN,
                         entry = entryNum,
-                        suffix = tonumber(sfx) or 0,
+                        suffix = sfxN,
+                        rule = ruleN,
                         cur = curN,
                         nxt = nxtN,
                         link = linkHere,
@@ -9491,7 +10693,7 @@ do
             end
             local q = vp.inFlightQuery
             if not vp.running or not q or q.bag ~= rBag or q.slot ~= rSlot then
-                RefreshValdrisBar()
+                if not vp.running then RefreshValdrisBar() end
                 return
             end
             vp.inFlightQuery = nil
@@ -9503,7 +10705,8 @@ do
                         slot = rSlot,
                         guid = guidN,
                         entry = entryNum,
-                        suffix = tonumber(sfx) or 0,
+                        suffix = sfxN,
+                        rule = ruleN,
                         cur = curN,
                         next = nxtN,
                     }
@@ -9518,8 +10721,9 @@ do
                 end
             elseif st == 2 then
                 local thr = (vp.hello and vp.hello.throttleMs) or 3000
-                vp.throttleMargin = math.min(0.25, (vp.throttleMargin or 0.04) + 0.06)
-                vp.throttleSec = (thr > 0) and (thr / 1000 + vp.throttleMargin) or 0.03
+                vp.cleanStreak = 0
+                vp.throttleMargin = math.min(0.20, (vp.throttleMargin or 0.02) + 0.05)
+                vp.throttleSec = (thr > 0) and (thr / 1000 + vp.throttleMargin) or 0.02
                 vp.nextDoAt = math_max(vp.nextDoAt or 0, now + 0.25)
                 AP:ScheduleValdrisStep(0.25)
             elseif st == 3 then
@@ -9527,10 +10731,33 @@ do
                 AP:ScheduleValdrisStep(0.20)
             elseif st == 13 then
                 local needTier = (nxtN > 0) and nxtN or (curN + 1)
-                vp.blockedByTier[needTier] = true
+                local costList, _, anyZero = ParseIProgCostInfo(costRaw)
+                if (not costList) or #costList == 0 or anyZero then
+                    -- Either 0 of a required resource or no cost breakdown -> block whole tier
+                    vp.blockedByTier[needTier] = true
+                    if DEFAULT_CHAT_FRAME then
+                        DEFAULT_CHAT_FRAME:AddMessage(string.format("|cffffd200[Прогрессия]|r Не хватает ресурсов для ступени %d - пропускаю.", needTier))
+                    end
+                else
+                    -- Player still has >0 dust/currency: only block this rule & item so cheaper items still upgrade!
+                    if ruleN > 0 then
+                        vp.blockedRules = vp.blockedRules or {}
+                        vp.blockedRules[ruleN] = true
+                    end
+                    if DEFAULT_CHAT_FRAME then
+                        DEFAULT_CHAT_FRAME:AddMessage(string.format("|cffffd200[Прогрессия]|r Не хватает ресурсов на %s - ищу более дешевые вещи.", tostring(linkHere or entryNum)))
+                    end
+                end
                 vp.skip[q.key] = 13
+                AP:ScheduleValdrisStep(0.01)
+            elseif st == 25 then
+                vp.skip[q.key] = 25
+                AP:ScheduleValdrisStep(0.01)
+            elseif st == 26 then
+                local _, refLbl = MarkValdrisRefundBlocked(rBag, rSlot, nil, linkHere, entryNum)
+                vp.skip[q.key] = 26
                 if DEFAULT_CHAT_FRAME then
-                    DEFAULT_CHAT_FRAME:AddMessage(string.format("|cffffd200[Прогрессия]|r Не хватает ресурсов для ступени %d - пропускаю.", needTier))
+                    DEFAULT_CHAT_FRAME:AddMessage("|cffffb020[Прогрессия]|r Пропуск " .. tostring(linkHere or entryNum) .. ": идет срок возврата торговцу" .. (refLbl and (" (" .. refLbl .. ")") or "") .. ".")
                 end
                 AP:ScheduleValdrisStep(0.01)
             else
@@ -9539,11 +10766,12 @@ do
             end
         elseif prefix == "ASMSG_IPROG_RESULT" then
             local head, text = strsplit("\t", msg)
-            local st, bag, slot, entry, from, to = strsplit(":", head or "")
+            local st, bag, slot, entry, from, to, newGuid = strsplit(":", head or "")
             st = tonumber(st)
             bag, slot = tonumber(bag), tonumber(slot)
             entry = tonumber(entry) or 0
             from, to = tonumber(from) or 0, tonumber(to) or 0
+            local newGuidN = tonumber(newGuid) or 0
             local d = vp.inFlightDo
             if not d then
                 if st == 0 then
@@ -9569,9 +10797,20 @@ do
             vp.inFlightDo = nil
             if st == 0 then
                 vp.doneCount = (vp.doneCount or 0) + 1
-                local thrSec = vp.throttleSec or 3.04
+                vp.cleanStreak = (vp.cleanStreak or 0) + 1
+                -- Slowly recover margin back to 0.02 after 3 clean upgrades so a single lag spike never slows the whole session
+                if vp.cleanStreak >= 3 and (vp.throttleMargin or 0.02) > 0.02 then
+                    vp.cleanStreak = 0
+                    local thrM = (vp.hello and vp.hello.throttleMs) or 3000
+                    vp.throttleMargin = math_max(0.02, (vp.throttleMargin or 0.02) - 0.01)
+                    vp.throttleSec = (thrM > 0) and (thrM / 1000 + vp.throttleMargin) or 0.02
+                end
+                local thrSec = vp.throttleSec or 3.02
                 local refAt = (d and d.at) or vp.lastDoSentAt or now
-                vp.nextDoAt = math_max(now, refAt + thrSec)
+                local rtt = math_max(0, math.min(0.6, now - refAt))
+                if not vp.minRtt or rtt < vp.minRtt then vp.minRtt = rtt end
+                local spikePad = math.min(0.12, math_max(0, rtt - (vp.minRtt or rtt)) * 0.5)
+                vp.nextDoAt = math_max(now, refAt + thrSec + spikePad)
                 vp.readyInfo = {}
                 local rBag, rSlot = NormalizeIProgBagSlot(bag, slot)
                 rBag = rBag or d.bag
@@ -9601,7 +10840,20 @@ do
                         vp.activeBankReturn.link = newLk or vp.activeBankReturn.link
                     end
                 elseif entry > 0 then
-                    vp.pendingRelocate = { entry = entry, fromBag = d.bag, fromSlot = d.slot, rBag = rBag, rSlot = rSlot, to = to, at = now }
+                    vp.pendingRelocate = {
+                        entry = entry,
+                        sfx = d.sfx,
+                        newGuid = newGuidN,
+                        fromBag = d.bag,
+                        fromSlot = d.slot,
+                        rBag = rBag,
+                        rSlot = rSlot,
+                        to = to,
+                        beforeLinks = d.beforeLinks,
+                        at = now,
+                    }
+                    -- Try immediate full-bag scan in case BAG_UPDATE already landed before ASMSG_IPROG_RESULT!
+                    ResolvePendingRelocate()
                 end
                 local slotPfx = (d.bag or 0) .. ":" .. (d.slot or 0) .. ":"
                 for k in pairs(vp.skip) do
@@ -9614,23 +10866,46 @@ do
                 if DEFAULT_CHAT_FRAME then
                     DEFAULT_CHAT_FRAME:AddMessage(string.format("|cff40ff40[Прогрессия]|r +%d: %s (%d -> %d)", vp.doneCount, tostring(d.link or d.name or entry), from, to))
                 end
-                RefreshValdrisBar()
+                RefreshValdrisRunningBtn()
                 if vp.running then
-                    AP:ScheduleValdrisStep(vp.pendingRelocate and 0.05 or 0.01)
+                    AP:ScheduleValdrisStep(vp.pendingRelocate and 0.03 or 0.01)
                 end
             elseif st == 2 then
                 local thr = (vp.hello and vp.hello.throttleMs) or 3000
-                vp.throttleMargin = math.min(0.25, (vp.throttleMargin or 0.04) + 0.06)
-                vp.throttleSec = (thr > 0) and (thr / 1000 + vp.throttleMargin) or 0.03
-                vp.nextDoAt = now + 0.28
-                if vp.running then AP:ScheduleValdrisStep(0.28) end
+                vp.cleanStreak = 0
+                vp.throttleMargin = math.min(0.20, (vp.throttleMargin or 0.02) + 0.05)
+                vp.throttleSec = (thr > 0) and (thr / 1000 + vp.throttleMargin) or 0.02
+                vp.nextDoAt = now + 0.25
+                if vp.running then AP:ScheduleValdrisStep(0.25) end
             elseif st == 13 then
                 local needTier = (to > 0) and to or ((from or 0) + 1)
-                vp.blockedByTier[needTier] = true
+                if (d.rule or 0) > 0 then
+                    vp.blockedRules = vp.blockedRules or {}
+                    vp.blockedRules[d.rule] = true
+                else
+                    vp.blockedByTier[needTier] = true
+                end
                 vp.skip[d.key] = 13
                 vp.lastError = (text and text ~= "") and text or "Не хватает ресурсов"
                 if DEFAULT_CHAT_FRAME then
                     DEFAULT_CHAT_FRAME:AddMessage("|cffffd200[Прогрессия]|r " .. vp.lastError .. " (пропускаю ступень " .. needTier .. ").")
+                end
+                if vp.running then AP:ScheduleValdrisStep(0.01) end
+            elseif st == 25 then
+                if entry > 0 then
+                    vp.absorbedMaxSession = vp.absorbedMaxSession or {}
+                    vp.absorbedMaxSession[entry .. ":" .. (d.sfx or 0)] = true
+                end
+                vp.skip[d.key] = 25
+                if vp.running then AP:ScheduleValdrisStep(0.01) end
+            elseif st == 26 then
+                local rBag, rSlot = NormalizeIProgBagSlot(bag, slot)
+                local lkNow = (rBag and rSlot and type(GetContainerItemLink) == "function") and GetContainerItemLink(rBag, rSlot) or (d and d.link)
+                local _, refLbl = MarkValdrisRefundBlocked(rBag or (d and d.bag), rSlot or (d and d.slot), nil, lkNow, entry)
+                vp.skip[d.key] = 26
+                vp.lastError = "Срок возврата торговцу" .. (refLbl and (" (" .. refLbl .. ")") or "")
+                if DEFAULT_CHAT_FRAME then
+                    DEFAULT_CHAT_FRAME:AddMessage("|cffffb020[Прогрессия]|r Пропуск " .. tostring(d.name or entry) .. ": идет срок возврата торговцу" .. (refLbl and (" (" .. refLbl .. ")") or "") .. ".")
                 end
                 if vp.running then AP:ScheduleValdrisStep(0.01) end
             else
@@ -9645,15 +10920,29 @@ do
     end
 
     function SS.onValdrisBagUpdate()
-        if not IsValdrisFrameOpen() then return end
-        ResolvePendingRelocate()
-        CheckPendingUnequip()
-        CheckPendingBankTake()
-        CheckPendingBankReturn()
-        RefreshValdrisBar()
-        if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end
+        local hasPendingOps = (vp.pendingRelocate ~= nil) or (vp.pendingUnequip ~= nil)
+            or (vp.pendingBankTake ~= nil) or (vp.pendingBankReturn ~= nil)
+            or (vp.activeEquippedRestore ~= nil) or (vp.activeBankReturn ~= nil)
+        local isOpen = IsValdrisFrameOpen()
+        if not isOpen and not hasPendingOps then return end
+        local anyResolved = false
+        if ResolvePendingRelocate() then anyResolved = true end
+        if CheckPendingUnequip() then anyResolved = true end
+        if CheckPendingBankTake() then anyResolved = true end
+        if CheckPendingBankReturn() then anyResolved = true end
+        if not vp.running and not vp.pendingRelocate then
+            if vp.activeEquippedRestore then RestoreActiveEquippedItem() end
+            if vp.activeBankReturn and GetTime() >= ((vp.lastIbSendAt or 0) + 0.16) then ReturnActiveBankItem() end
+        end
+        if not isOpen then return end
         if vp.running then
-            AP:ScheduleValdrisStep(0.01)
+            RefreshValdrisRunningBtn()
+            if anyResolved or (not vp.inFlightDo and not vp.inFlightQuery and GetTime() >= (vp.nextDoAt or 0)) then
+                AP:ScheduleValdrisStep(0.01)
+            end
+        else
+            RefreshValdrisBar()
+            if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end
         end
     end
 
@@ -10226,6 +11515,9 @@ do
             elseif mBtn == "RightButton" then
                 vp.skip = {}
                 vp.blockedByTier = {}
+                vp.blockedRules = {}
+                vp.absorbedMaxSession = {}
+                vp.sortMetaCache = {}
                 vp.readyInfo = {}
                 vp.bankSpaceFull = false
                 local sum = AP:GetValdrisUpgradeSummary(false)
@@ -10475,6 +11767,9 @@ do
                 ipf:HookScript("OnShow", function()
                     vp.skip = {}
                     vp.blockedByTier = {}
+                    vp.blockedRules = {}
+                    vp.absorbedMaxSession = {}
+                    vp.sortMetaCache = {}
                     vp.readyInfo = {}
                     vp.doneCount = 0
                     vp.warmRetries = 0
@@ -10489,17 +11784,23 @@ do
                         vp.lastForgeSyncAt = now
                         pcall(SendServerMessage, "ACMSG_FORGE_SYNC")
                     end
+                    if not vp.hello and (now - (vp.lastSyncAt or 0)) >= 2.0 then
+                        vp.lastSyncAt = now
+                        SendIProgSrv("ACMSG_IPROG_SYNC", "")
+                    end
                     RefreshValdrisBar()
                     if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end
                 end)
                 ipf:HookScript("OnHide", function()
-                    vp.pauseEquipUntil = 0
                     vp.lastPicked = nil
                     vp.pendingUnequip = nil
                     vp.pendingBankTake = nil
                     if vpPicker then vpPicker:Hide() end
                     if vpSortMenu then vpSortMenu:Hide() end
                     AP:StopValdrisAutoUpgrade("closed")
+                    if not vp.pendingRelocate and not vp.activeEquippedRestore and not vp.activeBankReturn and not vp.pendingBankReturn then
+                        vp.pauseEquipUntil = 0
+                    end
                     RefreshValdrisBar()
                 end)
             end
@@ -10522,6 +11823,10 @@ do
     local function RefreshValdrisLive(_, tag)
         if type(tag) == "string" and tag:sub(1, 8) == "VALDRIS_" then return end
         if not IsValdrisFrameOpen() then return end
+        if vp.running then
+            RefreshValdrisRunningBtn()
+            return
+        end
         RefreshValdrisBar()
         if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end
     end
@@ -10540,8 +11845,13 @@ do
             AP:RunValdrisStep()
         end
         self._acc = (self._acc or 0) + (elapsed or 0)
-        if self._acc < 0.08 then return end
+        if self._acc < 0.03 then return end
         self._acc = 0
+        if vp.pendingRelocate then
+            if ResolvePendingRelocate() and vp.running then
+                AP:ScheduleValdrisStep(0.01)
+            end
+        end
         if vp.pendingUnequip then
             CheckPendingUnequip()
         end
@@ -10551,12 +11861,17 @@ do
         if vp.pendingBankReturn then
             CheckPendingBankReturn()
         end
+        if not vp.running and not vp.pendingRelocate then
+            if vp.activeEquippedRestore then RestoreActiveEquippedItem() end
+            if vp.activeBankReturn and GetTime() >= ((vp.lastIbSendAt or 0) + 0.16) then ReturnActiveBankItem() end
+        end
         if vp.running then
             local now = GetTime()
-            if (now - (vp.lastBarUiAt or 0)) >= 0.35 then
-                RefreshValdrisBar()
+            if (now - (vp.lastBarUiAt or 0)) >= 0.20 then
+                RefreshValdrisRunningBtn()
             end
-        elseif not vp.pendingUnequip and not vp.pendingBankTake and not vp.pendingBankReturn then
+        elseif not vp.pendingUnequip and not vp.pendingBankTake and not vp.pendingBankReturn and not vp.pendingRelocate and not vp.activeEquippedRestore and not vp.activeBankReturn then
+            if not IsValdrisFrameOpen() then vp.pauseEquipUntil = 0 end
             self:Hide()
         end
     end)
@@ -11502,11 +12817,13 @@ do
                     PushOwned(map, eid, "itembank", tonumber(it.forge) or 0, it.link)
                 end
             end
-            local pwh = rawget(_G, "PRIME_WhereItems")
-            local bk = (type(pwh) == "table" and type(pwh.bk) == "table" and next(pwh.bk) ~= nil) and pwh.bk or (SS.wh and SS.wh.bk) or {}
-            for eid, cnt in pairs(bk) do
-                if (tonumber(cnt) or 0) > 0 then
-                    PushOwned(map, eid, "bank", (AP.forgeByEntry and AP.forgeByEntry[eid]) or 0, "item:" .. eid)
+            if not (_G.BankFrame and _G.BankFrame:IsShown()) then
+                local pwh = rawget(_G, "PRIME_WhereItems")
+                local bk = (type(pwh) == "table" and type(pwh.bk) == "table" and next(pwh.bk) ~= nil) and pwh.bk or (SS.wh and SS.wh.bk) or {}
+                for eid, cnt in pairs(bk) do
+                    if (tonumber(cnt) or 0) > 0 then
+                        PushOwned(map, eid, "bank", 0, "item:" .. eid)
+                    end
                 end
             end
             for _, it in pairs(AP.petLootItems or {}) do
@@ -11514,7 +12831,329 @@ do
                     PushOwned(map, it.itemId, "petloot", tonumber(it.forgeTier) or 0, "item:" .. it.itemId)
                 end
             end
+            local ppl = rawget(_G, "PRIME_PetLoot")
+            if type(ppl) == "table" and type(ppl.items) == "table" then
+                for _, it in pairs(ppl.items) do
+                    if type(it) == "table" then
+                        local peid = tonumber(it.entry or it.itemId or it.id)
+                        if peid then
+                            PushOwned(map, peid, "petloot", tonumber(it.forge or it.forgeTier) or 0, "item:" .. peid)
+                        end
+                    end
+                end
+            end
             return map
+        end
+
+        local INV_TO_MORKEL_SLOT = { [1] = 1, [3] = 3, [5] = 5, [20] = 5, [7] = 7, [10] = 10 }
+        local MORKEL_ITEM_TO_TIER = {}
+        for _, sDef in ipairs(AP.MORKEL_SETS or {}) do
+            for _, eid in ipairs(sDef.items or {}) do
+                MORKEL_ITEM_TO_TIER[eid] = sDef.tier
+            end
+        end
+
+        local MORKEL_CUR_ORDER = { 47241, 49426, 70000, 70017, 70018, 70019, 70020 }
+        local MORKEL_CUR_RANK = {}
+        for idx, cid in ipairs(MORKEL_CUR_ORDER) do MORKEL_CUR_RANK[cid] = idx end
+        local MORKEL_CUR_SHORT = {
+            [47241] = "Триумф",
+            [49426] = "Лед",
+            [70000] = "Токен",
+            [70017] = "Мерц. пыль",
+            [70018] = "Пыл. пыль",
+            [70019] = "Астр. пыль",
+            [70020] = "Эсс. эпох",
+        }
+        local MORKEL_CUR_FULL = {
+            [47241] = "Эмблема триумфа",
+            [49426] = "Эмблема льда",
+            [70000] = "Токен мастерства",
+            [70017] = "Мерцающая пыль",
+            [70018] = "Пылающая пыль",
+            [70019] = "Астральная пыль",
+            [70020] = "Эссенция эпох",
+        }
+
+        SS.morkelLive = SS.morkelLive or { expected = 0, byEntry = {}, updatedAt = 0 }
+
+        local function EnsureMorKelCostDB()
+            AttuneParserDB = AttuneParserDB or {}
+            local c = AttuneParserDB.morkelCostCache
+            if type(c) ~= "table" then
+                c = { byItem = {}, byGradeSlot = {}, byGrade = {} }
+                AttuneParserDB.morkelCostCache = c
+            end
+            c.byItem = c.byItem or {}
+            c.byGradeSlot = c.byGradeSlot or {}
+            c.byGrade = c.byGrade or {}
+            return c
+        end
+
+        local function CloneCostList(list)
+            local out = {}
+            for _, comp in ipairs(list or {}) do
+                local ci, cn = tonumber(comp.item), tonumber(comp.count)
+                if ci and ci > 0 and cn and cn > 0 then
+                    out[#out + 1] = { item = ci, count = cn }
+                end
+            end
+            return out
+        end
+
+        local function ResolveMorKelGradeKey(eid, fallbackTier)
+            local tier = MORKEL_ITEM_TO_TIER[eid]
+            if not tier and type(fallbackTier) == "string" then
+                if fallbackTier:find("T10", 1, true) then tier = "T10"
+                elseif fallbackTier:find("T9", 1, true) then tier = "T9" end
+            end
+            local meta = MORKEL_META[eid]
+            local ilvl = tonumber(meta and meta.ilvl) or 0
+            if ilvl <= 0 and type(GetItemInfo) == "function" then
+                ilvl = tonumber(select(4, GetItemInfo(eid))) or 0
+            end
+            if tier and ilvl > 0 then
+                local gr = DetectSubGrade(tier, ilvl)
+                if gr and gr > 0 then return tier .. "." .. gr end
+            end
+            if type(fallbackTier) == "string" and fallbackTier ~= "" and fallbackTier ~= "DONE" then
+                return fallbackTier
+            end
+            return tier or "T9"
+        end
+
+        local function RecordMorKelStepCost(eid, gradeKey, slotCode, step, costList)
+            if not costList or #costList == 0 or step == nil then return end
+            local db = EnsureMorKelCostDB()
+            local sKey = tostring(step)
+            if eid and eid > 0 then
+                db.byItem[eid] = db.byItem[eid] or {}
+                db.byItem[eid][sKey] = CloneCostList(costList)
+            end
+            if gradeKey and gradeKey ~= "" then
+                if slotCode and slotCode > 0 then
+                    db.byGradeSlot[gradeKey] = db.byGradeSlot[gradeKey] or {}
+                    db.byGradeSlot[gradeKey][slotCode] = db.byGradeSlot[gradeKey][slotCode] or {}
+                    db.byGradeSlot[gradeKey][slotCode][sKey] = CloneCostList(costList)
+                end
+                db.byGrade[gradeKey] = db.byGrade[gradeKey] or {}
+                db.byGrade[gradeKey][sKey] = CloneCostList(costList)
+            end
+        end
+
+        local function LookupMorKelStepCost(eid, gradeKey, slotCode, step)
+            local sKey = tostring(step)
+            local live = SS.morkelLive and SS.morkelLive.byEntry and SS.morkelLive.byEntry[eid]
+            if live and live.cost and #live.cost > 0 then
+                local liveStep = (live.status == 0) and 0 or live.next
+                if liveStep == step then
+                    return live.cost, "live"
+                end
+            end
+            local db = EnsureMorKelCostDB()
+            local bi = db.byItem[eid]
+            if bi and bi[sKey] and #bi[sKey] > 0 then
+                return bi[sKey], "item"
+            end
+            if gradeKey and gradeKey ~= "" then
+                local gs = db.byGradeSlot[gradeKey]
+                if gs and slotCode and gs[slotCode] and gs[slotCode][sKey] and #gs[slotCode][sKey] > 0 then
+                    return gs[slotCode][sKey], "slot"
+                end
+                local bg = db.byGrade[gradeKey]
+                if bg and bg[sKey] and #bg[sKey] > 0 then
+                    return bg[sKey], "grade"
+                end
+            end
+            return nil, nil
+        end
+
+        local function AddCostIntoTotals(totals, costList)
+            for _, comp in ipairs(costList or {}) do
+                local ci, cn = tonumber(comp.item), tonumber(comp.count)
+                if ci and ci > 0 and cn and cn > 0 then
+                    totals[ci] = (totals[ci] or 0) + cn
+                end
+            end
+        end
+
+        local function MergeTotals(dst, src)
+            for ci, cn in pairs(src or {}) do
+                if (tonumber(cn) or 0) > 0 then
+                    dst[ci] = (dst[ci] or 0) + cn
+                end
+            end
+        end
+
+        local function SortedCurrencyIds(totals)
+            local ids = {}
+            for ci, cn in pairs(totals or {}) do
+                if (tonumber(cn) or 0) > 0 then ids[#ids + 1] = ci end
+            end
+            table.sort(ids, function(a, b)
+                local ra, rb = MORKEL_CUR_RANK[a] or 999, MORKEL_CUR_RANK[b] or 999
+                if ra ~= rb then return ra < rb end
+                return a < b
+            end)
+            return ids
+        end
+
+        local function ComputeMorKelPieceCost(eid, gradeKey, invId, doneTier, isCompleted, owned, ownedForge)
+            local out = {
+                totals = {},
+                steps = {},
+                totalSteps = 0,
+                knownSteps = 0,
+                unknownSteps = 0,
+                complete = true,
+                nextStep = nil,
+                nextCost = nil,
+            }
+            if isCompleted or (doneTier and doneTier >= 3) then
+                return out
+            end
+            local slotCode = INV_TO_MORKEL_SLOT[invId] or 0
+            local live = SS.morkelLive and SS.morkelLive.byEntry and SS.morkelLive.byEntry[eid]
+            local steps = {}
+            if owned then
+                local startF = math_max(tonumber(ownedForge) or 0, math_max(0, doneTier or -1))
+                for s = startF + 1, 3 do
+                    steps[#steps + 1] = s
+                end
+            elseif (doneTier or -1) <= 0 then
+                -- У Мор'Кела покупка базы (step=0, BUYBASE) выдает вещь сразу Эпической (тир 1), далее 2 (Лег.) и 3 (Титан).
+                -- Если вещи нет на руках (даже при поглощенной базе T0), приходится покупать базу у Мор'Кела заново ({0, 2, 3}).
+                local hasBuy = (live and live.status == 0) or (LookupMorKelStepCost(eid, gradeKey, slotCode, 0) ~= nil)
+                local hasStep1 = (LookupMorKelStepCost(eid, gradeKey, slotCode, 1) ~= nil)
+                if hasBuy or not hasStep1 then
+                    steps = { 0, 2, 3 }
+                else
+                    steps = { 1, 2, 3 }
+                end
+            else
+                for s = doneTier + 1, 3 do
+                    steps[#steps + 1] = s
+                end
+            end
+
+            out.steps = steps
+            out.totalSteps = #steps
+            out.nextStep = steps[1]
+            for idx, s in ipairs(steps) do
+                local cList = LookupMorKelStepCost(eid, gradeKey, slotCode, s)
+                if cList and #cList > 0 then
+                    out.knownSteps = out.knownSteps + 1
+                    AddCostIntoTotals(out.totals, cList)
+                    if idx == 1 then out.nextCost = cList end
+                else
+                    out.unknownSteps = out.unknownSteps + 1
+                end
+            end
+            out.complete = (out.unknownSteps == 0)
+            return out
+        end
+
+        function SS.onMorKelMsg(prefix, message)
+            message = tostring(message or "")
+            if prefix == "ASMSG_MORKEL_OPEN" then
+                SS.morkelLive.expected = tonumber(message) or 0
+                SS.morkelLive.byEntry = {}
+                SS.morkelLive.updatedAt = (type(GetTime) == "function" and GetTime()) or 0
+            elseif prefix == "ASMSG_MORKEL_SET" then
+                local _, isetS, _, tierS, slotsS = strsplit("\t", message, 5)
+                local iset = tonumber(isetS) or 0
+                local changed = false
+                if slotsS and slotsS ~= "" then
+                    for part in slotsS:gmatch("[^;]+") do
+                        local scS, eS, curS, nxS, stS, costS = strsplit(":", part)
+                        local sc = tonumber(scS) or 0
+                        local eid = tonumber(eS) or 0
+                        local cur = tonumber(curS) or -1
+                        local nx = tonumber(nxS) or 0
+                        local st = tonumber(stS) or 0
+                        if eid > 0 then
+                            local costList = {}
+                            if costS and costS ~= "" then
+                                for comp in costS:gmatch("[^|]+") do
+                                    local ciS, cnS = strsplit(",", comp)
+                                    local ci, cn = tonumber(ciS), tonumber(cnS)
+                                    if ci and ci > 0 and cn and cn > 0 then
+                                        costList[#costList + 1] = { item = ci, count = cn }
+                                    end
+                                end
+                            end
+                            local gradeKey = ResolveMorKelGradeKey(eid, tierS)
+                            SS.morkelLive.byEntry[eid] = {
+                                iset = iset,
+                                tier = tierS or "",
+                                gradeKey = gradeKey,
+                                slotCode = sc,
+                                cur = cur,
+                                next = nx,
+                                status = st,
+                                cost = costList,
+                            }
+                            if #costList > 0 then
+                                local step = (st == 0) and 0 or ((nx >= 1 and nx <= 3) and nx or nil)
+                                if step ~= nil then
+                                    RecordMorKelStepCost(eid, gradeKey, sc, step, costList)
+                                end
+                            end
+                            changed = true
+                        end
+                    end
+                end
+                SS.morkelLive.updatedAt = (type(GetTime) == "function" and GetTime()) or 0
+                if changed then
+                    AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_MORKEL_SET")
+                end
+            end
+        end
+
+        function AP:FormatMorKelCost(totals, opts)
+            opts = opts or {}
+            local ids = SortedCurrencyIds(totals)
+            if #ids == 0 then return "" end
+            local sep = opts.sep or ", "
+            local parts = {}
+            for _, cid in ipairs(ids) do
+                local need = totals[cid] or 0
+                local have = AP.GetCurrencyCountTotal and AP:GetCurrencyCountTotal(cid) or 0
+                local col = (have >= need) and "|cff40ff40" or "|cffff9f43"
+                local nm = (opts.fullNames and MORKEL_CUR_FULL[cid]) or MORKEL_CUR_SHORT[cid]
+                if not nm then
+                    local gi = (type(GetItemInfo) == "function") and GetItemInfo(cid) or nil
+                    nm = gi or ("#" .. cid)
+                end
+                local icStr = ""
+                if opts.withIcons and type(GetItemIcon) == "function" then
+                    local ic = GetItemIcon(cid)
+                    if ic then icStr = "|T" .. ic .. ":13:13:0:0|t " end
+                end
+                parts[#parts + 1] = string.format("%s%s%d|r %s", icStr, col, need, nm)
+            end
+            return table.concat(parts, sep)
+        end
+
+        function AP:GetMorKelCostBreakdownLines(costObj)
+            local lines = {}
+            if not costObj or not costObj.totals then return lines end
+            local ids = SortedCurrencyIds(costObj.totals)
+            for _, cid in ipairs(ids) do
+                local need = costObj.totals[cid] or 0
+                local have = AP.GetCurrencyCountTotal and AP:GetCurrencyCountTotal(cid) or 0
+                local nm = MORKEL_CUR_FULL[cid] or ((type(GetItemInfo) == "function") and GetItemInfo(cid)) or ("Предмет #" .. cid)
+                local shortDef = math_max(0, need - have)
+                lines[#lines + 1] = {
+                    itemId = cid,
+                    name = nm,
+                    need = need,
+                    have = have,
+                    deficit = shortDef,
+                    enough = (have >= need),
+                }
+            end
+            return lines
         end
 
         function AP:GetMorKelSetsProgress(opts)
@@ -11529,6 +13168,7 @@ do
             local ownedMap = BuildMorKelOwnedMap()
             local groups = {}
             local totTit, totPieces, totInProg, totOwned, totRemStats, totUncached = 0, 0, 0, 0, 0, 0
+            local grandCost = { totals = {}, totalSteps = 0, knownSteps = 0, unknownSteps = 0, complete = true }
 
             for _, sDef in ipairs(AP.MORKEL_SETS or {}) do
                 local tOk = (tierFilter == "ALL") or (sDef.tier == tierFilter)
@@ -11562,6 +13202,8 @@ do
                         local remStats = (info and info.remainStats) or 0
                         local isComp = (info and info.isCompleted) == true
                         local owForge = ow and (tonumber(ow.forge) or 0) or nil
+                        local gradeKey = (grade > 0) and (sDef.tier .. "." .. grade) or sDef.tier
+                        local pieceCost = ComputeMorKelPieceCost(eid, gradeKey, invId, doneTier, isComp, ow, owForge)
                         local rec = {
                             eid = eid,
                             name = (giName and giName ~= "" and giName) or (meta and meta.name) or (info and info.name) or ("Предмет #" .. eid),
@@ -11576,8 +13218,11 @@ do
                             curPct = curPct,
                             isNew = (doneTier < 0),
                             isCompleted = isComp,
+                            coreStatsSum = (info and info.coreStatsSum) or 0,
+                            statsKnown = (info and info.statsKnown) == true,
                             remainStats = isComp and 0 or remStats,
-                            apsLeft = (doneTier >= 0) and math_max(0, 3 - doneTier) or 4,
+                            apsLeft = pieceCost.totalSteps,
+                            morkelCost = pieceCost,
                             owned = ow,
                             ownedForge = owForge,
                             readyToAbsorb = (ow ~= nil and not isComp and owForge > doneTier),
@@ -11605,6 +13250,7 @@ do
                                 ownedCount = 0,
                                 remainStats = 0,
                                 apsLeft = 0,
+                                morkelCost = { totals = {}, totalSteps = 0, knownSteps = 0, unknownSteps = 0, complete = true },
                             }
                         end
                         local grp = buckets[bkKey]
@@ -11618,7 +13264,12 @@ do
                         end
                         if rec.owned then grp.ownedCount = grp.ownedCount + 1 end
                         grp.remainStats = grp.remainStats + (rec.remainStats or 0)
-                        grp.apsLeft = grp.apsLeft + math_max(0, 3 - math_max(0, rec.doneTier))
+                        grp.apsLeft = grp.apsLeft + (pieceCost.totalSteps or 0)
+                        MergeTotals(grp.morkelCost.totals, pieceCost.totals)
+                        grp.morkelCost.totalSteps = grp.morkelCost.totalSteps + (pieceCost.totalSteps or 0)
+                        grp.morkelCost.knownSteps = grp.morkelCost.knownSteps + (pieceCost.knownSteps or 0)
+                        grp.morkelCost.unknownSteps = grp.morkelCost.unknownSteps + (pieceCost.unknownSteps or 0)
+                        grp.morkelCost.complete = (grp.morkelCost.unknownSteps == 0)
                     end
 
                     for _, g in pairs(buckets) do
@@ -11628,6 +13279,10 @@ do
                         end)
                         if (not onlyIncomplete) or (g.doneTit < #g.items) then
                             groups[#groups + 1] = g
+                            MergeTotals(grandCost.totals, g.morkelCost.totals)
+                            grandCost.totalSteps = grandCost.totalSteps + (g.morkelCost.totalSteps or 0)
+                            grandCost.knownSteps = grandCost.knownSteps + (g.morkelCost.knownSteps or 0)
+                            grandCost.unknownSteps = grandCost.unknownSteps + (g.morkelCost.unknownSteps or 0)
                         end
                         totTit = totTit + g.doneTit
                         totPieces = totPieces + #g.items
@@ -11637,6 +13292,8 @@ do
                     end
                 end
             end
+
+            grandCost.complete = (grandCost.unknownSteps == 0)
 
             table.sort(groups, function(a, b)
                 if a.cls ~= b.cls then return (a.className or "") < (b.className or "") end
@@ -11655,6 +13312,7 @@ do
                 totalInProg = totInProg,
                 totalOwned = totOwned,
                 totalRemainStats = totRemStats,
+                morkelCost = grandCost,
                 uncachedCount = totUncached,
                 warming = warmRunning == true,
                 warmRemaining = #warmQueue,
@@ -11673,6 +13331,8 @@ do
             local inC = (type(InCombatLockdown) == "function" and InCombatLockdown())
                 or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player"))
             if inC then return end
+            if type(IsInInstance) == "function" and select(1, IsInInstance()) then return end
+            if type(AP.IsStoreCacheBusy) == "function" and AP:IsStoreCacheBusy() then return end
             local nextEid = table.remove(warmQueue, 1)
             if not nextEid and #warmRetry > 0 and warmPass < MAX_WARM_PASSES then
                 warmPass = warmPass + 1
@@ -11714,6 +13374,13 @@ do
         end)
 
         function AP:WarmMorKelSetsCache(opts)
+            local inC = (type(InCombatLockdown) == "function" and InCombatLockdown())
+                or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player"))
+            if inC or (type(IsInInstance) == "function" and select(1, IsInInstance())) then
+                warmRunning = false
+                warmDrv:Hide()
+                return 0
+            end
             local res = AP:GetMorKelSetsProgress(opts)
             warmQueue = {}
             warmRetry = {}
@@ -11722,7 +13389,7 @@ do
             local seen = {}
             for _, g in ipairs(res.groups or {}) do
                 for _, it in ipairs(g.items or {}) do
-                    if (it.uncached or (it.coreStatsSum or 0) == 0) and not seen[it.eid] then
+                    if (it.uncached or not it.statsKnown) and not seen[it.eid] then
                         seen[it.eid] = true
                         warmQueue[#warmQueue + 1] = it.eid
                     end
