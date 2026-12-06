@@ -2,9 +2,11 @@
 """Static and Lua 5.1 safety checks for AttuneParser (and optional sibling TalorianTP)."""
 
 import argparse
+import json
 import os
 import re
 import sys
+import time
 
 AP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KEYWORDS = {
@@ -277,7 +279,110 @@ def lua51_top_locals(path):
     return all_peaks
 
 
-def audit_addon(root, name, check_lua_files):
+def check_lua_ternary_traps(txt, label):
+    """Detect Lua 5.1 `cond and <bool-or-falsy> or <fallback>` traps where false/nil middle falls through."""
+    for li, raw in enumerate(txt.splitlines(), 1):
+        s = re.sub(r"--.*$", "", raw)
+        s = re.sub(r'"(?:\\.|[^"\\])*"', '""', s)
+        s = re.sub(r"'(?:\\.|[^'\\])*'", "''", s)
+        st = s.strip()
+        if not st or st.startswith(("if ", "elseif ", "while ", "until ")):
+            continue
+        if re.search(r"\band\s+(?:false|nil)\s+or\b", s):
+            raise AssertionError(f"Lua 5.1 falsy ternary trap at {label}:{li}: {raw.strip()}")
+        for m in re.finditer(r"\band\s*\(", s):
+            start = m.end() - 1
+            depth = 0
+            end = -1
+            for j in range(start, len(s)):
+                if s[j] == "(":
+                    depth += 1
+                elif s[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        end = j
+                        break
+            if end == -1:
+                continue
+            inner = s[start + 1 : end]
+            after = s[end + 1 :]
+            m_or = re.match(r"\s+or\s+([A-Za-z0-9_(\.]+)", after)
+            if not m_or or m_or.group(1) in ("false", "nil"):
+                continue
+            if re.search(r"==|~=|<=|>=|<|>|\bnot\b", inner):
+                raise AssertionError(
+                    f"Lua 5.1 boolean ternary trap (use if/else) at {label}:{li}: {raw.strip()}"
+                )
+
+
+def check_shadowed_top_locals(txt, label):
+    """Catch accidental duplicate/shadowed file-scope `local` declarations."""
+    seen = {}
+    block_stack = [{}]
+    for li, raw in enumerate(txt.splitlines(), 1):
+        if raw.startswith("--"):
+            continue
+        if re.match(r"^do\b", raw):
+            block_stack.append({})
+            continue
+        if re.match(r"^end\b", raw) and len(block_stack) > 1:
+            block_stack.pop()
+            continue
+        m = re.match(r"^local\s+function\s+([A-Za-z_][A-Za-z0-9_]*)", raw)
+        names = [m.group(1)] if m else []
+        if not names:
+            m2 = re.match(r"^local\s+([A-Za-z_][A-Za-z0-9_,\s]+?)(?:\s*=|\s*$|--)", raw)
+            if m2:
+                names = [
+                    nm.strip() for nm in m2.group(1).split(",")
+                    if nm.strip() and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", nm.strip())
+                ]
+        cur_scope = block_stack[-1]
+        for nm in names:
+            if nm == "_":
+                continue
+            for scope in block_stack:
+                if nm in scope:
+                    raise AssertionError(
+                        f"Shadowed top-level local '{nm}' at {label}:{li} (first declared at L{scope[nm]})"
+                    )
+            cur_scope[nm] = li
+
+
+COMMON_LOCAL_ALIASES = (
+    "math_floor", "math_max", "math_min", "math_abs", "math_ceil",
+    "math_sqrt", "math_atan2", "string_format", "str_format",
+)
+
+
+def check_undefined_local_aliases(txt, label):
+    """Catch calls to common local aliases like math_min that were never declared local in the file."""
+    no_cmt = re.sub(r"--[^\n]*", "", txt)
+    no_str = re.sub(r'"(?:\\.|[^"\\])*"', '""', no_cmt)
+    no_str = re.sub(r"'(?:\\.|[^'\\])*'", "''", no_str)
+    for alias in COMMON_LOCAL_ALIASES:
+        if re.search(r"(?<![.\w:])\b" + alias + r"\b", no_str):
+            if not re.search(r"\blocal\s+(?:function\s+)?(?:[A-Za-z0-9_,\s]*\b)?" + alias + r"\b", no_str):
+                raise AssertionError(f"Undefined local alias '{alias}' used in {label} (missing `local {alias} = ...`)")
+
+
+def read_toc_lua_files(root, toc_name):
+    toc_path = os.path.join(root, toc_name)
+    out = []
+    for raw in open(toc_path, encoding="utf-8").read().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.endswith(".lua"):
+            fp = os.path.join(root, line)
+            if not os.path.isfile(fp):
+                raise AssertionError(f"Missing Lua file listed in {toc_name}: {line}")
+            out.append(line)
+    return out
+
+
+def audit_addon(root, name, check_lua_files, quiet=False):
+    module_peaks = {}
     for fn in sorted(os.listdir(root)):
         fp = os.path.join(root, fn)
         if not os.path.isfile(fp):
@@ -300,32 +405,70 @@ def audit_addon(root, name, check_lua_files):
                 for li, line in enumerate(txt.splitlines(), 1):
                     if "GameTooltip:" in line and "\u00b7" in line:
                         raise AssertionError(f"Middle-dot U+00B7 in GameTooltip (FRIZQT lacks glyph -> '?') at {name}/{fn}:{li}")
+                    if "||r" in line:
+                        raise AssertionError(f"Broken WoW color escape '||r' (renders literal '|r') at {name}/{fn}:{li}")
+                    if "tonumber(GetNumAuctionItems(" in line:
+                        raise AssertionError(f"Multi-return tonumber(GetNumAuctionItems(...)) without extra parens at {name}/{fn}:{li}")
                 check_delimiters(txt, f"{name}/{fn}")
                 check_string_format(txt, f"{name}/{fn}")
+                check_lua_ternary_traps(txt, f"{name}/{fn}")
+                check_shadowed_top_locals(txt, f"{name}/{fn}")
+                check_undefined_local_aliases(txt, f"{name}/{fn}")
     for fn in check_lua_files:
         fp = os.path.join(root, fn)
         peaks = lua51_top_locals(fp)
         max_loc = peaks[0][0]
         assert max_loc < 195, f"Lua 5.1 local register overflow risk in {name}/{fn}: {peaks[0]}"
-        print(f"LOCALS OK {name}/{fn}: peak={max_loc} ({peaks[0][3]})")
+        module_peaks[f"{name}/{fn}"] = {"peak": max_loc, "scope": peaks[0][3]}
+        if not quiet:
+            print(f"LOCALS OK {name}/{fn}: peak={max_loc} ({peaks[0][3]})")
+    return module_peaks
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
+    parser.add_argument("--quiet", action="store_true", help="Print single-line summary on success")
+    parser.add_argument("--json-summary", default=None, help="Write structured JSON summary to path")
     args = parser.parse_args()
 
-    audit_addon(
-        AP_ROOT,
-        "AttuneParser",
-        ["AttuneParser.lua", "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"],
-    )
-    tdir = find_talorian_dir(args.talorian_dir)
-    if tdir:
-        audit_addon(tdir, "TalorianTP", ["TalorianTP.lua"])
-    else:
-        print("TalorianTP sibling directory not found; skipped cross-addon static check.")
-    print("STATIC CHECKS PASSED")
+    t0 = time.perf_counter()
+    summary = {"ok": False, "elapsed_sec": 0.0, "modules": {}, "max_locals": 0, "max_module": "", "error": None}
+    try:
+        ap_files = [
+            fn for fn in read_toc_lua_files(AP_ROOT, "AttuneParser.toc")
+            if not fn.startswith("AttuneParser_Data")
+        ]
+        summary["modules"].update(audit_addon(AP_ROOT, "AttuneParser", ap_files, quiet=args.quiet))
+        tdir = find_talorian_dir(args.talorian_dir)
+        if tdir:
+            ttp_files = [
+                fn for fn in read_toc_lua_files(tdir, "TalorianTP.toc")
+                if fn != "TalorianLootDB.lua"
+            ]
+            summary["modules"].update(audit_addon(tdir, "TalorianTP", ttp_files, quiet=args.quiet))
+        elif not args.quiet:
+            print("TalorianTP sibling directory not found; skipped cross-addon static check.")
+        for mod, info in summary["modules"].items():
+            if info["peak"] > summary["max_locals"]:
+                summary["max_locals"] = info["peak"]
+                summary["max_module"] = mod
+        summary["ok"] = True
+        summary["elapsed_sec"] = round(time.perf_counter() - t0, 2)
+        if args.quiet:
+            print(f"STATIC_OK: {len(summary['modules'])} modules, max_locals={summary['max_locals']}/195 ({summary['max_module']}), {summary['elapsed_sec']}s")
+        else:
+            print("STATIC CHECKS PASSED")
+    except Exception as exc:
+        summary["elapsed_sec"] = round(time.perf_counter() - t0, 2)
+        summary["error"] = str(exc)
+        if args.json_summary:
+            with open(args.json_summary, "w", encoding="utf-8") as fh:
+                json.dump(summary, fh, ensure_ascii=False, indent=2)
+        raise
+    if args.json_summary:
+        with open(args.json_summary, "w", encoding="utf-8") as fh:
+            json.dump(summary, fh, ensure_ascii=False, indent=2)
 
 
 if __name__ == "__main__":

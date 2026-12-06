@@ -1,6 +1,10 @@
 import argparse
+import contextlib
+import io
+import json
 import os
 import re
+import time
 import lupa
 
 AP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -13,6 +17,32 @@ def resolve_addon_path(rel):
     if parts[0] == "TalorianTP":
         return os.path.join(TALORIAN_DIR, parts[1])
     return os.path.join(AP_ROOT, rel)
+
+
+def read_toc_lua_files(addon_dir, toc_name, skip_data=False):
+    out = []
+    toc_path = os.path.join(addon_dir, toc_name)
+    for raw in open(toc_path, encoding="utf-8").read().splitlines():
+        ln = raw.strip()
+        if not ln or ln.startswith("#") or not ln.endswith(".lua"):
+            continue
+        if skip_data and (ln.startswith("AttuneParser_Data") or ln == "TalorianLootDB.lua"):
+            continue
+        out.append(ln)
+    return out
+
+
+def ap_toc_rels(skip_data=False, skip_core=False):
+    rels = []
+    for fn in read_toc_lua_files(AP_ROOT, "AttuneParser.toc", skip_data=skip_data):
+        if skip_core and fn == "AttuneParser.lua":
+            continue
+        rels.append("AttuneParser\\" + fn)
+    return rels
+
+
+def ttp_toc_rels(skip_data=False):
+    return ["TalorianTP\\" + fn for fn in read_toc_lua_files(TALORIAN_DIR, "TalorianTP.toc", skip_data=skip_data)]
 
 WOW_SHIM = r'''
 unpack = table.unpack
@@ -365,6 +395,7 @@ local AP = {
     Data = { BuildInfo = { items = 18106 }, Zones = {}, TopMap = {}, Creatures = {} },
     TIER_PCT = { [0] = 20, [1] = 45, [2] = 75, [3] = 100 },
     TIER_NAMES = { [0] = "Обычный", [1] = "Эпический", [2] = "Легендарный", [3] = "Титанический" },
+    QUAL_HEX = { [0] = "|cff9d9d9d", [1] = "|cffffffff", [2] = "|cff1eff00", [3] = "|cff0070dd", [4] = "|cffa335ee", [5] = "|cffff8000" },
     FORGE_ITEM_IDS = { dustEpic = 70017, dustLeg = 70018, dustTit = 70019, titanBoxes = { 90636 }, frostEmblem = 49426, triumphEmblem = 47241 },
     autoSwap = { on = false, groupMask = 3, qualMask = 60, orderWorst = false, boeAllowed = false, unlocked = false, sellMask = 0, srcMask = 2, confirm = true, active = false, blacklist = {} },
     bagum = { open = false, dustEn = true, r1 = 3, r2 = 3, fee = 1000000 },
@@ -390,6 +421,52 @@ function AP:Fire(ev, ...) for _, fn in ipairs(AP._cbs[ev] or {}) do pcall(fn, ev
 function AP.After(sec, fn) pcall(fn) end
 function AP.Norm(s) return string.lower(tostring(s or "")) end
 function AP.ExtractItemId(l) return tonumber(tostring(l):match("(%d+)")) end
+function AP.IsCombatLocked()
+    return (type(InCombatLockdown) == "function" and InCombatLockdown() and true) or false
+end
+function AP.IsInCombat()
+    return AP.IsCombatLocked()
+        or (type(UnitAffectingCombat) == "function" and UnitAffectingCombat("player") and true)
+        or false
+end
+AP.CHAT_PREFIX = "|cff38bdf8[AttuneParser]|r "
+function AP.Chat(msg)
+    if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then DEFAULT_CHAT_FRAME:AddMessage(msg) end
+end
+function AP.Print(msg, prefix)
+    AP.Chat((prefix or AP.CHAT_PREFIX) .. tostring(msg or ""))
+end
+function AP.HasBitMask(mask, flag)
+    mask = tonumber(mask) or 0
+    if not flag or flag <= 0 then return false end
+    if bit and bit.band then return bit.band(mask, flag) ~= 0 end
+    return (math.floor(mask / flag) % 2) == 1
+end
+function AP.ClampTwoDiffMask(dMask)
+    local clamped = 0
+    if AP.HasBitMask(dMask, 1) or AP.HasBitMask(dMask, 4) then clamped = clamped + 1 end
+    if AP.HasBitMask(dMask, 2) or AP.HasBitMask(dMask, 8) then clamped = clamped + 2 end
+    return clamped
+end
+local _SHIM_PLAYER_DIST = { WHISPER = true, PARTY = true, RAID = true, GUILD = true, OFFICER = true, BATTLEGROUND = true, CHANNEL = true }
+function AP.IsServerAddonMsg(dist, sender)
+    if dist and _SHIM_PLAYER_DIST[dist] and sender and sender ~= "" and type(UnitName) == "function" then
+        local me = UnitName("player")
+        local bare = tostring(sender):match("^([^%-]+)") or sender
+        if me and me ~= "" and bare ~= me then return false end
+    end
+    return true
+end
+function AP.SendServerWhisp(prefix, body)
+    if type(SendAddonMessage) ~= "function" then return false end
+    local me = type(UnitName) == "function" and UnitName("player")
+    if not me or me == "" then return false end
+    return pcall(SendAddonMessage, prefix, body or "", "WHISPER", me)
+end
+function AP.SafeBagLink(bag, slot)
+    if not bag or not slot or type(GetContainerItemLink) ~= "function" then return nil end
+    return GetContainerItemLink(bag, slot)
+end
 function AP:HasTalorianPet()
     local n = GetNumCompanions("CRITTER") or 0
     for i = 1, n do
@@ -508,13 +585,9 @@ SlashCmdList["ATTUNEPARSER"] = function() end
 
 def check_lua51_scopes(include_talorian=True):
     print("=== LUA 5.1 NESTED CHUNK LOCAL AUDIT ===")
-    rels = [
-        r"AttuneParser\AttuneParser.lua",
-        r"AttuneParser\AttuneParser_UI.lua",
-        r"AttuneParser\AttuneParser_Integrations.lua",
-    ]
+    rels = ap_toc_rels(skip_data=True)
     if include_talorian:
-        rels.append(r"TalorianTP\TalorianTP.lua")
+        rels.extend(ttp_toc_rels(skip_data=True))
     for rel in rels:
         p = resolve_addon_path(rel)
         lines = open(p, encoding="utf-8").read().splitlines()
@@ -586,13 +659,7 @@ def run_tests():
     lua.execute(AP_CORE_SHIM)
 
     # Load actual .toc files (in exact .toc order!)
-    for rel in [
-        r"AttuneParser\AttuneParser_Data.lua",
-        r"AttuneParser\AttuneParser_UI.lua",
-        r"AttuneParser\AttuneParser_Integrations.lua",
-        r"TalorianTP\TalorianLootDB.lua",
-        r"TalorianTP\TalorianTP.lua",
-    ]:
+    for rel in ([r"AttuneParser\AttuneParser_Data.lua"] + [r for r in ap_toc_rels(skip_data=True, skip_core=True)] + ttp_toc_rels()):
         p = resolve_addon_path(rel)
         with open(p, "r", encoding="utf-8") as fh:
             lua.execute(fh.read())
@@ -1419,7 +1486,7 @@ def run_tests():
     assert(sumOk == true and _calledComp and _calledComp.idx == 1, "Renamed Talorian (spell 91200) must summon via CallCompanion!")
     local secBtn = TalorianTP_EnsureSecureExecButton()
     local macTxt = secBtn and secBtn.GetAttribute and secBtn:GetAttribute("macrotext") or ""
-    assert(macTxt:find("/targetexact МойСпутник", 1, true), "SecureExecBtn macro must target renamed Talorian! got: " .. tostring(macTxt))
+    assert(macTxt:find("/targetexact [nocombat] МойСпутник", 1, true), "SecureExecBtn macro must target renamed Talorian with [nocombat]! got: " .. tostring(macTxt))
 
     -- 17b: Target named "МойСпутник" gets recognized & marked (raid icon 3), including genitive declension, npc token & freshly-summoned grace
     do
@@ -1468,8 +1535,8 @@ def run_tests():
         -- Verify SecureExecBtn macro starts with /cleartarget when not yet summoned
         local secBtn2 = TalorianTP_EnsureSecureExecButton()
         local mac2 = secBtn2 and secBtn2.GetAttribute and secBtn2:GetAttribute("macrotext") or ""
-        assert(mac2:find("/cleartarget", 1, true) and mac2:find("/targetexact МойСпутник", 1, true),
-            "Unsummoned SecureExecBtn macro must /cleartarget + target custom name! got=" .. tostring(mac2))
+        assert(mac2:find("/cleartarget [nocombat]", 1, true) and mac2:find("/targetexact [nocombat] МойСпутник", 1, true),
+            "Unsummoned SecureExecBtn macro must /cleartarget [nocombat] + target custom name! got=" .. tostring(mac2))
         if TalorianUnitScanTooltip then
             TalorianUnitScanTooltip.SetUnit = _origTipSetUnit
             TalorianUnitScanTooltip.NumLines = _origTipNumLines
@@ -2124,7 +2191,7 @@ def run_tests():
         if s:find("0g 00s", 1, true) then sawRawEnGold = true end
         if s:find("Автопродажа:", 1, true) then sawBadAutomail = true end
         if s:find("У торговца:", 1, true) then sawMerchPerkLbl = true end
-        if s:find("Облик #1", 1, true) and s:find("Бонус #1", 1, true) then sawPepeClean = true end
+        if s:find("Облик #1", 1, true) and s:find("+5% Репутация", 1, true) then sawPepeClean = true end
         if s == "#1" then sawBareHash1 = true end
     end
     for _, rg in ipairs(_G._REGIONS or {}) do
@@ -2134,7 +2201,7 @@ def run_tests():
     end
     assert(sawRuGold and not sawRawEnGold, "21i: GoldVault must display Russian gold ('0 зол.') instead of '0g 00s'!")
     assert(sawMerchPerkLbl and not sawBadAutomail, "21i: Tab 5 must use 'У торговца:' instead of misleading 'Автопродажа:'!")
-    assert(sawPepeClean and not sawBareHash1, "21i: Tab 5 Pepe must show 'Облик #1' / 'Бонус #1' instead of bare '#1'! sawPepeClean=" .. tostring(sawPepeClean))
+    assert(sawPepeClean and not sawBareHash1, "21i: Tab 5 Pepe must show 'Облик #1' / '+5% Репутация' instead of bare '#1'! sawPepeClean=" .. tostring(sawPepeClean))
     ui21i:Hide()
 
     return "SUITE_21F_PASSED"
@@ -2566,7 +2633,7 @@ def run_real_attune_parser_core_tests():
     NUM_BROWSE_TO_DISPLAY = 8
     FauxScrollFrame_GetOffset = function() return 0 end
     ''')
-    for rel in [r"AttuneParser\AttuneParser_Data.lua", r"AttuneParser\AttuneParser_Data2.lua", r"AttuneParser\AttuneParser.lua", r"AttuneParser\AttuneParser_UI.lua"]:
+    for rel in [r"AttuneParser\AttuneParser_Data.lua", r"AttuneParser\AttuneParser_Data2.lua", r"AttuneParser\AttuneParser.lua", r"AttuneParser\AttuneParser_Skin.lua", r"AttuneParser\AttuneParser_UI.lua"]:
         p = resolve_addon_path(rel)
         with open(p, "r", encoding="utf-8") as fh:
             lua2.execute(fh.read())
@@ -2820,11 +2887,7 @@ def run_standalone_integrations_tests():
     _G.PRIME_ItemBank = { items = {}, byGuid = {}, cap = 100 }
     ''')
     for rel in [
-        r"AttuneParser\AttuneParser_Data.lua",
-        r"AttuneParser\AttuneParser_Data2.lua",
-        r"AttuneParser\AttuneParser.lua",
-        r"AttuneParser\AttuneParser_UI.lua",
-        r"AttuneParser\AttuneParser_Integrations.lua",
+        *ap_toc_rels(),
     ]:
         p = resolve_addon_path(rel)
         with open(p, "r", encoding="utf-8") as fh:
@@ -2945,13 +3008,8 @@ def run_real_full_integrated_tests():
     _G.PRIME_ItemBank = { items = {}, byGuid = {}, cap = 100 }
     ''')
     for rel in [
-        r"AttuneParser\AttuneParser_Data.lua",
-        r"AttuneParser\AttuneParser_Data2.lua",
-        r"AttuneParser\AttuneParser.lua",
-        r"AttuneParser\AttuneParser_UI.lua",
-        r"AttuneParser\AttuneParser_Integrations.lua",
-        r"TalorianTP\TalorianLootDB.lua",
-        r"TalorianTP\TalorianTP.lua",
+        *ap_toc_rels(),
+        *ttp_toc_rels(),
     ]:
         p = resolve_addon_path(rel)
         with open(p, "r", encoding="utf-8") as fh:
@@ -3655,16 +3713,11 @@ def run_ui_overhaul_tests(include_talorian=True):
     _G.AuctionFrame = CreateFrame("Frame", "AuctionFrame")
     ''')
     files = [
-        r"AttuneParser\AttuneParser_Data.lua",
-        r"AttuneParser\AttuneParser_Data2.lua",
-        r"AttuneParser\AttuneParser.lua",
-        r"AttuneParser\AttuneParser_UI.lua",
-        r"AttuneParser\AttuneParser_Integrations.lua",
+        *ap_toc_rels(),
     ]
     if include_talorian:
         files.extend([
-            r"TalorianTP\TalorianLootDB.lua",
-            r"TalorianTP\TalorianTP.lua",
+            *ttp_toc_rels(),
         ])
     for rel in files:
         p = resolve_addon_path(rel)
@@ -3915,16 +3968,11 @@ def run_search_and_instance_explorer_tests(include_talorian=True):
     _G.AuctionFrame = CreateFrame("Frame", "AuctionFrame")
     ''')
     files = [
-        r"AttuneParser\AttuneParser_Data.lua",
-        r"AttuneParser\AttuneParser_Data2.lua",
-        r"AttuneParser\AttuneParser.lua",
-        r"AttuneParser\AttuneParser_UI.lua",
-        r"AttuneParser\AttuneParser_Integrations.lua",
+        *ap_toc_rels(),
     ]
     if include_talorian:
         files.extend([
-            r"TalorianTP\TalorianLootDB.lua",
-            r"TalorianTP\TalorianTP.lua",
+            *ttp_toc_rels(),
         ])
     for rel in files:
         p = resolve_addon_path(rel)
@@ -4092,11 +4140,7 @@ def run_world_boss_portraits_and_timers_tests():
     }
     ''')
     for rel in [
-        r"AttuneParser\AttuneParser_Data.lua",
-        r"AttuneParser\AttuneParser_Data2.lua",
-        r"AttuneParser\AttuneParser.lua",
-        r"AttuneParser\AttuneParser_UI.lua",
-        r"AttuneParser\AttuneParser_Integrations.lua",
+        *ap_toc_rels(),
     ]:
         p = resolve_addon_path(rel)
         with open(p, "r", encoding="utf-8") as fh:
@@ -4165,16 +4209,11 @@ def run_prime_clarity_ui_tests(include_talorian=True):
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(WOW_SHIM)
     files = [
-        r"AttuneParser\AttuneParser_Data.lua",
-        r"AttuneParser\AttuneParser_Data2.lua",
-        r"AttuneParser\AttuneParser.lua",
-        r"AttuneParser\AttuneParser_UI.lua",
-        r"AttuneParser\AttuneParser_Integrations.lua",
+        *ap_toc_rels(),
     ]
     if include_talorian:
         files.extend([
-            r"TalorianTP\TalorianLootDB.lua",
-            r"TalorianTP\TalorianTP.lua",
+            *ttp_toc_rels(),
         ])
     for rel in files:
         p = resolve_addon_path(rel)
@@ -4257,16 +4296,11 @@ def run_full_ui_harmonization_tests(include_talorian=True):
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(WOW_SHIM)
     files = [
-        r"AttuneParser\AttuneParser_Data.lua",
-        r"AttuneParser\AttuneParser_Data2.lua",
-        r"AttuneParser\AttuneParser.lua",
-        r"AttuneParser\AttuneParser_UI.lua",
-        r"AttuneParser\AttuneParser_Integrations.lua",
+        *ap_toc_rels(),
     ]
     if include_talorian:
         files.extend([
-            r"TalorianTP\TalorianLootDB.lua",
-            r"TalorianTP\TalorianTP.lua",
+            *ttp_toc_rels(),
         ])
     for rel in files:
         p = resolve_addon_path(rel)
@@ -4357,16 +4391,11 @@ def run_audit_bugfixes_and_server_perf_tests(include_talorian=True):
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(WOW_SHIM)
     files = [
-        r"AttuneParser\AttuneParser_Data.lua",
-        r"AttuneParser\AttuneParser_Data2.lua",
-        r"AttuneParser\AttuneParser.lua",
-        r"AttuneParser\AttuneParser_UI.lua",
-        r"AttuneParser\AttuneParser_Integrations.lua",
+        *ap_toc_rels(),
     ]
     if include_talorian:
         files.extend([
-            r"TalorianTP\TalorianLootDB.lua",
-            r"TalorianTP\TalorianTP.lua",
+            *ttp_toc_rels(),
         ])
     for rel in files:
         p = resolve_addon_path(rel)
@@ -4611,8 +4640,7 @@ def run_suite_32_auction_autobuy():
     price-spike protection, dedup, kill-switches, and upgraded auction UI."""
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(WOW_SHIM)
-    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
-               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+    for fn in read_toc_lua_files(AP_ROOT, "AttuneParser.toc"):
         lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
 
     lua.execute(r'''
@@ -4898,11 +4926,10 @@ def run_suite_33_version_check_and_github(include_talorian=True):
     and combat deferral."""
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(WOW_SHIM)
-    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
-               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+    for fn in read_toc_lua_files(AP_ROOT, "AttuneParser.toc"):
         lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
     if include_talorian:
-        for fn in ("TalorianLootDB.lua", "TalorianTP.lua"):
+        for fn in read_toc_lua_files(TALORIAN_DIR, "TalorianTP.toc"):
             lua.execute(open(os.path.join(TALORIAN_DIR, fn), encoding="utf-8").read())
 
     lua.execute(r'''
@@ -5031,11 +5058,10 @@ def run_suite_34_companions_morkel_xp(include_talorian=True):
     and Attunement XP stacking + worldLocked80 clarity."""
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(WOW_SHIM)
-    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
-               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+    for fn in read_toc_lua_files(AP_ROOT, "AttuneParser.toc"):
         lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
     if include_talorian:
-        for fn in ("TalorianLootDB.lua", "TalorianTP.lua"):
+        for fn in read_toc_lua_files(TALORIAN_DIR, "TalorianTP.toc"):
             lua.execute(open(os.path.join(TALORIAN_DIR, fn), encoding="utf-8").read())
 
     lua.execute(r'''
@@ -5224,8 +5250,7 @@ def run_suite_35_valdris_refund_and_ah_suffixes():
         'со знаком духа' / 'с меткой победителя')."""
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(WOW_SHIM)
-    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
-               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+    for fn in read_toc_lua_files(AP_ROOT, "AttuneParser.toc"):
         lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
 
     lua.execute(r'''
@@ -5552,8 +5577,7 @@ def run_suite_36_ibput_refund_and_valdris_perf():
         recovery, and zero candidate rescans during OnUpdate button countdown."""
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(WOW_SHIM)
-    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
-               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+    for fn in read_toc_lua_files(AP_ROOT, "AttuneParser.toc"):
         lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
 
     lua.execute(r'''
@@ -5770,11 +5794,11 @@ def run_suite_37_autoequip_order_combat_and_perf(include_talorian=True):
         guard, and autoPepeMerchant combat-exit restore."""
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(WOW_SHIM)
-    for fn in ("AttuneParser_Data.lua", "AttuneParser_Data2.lua", "AttuneParser.lua",
-               "AttuneParser_UI.lua", "AttuneParser_Integrations.lua"):
+    for fn in read_toc_lua_files(AP_ROOT, "AttuneParser.toc"):
         lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
     if include_talorian:
-        lua.execute(open(os.path.join(TALORIAN_DIR, "TalorianTP.lua"), encoding="utf-8").read())
+        for fn in read_toc_lua_files(TALORIAN_DIR, "TalorianTP.toc", skip_data=True):
+            lua.execute(open(os.path.join(TALORIAN_DIR, fn), encoding="utf-8").read())
 
     lua.execute(r'''
     local AP = AttuneParser
@@ -6082,14 +6106,10 @@ def run_suite_38_final_audit_bugfixes(include_talorian=True):
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(WOW_SHIM)
     files = [
-        r"AttuneParser\AttuneParser_Data.lua",
-        r"AttuneParser\AttuneParser_Data2.lua",
-        r"AttuneParser\AttuneParser.lua",
-        r"AttuneParser\AttuneParser_UI.lua",
-        r"AttuneParser\AttuneParser_Integrations.lua",
+        *ap_toc_rels(),
     ]
     if include_talorian:
-        files.append(r"TalorianTP\TalorianTP.lua")
+        files.extend(ttp_toc_rels(skip_data=True))
     for rel in files:
         p = resolve_addon_path(rel)
         with open(p, "r", encoding="utf-8") as fh:
@@ -6275,13 +6295,13 @@ def run_suite_38_final_audit_bugfixes(include_talorian=True):
         sc:UpdateParagonProgress(11, 600, 1000)
         assert(sc.neck.gainedXP == 1200, "38.4c: Level-up from 10(400/1000) -> 11(600/1000) must add 1200 XP! got=" .. tostring(sc.neck.gainedXP))
 
-        -- 38.4d: GetDefaultPepePresetMask skips skin #1 (bit 0) and works when slots==0
+        -- 38.4d: GetDefaultPepePresetMask includes perk #1 (+5% Reputation, bit 0) and works when slots==0
         _G.PrimePepe = nil
-        sc.pepe.mask = 7 -- bits 0 (skin 1), 1 (perk 2), 2 (perk 3)
+        sc.pepe.mask = 7 -- bits 0 (perk 1: +5% Rep), 1 (perk 2), 2 (perk 3)
         sc.pepe.slots = 0
         local defM = sc:GetDefaultPepePresetMask("travel")
-        assert(math.floor(defM) % 2 == 0 and defM == 6,
-            "38.4d: GetDefaultPepePresetMask must skip skin #1 (bit 0) and use fallback slots! got=" .. tostring(defM))
+        assert(math.floor(defM) % 2 == 1 and defM == 7,
+            "38.4d: GetDefaultPepePresetMask must include perk #1 (bit 0) and use fallback slots! got=" .. tostring(defM))
 
         -- 38.4e: Trial of the Crusader (ИК) 10N lockout (diff 1) must NOT lock 10H (diff 3)
         local oGNSI, oGSII = _G.GetNumSavedInstances, _G.GetSavedInstanceInfo
@@ -6325,43 +6345,1214 @@ def run_suite_38_final_audit_bugfixes(include_talorian=True):
     print(f"SUITE 38 FINAL AUDIT BUGFIXES: PASSED (include_talorian={include_talorian})")
 
 
+def run_suite_39_post_release_audit_tests(include_talorian=True):
+    """Suite 39: Regression tests for the 56 post-release audit bugfixes (AP-1..AP-39, TTP-1..TTP-17)."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    files = [
+        *ap_toc_rels(),
+    ]
+    if include_talorian:
+        files.extend(ttp_toc_rels(skip_data=True))
+    for rel in files:
+        p = resolve_addon_path(rel)
+        with open(p, "r", encoding="utf-8") as fh:
+            lua.execute(fh.read())
+
+    lua.execute(r'''
+    local AP = AttuneParser
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    _G._FireEvent("PLAYER_LOGIN")
+
+    -- 39.1a (AP-1): tonumber((GetNumAuctionItems("list"))) must survive 2-return (batch=1, total=200) without Lua base-200 error
+    do
+        local oGNAI, oGAIL, oGAII = _G.GetNumAuctionItems, _G.GetAuctionItemLink, _G.GetAuctionItemInfo
+        _G.GetNumAuctionItems = function() return 1, 200 end
+        _G.GetAuctionItemLink = function() return "|cff1eff00|Hitem:40384:0:0:0:0:0:0:0:80|h[ТестМеч]|h|r" end
+        _G.GetAuctionItemInfo = function()
+            -- name, texture, count, quality, canUse, level, minBid, minInc, buyoutPrice, bidAmount, highBidder, owner, saleStatus
+            return "ТестМеч", "Interface\\Icons\\INV_Sword_04", 1, 4, true, 80, 10000, 1000, 50000, 0, nil, "Seller", 0
+        end
+        local cands39 = AP:GetActiveAuctionCandidates({ allowNoMeta = true })
+        assert(type(cands39) == "table", "39.1a: GetActiveAuctionCandidates must not crash when GetNumAuctionItems returns (1, 200)!")
+        _G.GetNumAuctionItems, _G.GetAuctionItemLink, _G.GetAuctionItemInfo = oGNAI, oGAIL, oGAII
+    end
+
+    -- 39.1b (AP-4, AP-26): Single-diff Vanilla raid (maxDiffs==1) ignores diffId=4, and dungeon preserves zMeta.isRaid==false
+    do
+        AP.Data.Zones[999201] = { name = "Огненные Недра Тест", exp = 1, isRaid = true, maxDiffs = 1 }
+        AP.Data.ZoneItems[999201] = { 88921 }
+        AP.Data.Items[88921] = "4|4|5|4|66|60|1000|1|0|999201|-1|1|7:30,4:25|ТестОН"
+        AP.Data.Zones[999202] = { name = "Нексус Тест", exp = 3, isRaid = false }
+        AP.Data.ZoneItems[999202] = { 88922 }
+        AP.Data.Items[88922] = "3|4|5|4|187|80|1000|1|0|999202|-1|1|7:40,4:35|ТестДанж"
+        AP:InvalidateCaches(false)
+        local zaVan = AP:GetZoneAnalysis(999201, { diffId = 4, scope = "hero" })
+        assert(zaVan and zaVan.modeAvailable ~= false and zaVan.totalPool == 1,
+            "39.1b1: Single-diff Vanilla raid must ignore diffId=4! pool=" .. tostring(zaVan and zaVan.totalPool))
+        local zaDng = AP:GetZoneAnalysis(999202, { scope = "hero" })
+        assert(zaDng and zaDng.isRaid == false,
+            "39.1b2: Dungeon GetZoneAnalysis must preserve isRaid==false! got=" .. tostring(zaDng and zaDng.isRaid))
+    end
+
+    -- 39.1c (AP-7, AP-27): ASMSG_ATC_ZONE Format 2 preserves base sfx=0 item & stores sfx=15 separately
+    do
+        AP.serverZoneItems = {}
+        AP.serverZoneItemsSfx = {}
+        AP.serverAbsorbedItems = {}
+        -- Wire format: zid\tclear\te:sfx:q:sl:st:md:pc;...
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATC_ZONE", "999201\t1\t88921:0:4:5:1:1:0;88921:15:2:5:1:1:100", "WHISPER", "TestHero")
+        local baseRec = AP.serverZoneItems[999201] and AP.serverZoneItems[999201][88921]
+        local sfxRec = AP.serverZoneItemsSfx[999201] and AP.serverZoneItemsSfx[999201]["88921:15"]
+        assert(baseRec and baseRec.suffix == 0 and baseRec.pct == 0 and baseRec.absorbed == false,
+            "39.1c1: Base sfx=0 record must NOT be overwritten by suffix 15! pct=" .. tostring(baseRec and baseRec.pct))
+        assert(sfxRec and sfxRec.pct == 100 and sfxRec.absorbed == true,
+            "39.1c2: Suffix 15 record must be stored in serverZoneItemsSfx!")
+        assert(AP.serverAbsorbedItems[88921] == nil,
+            "39.1c3: Suffix 15 must NOT mark base eid 88921 as absorbed!")
+    end
+
+    -- 39.1d (AP-8): AP:GetItemHyperlink negative suffix sets parts[8]=randProp and parts[9]=uniqueId
+    do
+        local _, raw39 = AP:GetItemHyperlink(40384, -42)
+        local p = {}
+        for tok in tostring(raw39 or ""):gmatch("[^:]+") do p[#p + 1] = tok end
+        assert(tonumber(p[8]) == -42 and tonumber(p[9]) ~= -42 and tonumber(p[9]) > 0,
+            "39.1d: Negative suffix hyperlink must keep parts[8]=-42 and put uniqueId in parts[9]! raw=" .. tostring(raw39))
+    end
+
+    -- 39.1e (AP-9): ExtractLiveStatsAndMeta skips Use: trinket proc but parses passive MP5 + Russian dative rating
+    do
+        local tip = _G.AttuneParserScanTip
+        assert(tip, "39.1e: AttuneParserScanTip must exist")
+        local oSH, oNL, oGIS = tip.SetHyperlink, tip.NumLines, _G.GetItemStats
+        _G.GetItemStats = function() return {} end
+        local lines39 = {
+            "Тестовый Тринкет",
+            "Персональный при получении",
+            "Аксессуар",
+            "Использование: повышает силу заклинаний на 500 в течение 20 сек.",
+            "Если на персонаже: Восстанавливает 25 ед. маны раз в 5 сек.",
+            "Если на персонаже: Повышает рейтинг критического удара на 40.",
+        }
+        tip.SetHyperlink = function(self)
+            for idx, txt in ipairs(lines39) do
+                _G["AttuneParserScanTipTextLeft" .. idx] = { GetText = function() return txt end }
+            end
+            self._nl = #lines39
+        end
+        tip.NumLines = function(self) return self._nl or 0 end
+        local ext = AP.ExtractLiveStatsAndMeta(88925, "item:88925:0:0:0:0:0:0:0:80")
+        assert(ext and ext.stats, "39.1e: ExtractLiveStatsAndMeta must return stats table")
+        assert((ext.stats[45] or 0) == 0, "39.1e1: Use: proc SpellPower +500 must be skipped! got=" .. tostring(ext.stats[45]))
+        assert((ext.stats[43] or 0) == 25, "39.1e2: Passive MP5 +25 must be parsed! got=" .. tostring(ext.stats[43]))
+        assert((ext.stats[32] or 0) == 40, "39.1e3: Passive Crit Rating +40 must be parsed! got=" .. tostring(ext.stats[32]))
+        tip.SetHyperlink, tip.NumLines, _G.GetItemStats = oSH, oNL, oGIS
+    end
+
+    -- 39.1f (AP-10): CanHeroAbsorb rejects quality==0 (Poor) and accepts legacy svStats missing eqLoc
+    do
+        local oGII = _G.GetItemInfo
+        _G.GetItemInfo = function(id)
+            if id == 88930 or tostring(id):find("88930") then
+                return "Серый Меч", "item:88930", 0, 20, 1, "Оружие", "Одноручные мечи", 1, "INVTYPE_WEAPON", ""
+            end
+            return oGII and oGII(id)
+        end
+        assert(AP:CanHeroAbsorb(88930) == false, "39.1f1: Poor (quality==0) item must NOT be absorbable!")
+        _G.GetItemInfo = oGII
+
+        -- Legacy svStats without eqLoc (invKnown == false) should NOT be falsely rejected
+        AP.Data.Items[88931] = nil
+        AttuneParserDB = AttuneParserDB or {}
+        AttuneParserDB.liveStats = AttuneParserDB.liveStats or {}
+        AttuneParserDB.liveStats[88931] = { qual = 3, ilvl = 200, stats = { [7] = 30 } }
+        AP.svStats = AttuneParserDB.liveStats
+        local okLegacy = AP:CanHeroAbsorb(88931)
+        assert(okLegacy == true, "39.1f2: Legacy svStats without eqLoc must not be falsely rejected!")
+    end
+
+    -- 39.1g (AP-25): ResolveGuildAttuneBonus preserves AP.mentorWhere.guildPct when tooltip scan returns 0
+    do
+        local oIG = _G.IsInGuild
+        _G.IsInGuild = function() return true end
+        AP.mentorWhere = AP.mentorWhere or {}
+        AP.mentorWhere.v2 = true
+        AP.mentorWhere.guildPct = 10
+        local eqP = AP:GetEquippedAttuneProgress()
+        assert(eqP and eqP.guildPct == 10 and AP.guildAttuneBonusPct == 10,
+            "39.1g: ResolveGuildAttuneBonus must keep mentorWhere.guildPct=10! got=" .. tostring(eqP and eqP.guildPct) .. " global=" .. tostring(AP.guildAttuneBonusPct))
+        _G.IsInGuild = oIG
+    end
+
+    -- 39.1h (AP-38, AP-39): GetItemOwnedWhere without ownedIndex sees petLootItems; throttled RequestServerSync returns false
+    do
+        AP.petLootItems[55501] = { itemId = 88940, count = 1, sfx = 0, forgeTier = 0 }
+        local ow39, wh39 = AP:GetItemOwnedWhere(88940, 0)
+        assert(ow39 == true and wh39 ~= nil, "39.1h1: GetItemOwnedWhere without ownedIndex must detect AP.petLootItems!")
+        AP.petLootItems[55501] = nil
+        AP:RequestServerSync(true)
+        local rThrot = AP:RequestServerSync(false)
+        assert(rThrot == false, "39.1h2: Immediate non-forced RequestServerSync must return false when throttled!")
+    end
+
+    -- 39.2a (AP-5, AP-20, AP-24): Standalone Instance Explorer handles single-diff raid & AP.InferRuntimeDiffMask
+    do
+        local dm = AP.InferRuntimeDiffMask(999202, 88922, 187, false, 3)
+        assert(type(dm) == "number", "39.2a1: AP.InferRuntimeDiffMask dot call must return number!")
+        AP:OpenUI("explorer")
+        local pf = _G.AttuneParserFrame
+        if pf and pf.OpenInstanceItems then
+            pf:OpenInstanceItems(999201, 4)
+            local exTab = pf.tabFrames and pf.tabFrames.explorer
+            if exTab and exTab._state then
+                assert(exTab._state.selZoneId == 999201, "39.2a2: OpenInstanceItems must select zone 999201!")
+            end
+        end
+    end
+
+    -- 39.2b (AP-6): Clicking Top mode button clears AP._runtimeTopMode and applies new mode
+    do
+        AP._runtimeTopMode = "wednesday"
+        AP:SetSetting("topMode", "new")
+        AP:OpenUI("top")
+        local pf = _G.AttuneParserFrame
+        local topBox = pf and pf.tabFrames and pf.tabFrames.top
+        if topBox and topBox.RefreshData then
+            AP._runtimeTopMode = nil
+            topBox.RefreshData()
+            assert(topBox._activeTopMode == "new", "39.2b: Top tab _activeTopMode must reflect 'new' when _runtimeTopMode cleared! got=" .. tostring(topBox._activeTopMode))
+        end
+    end
+
+    -- 39.3a (AP-14, AP-30): pendingSpentCopper not double-counted when PLAYER_MONEY fires before ASMSG_AH_R
+    do
+        local eng = AP.aucEngine
+        local curMoney = 10000000 -- 1000g
+        local oGM = _G.GetMoney
+        _G.GetMoney = function() return curMoney end
+        eng.pendingBid = { seq = 900999, buyout = 200000, moneyBefore = curMoney, cand = { key = "88950:0", itemId = 88950, name = "ТестЛот", buyout = 200000, gainNowStats = 10 } }
+        eng.pendingSpentCopper = 200000
+        -- Server deducts gold via PLAYER_MONEY BEFORE ASMSG_AH_R arrives:
+        curMoney = 9800000
+        _G._FireEvent("PLAYER_MONEY")
+        assert(eng.pendingSpentCopper == 0, "39.3a1: PLAYER_MONEY must reconcile pendingSpentCopper using moneyBefore! got=" .. tostring(eng.pendingSpentCopper))
+        eng.pendingBid = nil
+
+        -- 39.3a2: Live BLIZZ_BUY OnUpdate tick with GetNumAuctionItems('list') > 0 (catches missing math_min and clamps unreflected)
+        local oAF, oGNAI, oGAII, oGAIL, oPAB = _G.AuctionFrame, _G.GetNumAuctionItems, _G.GetAuctionItemInfo, _G.GetAuctionItemLink, _G.PlaceAuctionBid
+        local placedIdx, placedBo = nil, nil
+        _G.AuctionFrame = { IsShown = function() return true end }
+        _G.GetNumAuctionItems = function(kind) return 2, 2 end
+        _G.GetAuctionItemInfo = function(kind, idx)
+            if idx == 1 then return "ДругойЛот", nil, 1, 2, 1, 0, 0, 0, 100000, 100000, 0, "OtherSeller", nil, "OtherSeller", 0, 0, 99999 end
+            if idx == 2 then return "ТестБлиззЛот", nil, 1, 2, 1, 0, 0, 0, 50000, 50000, 0, "OtherSeller", nil, "OtherSeller", 0, 0, 88951 end
+        end
+        _G.GetAuctionItemLink = function(kind, idx)
+            if idx == 2 then return "|cff1eff00|Hitem:88951:0:0:0:0:0:0:0:80|h[ТестБлиззЛот]|h|r" end
+            return "|cff1eff00|Hitem:99999:0:0:0:0:0:0:0:80|h[ДругойЛот]|h|r"
+        end
+        _G.PlaceAuctionBid = function(kind, idx, bo)
+            placedIdx, placedBo = idx, bo
+            -- Simulate player receiving extra gold simultaneously so moneyAfter > moneyBefore
+            curMoney = curMoney + 100000
+        end
+        local capturedPending = nil
+        local oDCFAdd = DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage
+        if DEFAULT_CHAT_FRAME then
+            DEFAULT_CHAT_FRAME.AddMessage = function(self, msg, ...)
+                if type(msg) == "string" and msg:find("Куплено:", 1, true) then
+                    capturedPending = eng.pendingSpentCopper
+                end
+                if oDCFAdd then return oDCFAdd(self, msg, ...) end
+            end
+        end
+        eng.state = "BLIZZ_BUY"
+        eng.singleMode = true
+        eng.singleTargetMax = 100000
+        eng.waitUntil = 0
+        eng.lastSendAt = 0
+        eng.pendingSpentCopper = 0
+        eng.buyQueue = {}
+        eng.buyPos = 1
+        eng.curItem = { itemId = 88951, name = "ТестБлиззЛот", buyout = 50000, isNew = true, randProp = 0, gainNowStats = 5, dedupKey = "88951:0", auctionIndex = 1 }
+        _G._TIME = _G._TIME + 5
+        for _, fr in ipairs(_G._FRAMES) do
+            if fr._scripts and fr._scripts.OnUpdate then
+                pcall(fr._scripts.OnUpdate, fr, 0.2)
+            end
+        end
+        if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME.AddMessage = oDCFAdd end
+        assert(placedIdx == 2 and placedBo == 50000, "39.3a2: BLIZZ_BUY must rescan list and bid on live index 2! got idx=" .. tostring(placedIdx) .. " bo=" .. tostring(placedBo))
+        assert(capturedPending == 50000, "39.3a3: unreflected pendingSpentCopper must be clamped to <= bestBo (50000)! got=" .. tostring(capturedPending))
+        eng.state = "IDLE"
+        eng.singleMode = false
+        eng.curItem = nil
+        eng.pendingSpentCopper = 0
+        _G.AuctionFrame, _G.GetNumAuctionItems, _G.GetAuctionItemInfo, _G.GetAuctionItemLink, _G.PlaceAuctionBid = oAF, oGNAI, oGAII, oGAIL, oPAB
+        _G.GetMoney = oGM
+    end
+
+    -- 39.3b (AP-15): RunItemBankAutoEquip compares Bag vs IB strictly within the SAME slot
+    do
+        local SS = AP.serverSync
+        local oGII, oGIL, oGCNS, oGCIL, oGCII, oPCI, oCHI, oECI, oCC =
+            _G.GetItemInfo, _G.GetInventoryItemLink, _G.GetContainerNumSlots, _G.GetContainerItemLink,
+            _G.GetContainerItemInfo, _G.PickupContainerItem, _G.CursorHasItem, _G.EquipCursorItem, _G.ClearCursor
+        local oCAIS = _G.CustomAttuneItemStatus
+        _G.CustomAttuneItemStatus = function(eid)
+            if eid == 88960 or eid == 88961 or eid == 88962 then return false, false, 0, true end
+            return true, true, 100, true
+        end
+        -- 88960 = Head ilvl 264 (IB), 88961 = Head ilvl 200 (Bag), 88962 = Chest ilvl 180 (Bag)
+        AP.Data.Items[88960] = "4|4|4|1|264|80|1000|1|0|999202|-1|1|7:90|ШлемИБ"
+        AP.Data.Items[88961] = "4|4|4|1|200|80|1000|1|0|999202|-1|1|7:50|ШлемСумка"
+        AP.Data.Items[88962] = "4|4|4|5|180|80|1000|1|0|999202|-1|1|7:40|ГрудьСумка"
+        _G.GetItemInfo = function(id)
+            local s = tostring(id or "")
+            if id == 88960 or s:find("88960") then return "ШлемИБ", "item:88960", 4, 264, 80, "Доспехи", "Латы", 1, "INVTYPE_HEAD", "" end
+            if id == 88961 or s:find("88961") then return "ШлемСумка", "item:88961", 4, 200, 80, "Доспехи", "Латы", 1, "INVTYPE_HEAD", "" end
+            if id == 88962 or s:find("88962") then return "ГрудьСумка", "item:88962", 4, 180, 80, "Доспехи", "Латы", 1, "INVTYPE_CHEST", "" end
+            return oGII and oGII(id)
+        end
+        _G.GetInventoryItemLink = function() return nil end
+        local bags39 = { [0] = { [1] = "item:88961:0:0:0:0:0:0:0:80", [2] = "item:88962:0:0:0:0:0:0:0:80" } }
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 16 or 0 end
+        _G.GetContainerItemLink = function(b, s) return bags39[b] and bags39[b][s] end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+        local picked39 = nil
+        _G.ClearCursor = function() picked39 = nil end
+        _G.PickupContainerItem = function(b, s) picked39 = bags39[b] and bags39[b][s] end
+        _G.CursorHasItem = function() return picked39 ~= nil end
+        _G.EquipCursorItem = function() picked39 = nil end
+        -- Load Head 88960 into IB
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "1\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_ITEM", "77701:88960:0:0:0:0:0:0:0:49:100:50:1", "WHISPER", "TestHero")
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DONE", "", "WHISPER", "TestHero")
+        _G._IN_COMBAT = false
+        _G._TIME = (_G._TIME or 100) + 10
+        AP:SetSetting("ibEquipFromBags", true)
+        AP:SetSetting("ibEquipOrder", "worst")
+        local okW, rW, cW = AP:RunItemBankAutoEquip(true)
+        assert(okW == true and rW == "equipped_bag" and cW and cW.entry == 88961,
+            "39.3b1: worst-first on Head must compare Head Bag (200) vs Head IB (264) and equip 88961! got=" .. tostring(cW and cW.entry) .. " (" .. tostring(rW) .. ")")
+        -- Now test best-first: Head IB (264) must beat Head Bag (200)!
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tequip", "WHISPER", "TestHero")
+        _G._TIME = _G._TIME + 5
+        AP:SetSetting("ibEquipOrder", "best")
+        local okB, rB, cB = AP:RunItemBankAutoEquip(true)
+        assert(okB == true and cB and cB.entry == 88960,
+            "39.3b2: best-first on Head must pick Head IB (264) over Head Bag (200)! got=" .. tostring(cB and cB.entry) .. " (" .. tostring(rB) .. ")")
+        -- Reverse worst-first (Bag ilvl 264 vs IB ilvl 200): must pick IB (200), catching IsBagPreferredOverIB ternary bug!
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tequip", "WHISPER", "TestHero")
+        bags39[0][1] = "item:88960:0:0:0:0:0:0:0:80"
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "1\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_ITEM", "77702:88961:0:0:0:0:0:0:0:49:100:50:1", "WHISPER", "TestHero")
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DONE", "", "WHISPER", "TestHero")
+        _G._TIME = _G._TIME + 5
+        AP:SetSetting("ibEquipOrder", "worst")
+        local okWR, rWR, cWR = AP:RunItemBankAutoEquip(true)
+        assert(okWR == true and rWR == "equipped" and cWR and cWR.entry == 88961,
+            "39.3b3: worst-first with Head Bag (264) vs Head IB (200) must pick IB (200)! got=" .. tostring(cWR and cWR.entry) .. " (" .. tostring(rWR) .. ")")
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tequip", "WHISPER", "TestHero")
+        _G.GetItemInfo, _G.GetInventoryItemLink, _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo =
+            oGII, oGIL, oGCNS, oGCIL, oGCII
+        _G.PickupContainerItem, _G.CursorHasItem, _G.EquipCursorItem, _G.ClearCursor = oPCI, oCHI, oECI, oCC
+        _G.CustomAttuneItemStatus = oCAIS
+    end
+
+    -- 39.3c (AP-19): Mor'Kel unowned piece with doneTier==2 must still include base purchase cost (tier 0) + upgrades (2,3)
+    do
+        local oCAP = _G.CustomAttuneProgress
+        local mkProg0 = AP:GetMorKelSetsProgress({ classFilter = "ALL" })
+        local sampleItem = mkProg0.groups and mkProg0.groups[1] and mkProg0.groups[1].items and mkProg0.groups[1].items[1]
+        if sampleItem and sampleItem.eid then
+            local sampleEid = sampleItem.eid
+            _G.CustomAttuneProgress = function(eid)
+                if eid == sampleEid then return 2, nil, 0, 0 end -- doneTier == 2 (Legendary), NOT Titanic (3)
+                return oCAP and oCAP(eid) or -1, nil, 0, 0
+            end
+            AP:InvalidateItemStatus(sampleEid)
+            -- Case 1: NOT owned anywhere -> must require tiers {0, 2, 3} (apsLeft == 3)
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "1\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DONE", "", "WHISPER", "TestHero")
+            local pUnowned = AP:GetMorKelSetsProgress({ classFilter = "ALL" })
+            local itUn = pUnowned.groups[1].items[1]
+            -- Case 2: Owned in ItemBank at forge=2 -> only needs tier 3 (apsLeft == 1)
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "1\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_ITEM", "77755:" .. sampleEid .. ":0:0:0:0:0:2:0:49:100:50:1", "WHISPER", "TestHero")
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DONE", "", "WHISPER", "TestHero")
+            local pOwned = AP:GetMorKelSetsProgress({ classFilter = "ALL" })
+            local itOwn = pOwned.groups[1].items[1]
+            assert(itUn and itUn.doneTier == 2 and itUn.apsLeft == 3 and itOwn and itOwn.apsLeft == 1,
+                "39.3c: Unowned Mor'Kel piece with doneTier=2 must need 3 steps (buy + 2 + 3), owned(f=2) only 1! doneTier=" .. tostring(itUn and itUn.doneTier) .. " unowned=" .. tostring(itUn and itUn.apsLeft) .. " owned=" .. tostring(itOwn and itOwn.apsLeft))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "1\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DONE", "", "WHISPER", "TestHero")
+            AP:InvalidateItemStatus(sampleEid)
+        end
+        _G.CustomAttuneProgress = oCAP
+    end
+
+    -- 39.3d (AP-3, AP-11): Valdris ASMSG_IPROG_RESULT st==26 marks vp.skipItem + copies refund lock to eq:invSlot
+    do
+        local vp = AP.serverSync.valdris
+        vp.running = true
+        vp.skip = {}
+        vp.skipItem = {}
+        vp.refundBlocked = {}
+        vp.inFlightDo = { key = "0:3", entry = 88970, sfx = 0, from = 1, to = 2, bag = 0, slot = 3, name = "ТестВещь", link = "item:88970:0:0:0:0:0:0:0:80" }
+        vp.activeEquippedRestore = { invSlot = 5, entry = 88970, sfx = 0, bag = 0, slot = 3 }
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "26:0:3:88970:1:2:0\tСрок возврата", "WHISPER", "TestHero")
+        assert(vp.skipItem["88970:0:1"] == 26,
+            "39.3d1: ASMSG_IPROG_RESULT st==26 must mark vp.skipItem['88970:0:1']=26 to stop unequip loop! got=" .. tostring(vp.skipItem["88970:0:1"]))
+        assert(vp.refundBlocked["eq:5"] ~= nil,
+            "39.3d2: ASMSG_IPROG_RESULT st==26 must also mark eq:5 refund lock for activeEquippedRestore!")
+        vp.running = false
+        vp.inFlightDo = nil
+        vp.activeEquippedRestore = nil
+    end
+
+    -- 39.3e (AP-34): forgeMapLoaded==true prevents AP.forgeByEntry[eid] from leaking onto an un-forged slot
+    do
+        AP.forgeMapLoaded = true
+        AP.forgeEquip = {}
+        AP.forgeByEntry = { [88975] = 3 }
+        local oGIL = _G.GetInventoryItemLink
+        _G.GetInventoryItemLink = function(_, s) return (s == 11) and "item:88975:0:0:0:0:0:0:0:80" or nil end
+        -- Refreshing forgeEquip[11] = nil means slot 11 has forge 0; AP:GetOwnedUpgradeCandidates should see forge=0, not 3
+        local oGII = _G.GetItemInfo
+        _G.GetItemInfo = function(id)
+            if id == 88975 or tostring(id):find("88975") then return "ТестКольцо", "item:88975", 4, 245, 80, "Доспехи", "Разное", 1, "INVTYPE_FINGER", "" end
+            return oGII and oGII(id)
+        end
+        local oCAIS = _G.CustomAttuneItemStatus
+        _G.CustomAttuneItemStatus = function(eid, forge)
+            if eid == 88975 and (forge or 0) == 0 then return true, false, 100, true end
+            return false, false, 0, true
+        end
+        AP.serverAbsorbedItems[88975] = true -- doneTier == 0 (Normal already absorbed)
+        AP:InvalidateItemStatus(88975)
+        local upgsNo = AP:GetOwnedUpgradeCandidates(nil, false)
+        for _, u in ipairs(upgsNo or {}) do
+            assert(not (u.itemId == 88975 and u.where == "equip"),
+                "39.3e1: With forgeMapLoaded==true, un-forged slot must NOT leak forgeByEntry=3 into ready upgrades!")
+        end
+        local upgsAll = AP:GetOwnedUpgradeCandidates(nil, true)
+        local found39e = nil
+        for _, u in ipairs(upgsAll or {}) do
+            if u.itemId == 88975 and u.where == "equip" then found39e = u; break end
+        end
+        assert(found39e and found39e.instanceTier == 0,
+            "39.3e2: With forgeMapLoaded==true, un-forged equipped slot must report instanceTier=0, not leaked forgeByEntry=3! got=" .. tostring(found39e and found39e.instanceTier))
+        AP.serverAbsorbedItems[88975] = nil
+        AP.forgeByEntry[88975] = nil
+        _G.GetInventoryItemLink, _G.GetItemInfo, _G.CustomAttuneItemStatus = oGIL, oGII, oCAIS
+    end
+    ''')
+
+    if include_talorian:
+        lua.execute(r'''
+        local TTP = TalorianTP
+        local sc = TTP.serverCtrl
+        _G._FireEvent("ADDON_LOADED", "TalorianTP")
+        _G._FireEvent("PLAYER_LOGIN")
+
+        -- 39.4a (TTP-1): UISpecialFrames strips TalorianMainFrame in combat & restores on PLAYER_REGEN_ENABLED; CloseUI/OpenUI defer cleanly
+        do
+            local oICL = _G.InCombatLockdown
+            _G.InCombatLockdown = function() return false end
+            TTP:OpenUI(1)
+            local function hasMainSpecial()
+                for _, nm in ipairs(_G.UISpecialFrames or {}) do
+                    if nm == "TalorianMainFrame" then return true end
+                end
+                return false
+            end
+            assert(hasMainSpecial() == true, "39.4a1: TalorianMainFrame must be in UISpecialFrames out of combat!")
+            _G.InCombatLockdown = function() return true end
+            _G._FireEvent("PLAYER_REGEN_DISABLED")
+            assert(hasMainSpecial() == false, "39.4a2: PLAYER_REGEN_DISABLED must strip TalorianMainFrame from UISpecialFrames!")
+            assert(TTP:CloseUI() == false and TTP._pendingCloseUI == true, "39.4a3: CloseUI in combat must defer via _pendingCloseUI!")
+            _G.InCombatLockdown = function() return false end
+            _G._FireEvent("PLAYER_REGEN_ENABLED")
+            assert(hasMainSpecial() == true, "39.4a4: PLAYER_REGEN_ENABLED must restore TalorianMainFrame in UISpecialFrames!")
+            assert(not _G.TalorianMainFrame:IsShown(), "39.4a5: PLAYER_REGEN_ENABLED must flush deferred _pendingCloseUI!")
+            -- Now test deferred OpenUI in combat
+            _G.InCombatLockdown = function() return true end
+            TTP:OpenUI(2)
+            assert(TTP._pendingOpenUI == 2 and not _G.TalorianMainFrame:IsShown(), "39.4a6: OpenUI in combat must defer via _pendingOpenUI!")
+            _G.InCombatLockdown = function() return false end
+            _G._FireEvent("PLAYER_REGEN_ENABLED")
+            assert(_G.TalorianMainFrame:IsShown(), "39.4a7: PLAYER_REGEN_ENABLED must flush deferred _pendingOpenUI!")
+            TTP:CloseUI()
+            _G.InCombatLockdown = oICL
+        end
+
+        -- 39.4b (TTP-4): IsInstanceLocked must NOT bleed "Око Вечности" <-> "Око" or "Нексус" <-> "Окулус"
+        do
+            local oGNSI, oGSII = _G.GetNumSavedInstances, _G.GetSavedInstanceInfo
+            _G.GetNumSavedInstances = function() return 2 end
+            _G.GetSavedInstanceInfo = function(i)
+                if i == 1 then return "Око Вечности", 1, 3600, 1, true, false, 0, true, 10, "10 об" end
+                if i == 2 then return "Нексус", 2, 3600, 2, true, false, 0, false, 5, "Гер" end
+            end
+            TTP.RefreshRaidLocks()
+            assert(TTP.IsInstanceLocked("Око Вечности", 1, true, "WotLK") == true, "39.4b1: Око Вечности must be locked!")
+            assert(TTP.IsInstanceLocked("Око", nil, true, "TBC", { "Крепость Бурь", "The Eye" }) == false,
+                "39.4b2: Око Вечности lock must NOT bleed into TBC 'Око' (Tempest Keep)!")
+            assert(TTP.IsInstanceLocked("Окулус", 2, false, "WotLK") == false,
+                "39.4b3: Нексус lock must NOT bleed into Окулус!")
+            _G.GetNumSavedInstances, _G.GetSavedInstanceInfo = oGNSI, oGSII
+        end
+
+        -- 39.4c (TTP-7): ToggleRetinueCompanion(2) when Kladbosha is out & Talorian is NOT out must NOT mark manualDismissed[2]
+        do
+            local oGNC, oGCI, oCC = _G.GetNumCompanions, _G.GetCompanionInfo, _G.CallCompanion
+            _G.GetNumCompanions = function() return 2 end
+            _G.GetCompanionInfo = function(kind, idx)
+                if idx == 1 then return 500031, "Талориан", 91200, "", 0 end
+                if idx == 2 then return 500032, "Кладбоша", 92026, "", 1 end
+            end
+            _G.CallCompanion = function() end
+            TTP._comp.critterCache = nil
+            TTP._comp.manualDismissed = {}
+            sc.ret.loaded = true; sc.ret.hasNear = true; sc.ret.near = { [2] = false, [3] = true }
+            local okT = TTP.ToggleRetinueCompanion(2)
+            assert(okT == true and TTP._comp.manualDismissed[2] == nil,
+                "39.4c: ToggleRetinueCompanion(2) when Talorian is NOT out must not mark manualDismissed[2]!")
+            _G.GetNumCompanions, _G.GetCompanionInfo, _G.CallCompanion = oGNC, oGCI, oCC
+        end
+
+        -- 39.4d (TTP-8): IsCompanionReadyToCall checks FeignDeath, Falling, Food/Shadowmeld, enable==0; UI_ERROR_MESSAGE exponential backoff
+        do
+            local oFD, oFall, oUB, oGCC = _G.UnitIsFeignDeath, _G.IsFalling, _G.UnitBuff, _G.GetCompanionCooldown
+            _G.UnitIsFeignDeath = function() return true end
+            assert(TTP.IsCompanionReadyToCall(1, 91200) == false, "39.4d1: FeignDeath must block companion summon!")
+            _G.UnitIsFeignDeath = function() return false end
+            _G.IsFalling = function() return true end
+            assert(TTP.IsCompanionReadyToCall(1, 91200) == false, "39.4d2: IsFalling must block companion summon!")
+            _G.IsFalling = function() return false end
+            _G.UnitBuff = function(_, idx) if idx == 1 then return "Еда", nil, nil, nil, nil, nil, nil, nil, nil, nil, 430 end end
+            assert(TTP.IsCompanionReadyToCall(1, 91200) == false, "39.4d3: Food buff must block companion summon!")
+            _G.UnitBuff = function() return nil end
+            _G.GetCompanionCooldown = function() return 0, 0, 0 end
+            assert(TTP.IsCompanionReadyToCall(1, 91200) == false, "39.4d4: GetCompanionCooldown enable==0 must block summon!")
+            _G.UnitIsFeignDeath, _G.IsFalling, _G.UnitBuff, _G.GetCompanionCooldown = oFD, oFall, oUB, oGCC
+
+            -- Exponential backoff on UI_ERROR_MESSAGE within 1.4s
+            local baseT = _G._TIME or 500
+            TTP._comp.errorStreak = 0
+            TTP._comp.errorBackoffUntil = 0
+            TTP._comp.lastCalledAt = baseT
+            _G._TIME = baseT + 1.2
+            _G._FireEvent("UI_ERROR_MESSAGE", "Нельзя сделать это сейчас")
+            assert(TTP._comp.errorStreak == 1 and math.abs(TTP._comp.errorBackoffUntil - (_G._TIME + 15.0)) < 0.01,
+                "39.4d5: 1st UI_ERROR_MESSAGE within 1.5s must set 15s backoff!")
+            TTP._comp.lastCalledAt = _G._TIME
+            _G._TIME = _G._TIME + 0.5
+            _G._FireEvent("UI_ERROR_MESSAGE", "Нельзя сделать это сейчас")
+            assert(TTP._comp.errorStreak == 2 and math.abs(TTP._comp.errorBackoffUntil - (_G._TIME + 60.0)) < 0.01,
+                "39.4d6: 2nd UI_ERROR_MESSAGE must set 60s backoff!")
+            TTP._comp.lastCalledAt = _G._TIME
+            _G._TIME = _G._TIME + 0.5
+            _G._FireEvent("UI_ERROR_MESSAGE", "Нельзя сделать это сейчас")
+            assert(TTP._comp.errorStreak == 3 and math.abs(TTP._comp.errorBackoffUntil - (_G._TIME + 600.0)) < 0.01,
+                "39.4d7: 3rd UI_ERROR_MESSAGE must set 600s backoff!")
+        end
+
+        -- 39.4e (TTP-9): 3-letter Russian name "Аня" -> "Спутник Ани" + ASMSG_COMPNAME updates customTalorianName & macro
+        do
+            local oUN, oUE, oUIP, oUG, oSRT, oGRT = _G.UnitName, _G.UnitExists, _G.UnitIsPlayer, _G.UnitGUID, _G.SetRaidTarget, _G.GetRaidTargetIndex
+            _G.UnitName = function(u) return (u == "player") and "Аня" or ((u == "target") and "Талориан" or (oUN and oUN(u))) end
+            _G.UnitExists = function(u) return u == "target" end
+            _G.UnitIsPlayer = function() return false end
+            _G.UnitGUID = function(u) return u == "target" and "0xF13007A13F000001" or "0x0000000000000001" end
+            local tip = _G.TalorianUnitScanTooltip or CreateFrame("GameTooltip", "TalorianUnitScanTooltip", UIParent, "GameTooltipTemplate")
+            tip.SetUnit = function(self)
+                _G.TalorianUnitScanTooltipTextLeft2 = { GetText = function() return "<Спутник Ани>" end }
+                self._nl = 2
+            end
+            tip.NumLines = function(self) return self._nl or 0 end
+            local marked39 = false
+            _G.GetRaidTargetIndex = function() return nil end
+            _G.SetRaidTarget = function(u, m) if u == "target" and m == 3 then marked39 = true end end
+            TalorianTP_CheckAndMark(false)
+            assert(marked39 == true, "39.4e1: 3-letter Russian name 'Аня' must match '<Спутник Ани>'!")
+            _G.UnitName, _G.UnitExists, _G.UnitIsPlayer, _G.UnitGUID, _G.SetRaidTarget, _G.GetRaidTargetIndex = oUN, oUE, oUIP, oUG, oSRT, oGRT
+
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_COMPNAME", "OK\t500031\tВерныйДруг", "WHISPER", "TestHero")
+            assert(TalorianTP_DB.customTalorianName == "ВерныйДруг", "39.4e2: ASMSG_COMPNAME must save customTalorianName!")
+            local sec = TalorianTP_EnsureSecureExecButton()
+            local mac = sec and sec:GetAttribute("macrotext") or ""
+            assert(mac:find("/targetexact [nocombat] ВерныйДруг", 1, true), "39.4e3: Secure macro must target renamed customTalorianName! got=" .. tostring(mac))
+            TalorianTP_DB.customTalorianName = nil
+        end
+
+        -- 39.4f (TTP-10): All-zero ASMSG_NECK_INFO before ASMSG_PARAGON_DATA_RESPONSE must NOT explode ratePerHr
+        do
+            sc.neck = { level = 0, xp = 0, nextXP = 0, maxLvl = 1000, bonusPct = 0, sessionStart = 0, gainedXP = 0, prevAbs = nil, ratePerHr = 0, etaSec = 0, isParagonHT = false }
+            local oSD = _G.serverData
+            _G.serverData = nil
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_NECK_INFO", "0:0:0:0:0", "WHISPER", "TestHero")
+            assert(sc.neck.sessionStart == 0, "39.4f1: All-zero ASMSG_NECK_INFO must be ignored!")
+            _G._TIME = (_G._TIME or 600) + 0.5
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PARAGON_DATA_RESPONSE", "level:120;experience:5000;expMax:100000", "WHISPER", "TestHero")
+            assert(sc.neck.level == 120 and sc.neck.gainedXP == 0 and sc.neck.ratePerHr == 0,
+                "39.4f2: First Paragon packet must start baseline at level 120 with 0 gainedXP! rate=" .. tostring(sc.neck.ratePerHr))
+            _G.serverData = oSD
+        end
+
+        -- 39.4g (TTP-11): Trailing ASMSG_PRIMEMTR within 3s after PLAYER_REGEN_ENABLED keeps encounter totalDmg
+        do
+            local oUG = _G.UnitGUID
+            _G.UnitGUID = function() return "0x0000000000001234" end
+            _G._TIME = (_G._TIME or 700) + 10
+            _G._FireEvent("PLAYER_REGEN_DISABLED")
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PRIMEMTR", "0x0000000000001234\t0\t10000", "WHISPER", "TestHero")
+            _G._TIME = _G._TIME + 2.0
+            _G._FireEvent("PLAYER_REGEN_ENABLED")
+            _G._TIME = _G._TIME + 1.2
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PRIMEMTR", "0x0000000000001234\t0\t2500", "WHISPER", "TestHero")
+            assert(sc.mtr.totalDmg == 12500, "39.4g: Trailing ASMSG_PRIMEMTR 1.2s post-combat must accumulate (12500), not reset! got=" .. tostring(sc.mtr.totalDmg))
+            _G.UnitGUID = oUG
+        end
+
+        -- 39.4h (TTP-12): Auto-Pepe merchant per-char restore, merchantOpen flag, wasOff==false preservation & reload safety
+        do
+            _G.PrimePepe = nil
+            local db = TalorianTP_DB.serverCtrl
+            db.autoPepeMerchant = true
+            sc.pepe.mask = 65535
+            sc.pepe.slots = 3
+            sc.pepe.cur = 2
+            sc.pepe.sel = 14 -- original travel perks
+            sc.pepe.lastMerchSwap = nil
+            sc.pepe.lastMerchWasOff = nil
+            sc.pepe.merchantOpen = false
+            _G._FireEvent("MERCHANT_SHOW")
+            local ck = db._charKey
+            assert(sc.pepe.merchantOpen == true and db.pendingMerchRestoreByChar[ck] and db.pendingMerchRestoreByChar[ck].mask == 14 and db.pendingMerchRestoreByChar[ck].wasOff == false,
+                "39.4h1: MERCHANT_SHOW must store per-char pendingMerchRestoreByChar with mask=14, wasOff=false!")
+            -- ASMSG_PEPE_STATE while merchantOpen==true (even if MerchantFrame is nil/hidden!) must NOT prematurely restore!
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PEPE_STATE", "2 65535 16 3", "WHISPER", "TestHero")
+            assert(sc.pepe.lastMerchSwap == 14, "39.4h2: ASMSG_PEPE_STATE must NOT restore while merchantOpen==true!")
+            -- Simulate /reload while still at merchant (lastMerchSwap cleared, pendingMerchRestoreByChar[ck] survives with mask=14)
+            sc.pepe.lastMerchSwap = nil
+            sc.pepe.sel = 16 -- currently wearing merchant perks
+            _G._FireEvent("MERCHANT_SHOW")
+            assert(sc.pepe.lastMerchSwap == 14, "39.4h3: Re-opening merchant after /reload must preserve original mask=14 instead of overwriting with 16!")
+            -- Make sure lastMerchWasOff==false does NOT fall through to pend.wasOff==true
+            db.pendingMerchRestoreByChar[ck].wasOff = true
+            sc.pepe.lastMerchWasOff = false
+            _G._FireEvent("MERCHANT_CLOSED")
+            assert(sc.pepe.merchantOpen == false and sc.pepe.cur == 2 and sc.pepe.sel == 14,
+                "39.4h4: MERCHANT_CLOSED must restore mask=14 and keep Pepe summoned when lastMerchWasOff==false! cur=" .. tostring(sc.pepe.cur) .. " sel=" .. tostring(sc.pepe.sel))
+            db.autoPepeMerchant = false
+        end
+
+        -- 39.4i (TTP-15, TTP-16, TTP-17): 0-copper deposit rejected, AoE loot false+CVar1 toggles to true, Mythic solo-only + PLAYER_DIFFICULTY_CHANGED
+        do
+            local oGM = _G.GetMoney
+            _G.GetMoney = function() return 0 end
+            sc.gv.lastOpAt = 0
+            local okDep0 = sc:GoldVaultTransfer("dep", 10000)
+            assert(okDep0 == false, "39.4i1: GoldVaultTransfer('dep', 10000) must fail when GetMoney()==0!")
+            _G.GetMoney = oGM
+
+            local oGCV = _G.GetCVar
+            local sentAoE = nil
+            local oSAM = _G.SendAddonMessage
+            _G.SendAddonMessage = function(p, b, ...)
+                if p == "ACMSG_AOE_LOOT_TOGGLE" then sentAoE = b end
+                return oSAM and oSAM(p, b, ...)
+            end
+            _G.GetCVar = function(k) return (k == "aoeLootEnabled") and "1" or (oGCV and oGCV(k)) end
+            sc.dung.aoeLoot = false
+            sc:ToggleAoELoot()
+            assert(sc.dung.aoeLoot == true and sentAoE == "1",
+                "39.4i2: ToggleAoELoot from aoeLoot=false with CVar='1' must toggle to true and send '1'! got=" .. tostring(sentAoE))
+            _G.GetCVar, _G.SendAddonMessage = oGCV, oSAM
+
+            local oGNP, oGNR, oGDD = _G.GetNumPartyMembers, _G.GetNumRaidMembers, _G.GetDungeonDifficulty
+            sc.dung.mythic = false
+            _G.GetNumRaidMembers = function() return 0 end
+            _G.GetNumPartyMembers = function() return 1 end
+            assert(sc:ToggleMythic() == false and sc.dung.mythic == false,
+                "39.4i3: ToggleMythic must reject enabling Mythic while in a party (solo-only)!")
+            _G.GetDungeonDifficulty = function() return 3 end
+            _G._FireEvent("PLAYER_DIFFICULTY_CHANGED")
+            assert(sc.dung.mythic == true, "39.4i4: PLAYER_DIFFICULTY_CHANGED must sync SC.dung.mythic from GetDungeonDifficulty()!")
+            _G.GetNumPartyMembers, _G.GetNumRaidMembers, _G.GetDungeonDifficulty = oGNP, oGNR, oGDD
+        end
+        ''')
+
+    print(f"SUITE 39 POST-RELEASE AUDIT BUGFIXES: PASSED (include_talorian={include_talorian})")
+
+
+def run_suite_40_full_module_audit_tests(include_talorian=True):
+    """Suite 40: Regression tests for the full 13-module gemini_decide audit fixes."""
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(WOW_SHIM)
+    files = [*ap_toc_rels()]
+    if include_talorian:
+        files.extend(ttp_toc_rels(skip_data=True))
+    for rel in files:
+        p = resolve_addon_path(rel)
+        with open(p, "r", encoding="utf-8") as fh:
+            lua.execute(fh.read())
+
+    lua.execute(r'''
+    local AP = AttuneParser
+    _G._FireEvent("ADDON_LOADED", "AttuneParser")
+    _G._FireEvent("PLAYER_LOGIN")
+
+    -- 40.1: Skin idempotency (StyleInput, WireEditBox, AttachScroll delta==0)
+    do
+        local PS = AP.Skin
+        local wrap = CreateFrame("Frame", nil, UIParent)
+        PS.StyleInput(wrap)
+        local bg1 = wrap._psInBg
+        PS.StyleInput(wrap)
+        assert(wrap._psInBg == bg1, "40.1a: StyleInput called twice must not recreate _psInBg!")
+
+        local eb = CreateFrame("EditBox", nil, wrap)
+        local focusCalls = 0
+        eb:HookScript("OnEditFocusGained", function() focusCalls = focusCalls + 1 end)
+        PS.WireEditBox(eb, wrap)
+        PS.WireEditBox(eb, wrap)
+        assert(eb._psFocusHooked == true, "40.1b: WireEditBox must set _psFocusHooked guard!")
+
+        local scHost = CreateFrame("Frame", nil, UIParent)
+        scHost:SetSize(200, 120)
+        local sf = PS.AttachScroll(scHost, 120, 24, 5, function() end)
+        sf:SetTotal(20)
+        sf.offset = 5
+        assert(sf and sf._scripts and sf._scripts.OnMouseWheel, "40.1c: AttachScroll must wire OnMouseWheel")
+        sf._scripts.OnMouseWheel(sf, 0)
+        assert(sf.offset == 5, "40.1d: OnMouseWheel with delta==0 must not shift offset! got=" .. tostring(sf.offset))
+        sf._scripts.OnMouseWheel(sf, -1)
+        assert(sf.offset > 5, "40.1e: OnMouseWheel delta=-1 must advance offset! got=" .. tostring(sf.offset))
+    end
+
+    -- 40.2: Integrations OpenEncounterJournal & ToggleEncounterJournal combat guard
+    do
+        local oICL = _G.InCombatLockdown
+        local oLoad = _G.EncounterJournal_LoadUI
+        local oToggle = _G.ToggleEncounterJournal
+        local called = 0
+        _G.InCombatLockdown = function() return true end
+        _G.EncounterJournal_LoadUI = function() called = called + 1 end
+        _G.ToggleEncounterJournal = function() called = called + 1 end
+        assert(AP:OpenEncounterJournal(4812) == false, "40.2a: OpenEncounterJournal must refuse in combat!")
+        assert(AP:ToggleEncounterJournal() == false, "40.2b: ToggleEncounterJournal must refuse in combat!")
+        assert(called == 0, "40.2c: EJ Blizzard UI functions must not be called in combat! called=" .. tostring(called))
+        _G.InCombatLockdown, _G.EncounterJournal_LoadUI, _G.ToggleEncounterJournal = oICL, oLoad, oToggle
+    end
+
+    -- 40.3: ServerSync SetAutoAbsorbGroupBit / SetAutoAbsorbQualBit safe when AP.autoSwap == nil
+    do
+        local prevSwap = AP.autoSwap
+        AP.autoSwap = nil
+        local ok1 = pcall(function() AP:SetAutoAbsorbGroupBit(1, true) end)
+        local ok2 = pcall(function() AP:SetAutoAbsorbQualBit(2, true) end)
+        assert(ok1 and ok2 and type(AP.autoSwap) == "table",
+            "40.3a: SetAutoAbsorbGroupBit/QualBit must not crash when AP.autoSwap is nil!")
+        AP.autoSwap = prevSwap
+    end
+
+    -- 40.4: AttuneParser Core ParseItemRecord string eid coercion & sid=1/1000 exclusion + HasBitMask(m, 0)
+    do
+        assert(AP.HasBitMask(255, 0) == false, "40.4a: HasBitMask(mask, 0) must return false!")
+        assert(AP.ParseItemRecord("not_a_number") == nil, "40.4b: ParseItemRecord non-numeric eid must return nil!")
+        AP.Data.Items[999401] = "2|7|13|4|251|80|0|1|1|4812|-1|0|1:500,4:60,7:40,1000:250|AuditTestBlade"
+        AP._mem.itemMetaCache[999401] = nil
+        local rec = AP.ParseItemRecord("999401")
+        assert(rec and rec.id == 999401 and rec.coreSum == 100,
+            "40.4c: ParseItemRecord('999401') must coerce eid and exclude sid=1/1000 from coreSum (expected 100)! got=" .. tostring(rec and rec.coreSum))
+        AP.Data.Items[999401] = nil
+        AP._mem.itemMetaCache[999401] = nil
+    end
+
+    -- 40.5: Valdris PickBagItemForValdris combat lockdown guard
+    do
+        local oICL, oPCI = _G.InCombatLockdown, _G.PickupContainerItem
+        local picked = 0
+        _G.InCombatLockdown = function() return true end
+        _G.PickupContainerItem = function() picked = picked + 1 end
+        local okV, msgV = AP:PickBagItemForValdris(0, 1)
+        assert(okV == false and picked == 0, "40.5a: PickBagItemForValdris must refuse in combat without PickupContainerItem!")
+        _G.InCombatLockdown, _G.PickupContainerItem = oICL, oPCI
+    end
+
+    -- 40.6: AttuneParser_UI minimap button OnHide resets drag state & OnUpdate
+    do
+        local mm = _G.AttuneParserMinimapButton
+        assert(mm and mm._scripts and mm._scripts.OnDragStart and mm._scripts.OnHide,
+            "40.6a: AttuneParserMinimapButton must have OnDragStart and OnHide scripts!")
+        mm._scripts.OnDragStart(mm)
+        assert(mm._scripts.OnUpdate ~= nil, "40.6b: OnDragStart must enable drag OnUpdate")
+        mm._scripts.OnHide(mm)
+        assert(mm._scripts.OnUpdate == nil,
+            "40.6c: OnHide must clear OnUpdate to prevent stuck drag!")
+        if _G.AttuneParserFrame then _G.AttuneParserFrame:Hide() end
+        mm._scripts.OnClick(mm, "LeftButton")
+        assert(_G.AttuneParserFrame and _G.AttuneParserFrame:IsShown(),
+            "40.6d: OnHide must reset upvalue isDragging so subsequent LeftButton click opens UI!")
+    end
+
+    -- 40.8a (Post-cleanliness): AP.IsCombatLocked() vs AP.IsInCombat() during PLAYER_REGEN_ENABLED 1-frame settle & PS.BD_* constants
+    do
+        assert(type(AP.Skin.BD_SOLID_1) == "table" and type(AP.Skin.BD_FILL) == "table" and type(AP.Skin.BD_EDGE_1) == "table",
+            "40.8a1: AP.Skin must export reusable BD_SOLID_1/BD_FILL/BD_EDGE_1 backdrop constants!")
+        local oICL, oUAC = _G.InCombatLockdown, _G.UnitAffectingCombat
+        _G.InCombatLockdown = function() return false end
+        _G.UnitAffectingCombat = function() return true end
+        assert(AP.IsCombatLocked() == false and AP.IsInCombat() == true,
+            "40.8a2: When InCombatLockdown()=false & UnitAffectingCombat()=true, IsCombatLocked must be false while IsInCombat is true!")
+        assert(AP:RequestServerSync(true) == true,
+            "40.8a3: RequestServerSync must not block on PLAYER_REGEN_ENABLED when only UnitAffectingCombat is still settling!")
+        _G.InCombatLockdown, _G.UnitAffectingCombat = oICL, oUAC
+    end
+
+    -- 40.9a (Option 2 deep refactor): MakeText, dynamic Chat/Print, SRV_HANDLERS shard/IB dispatch, TopTab scroll reset, SyncTab refresh
+    do
+        local tmpF = CreateFrame("Frame", nil, UIParent)
+        local fs = AP.Skin.MakeText(tmpF, "B", 12)
+        assert(fs ~= nil, "40.9a1: AP.Skin.MakeText must return FontString")
+        local captured = {}
+        local origAM = DEFAULT_CHAT_FRAME.AddMessage
+        DEFAULT_CHAT_FRAME.AddMessage = function(_, m) captured[#captured + 1] = tostring(m or "") end
+        AP.Print("hello_opt2")
+        DEFAULT_CHAT_FRAME.AddMessage = origAM
+        assert(#captured == 1 and captured[1]:find("AttuneParser", 1, true) and captured[1]:find("hello_opt2", 1, true),
+            "40.9a2: AP.Print must route dynamically through DEFAULT_CHAT_FRAME:AddMessage with prefix!")
+
+        -- SRV_HANDLERS shard GUID normalization + removal
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_DSP_SHARD", "ABCD1234\t2", "WHISPER", UnitName("player"))
+        assert(AP.serverSync.dsp.shards["0xabcd1234"] and AP.serverSync.dsp.shards["0xabcd1234"].kind == 2,
+            "40.9a3: ASMSG_DSP_SHARD must normalize bare hex GUID to 0x-prefixed lowercase!")
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_DSP_SHARDX", "0xABCD1234\t0", "WHISPER", UnitName("player"))
+        assert(AP.serverSync.dsp.shards["0xabcd1234"] == nil,
+            "40.9a4: ASMSG_DSP_SHARDX must clear normalized shard GUID!")
+
+        -- TopTab scroll reset & ServerSyncTab RefreshData
+        AP:OpenUI("top")
+        local mf = _G.AttuneParserFrame
+        local topBox = mf and mf.tabPanels and mf.tabPanels.top
+        assert(topBox and topBox.sf and type(topBox.RefreshData) == "function", "40.9a5: TopTab must expose box.sf and RefreshData")
+        AP:SetSetting("topMode", "new")
+        topBox.RefreshData()
+        topBox.sf.offset = 5
+        local fb = topBox._children and topBox._children[1]
+        if fb and fb._children then
+            for _, ch in ipairs(fb._children) do
+                if ch.label and ch.label._text == "Ковка -> 90%" and ch._scripts and ch._scripts.OnClick then
+                    ch._scripts.OnClick(ch, "LeftButton")
+                    assert(topBox.sf.offset == 0, "40.9a6: Switching top mode must reset box.sf.offset to 0! got=" .. tostring(topBox.sf.offset))
+                    break
+                end
+            end
+        end
+        AP:SetSetting("topMode", "new")
+        AP:OpenUI("server")
+        local srvBox = mf and mf.tabPanels and mf.tabPanels.server
+        assert(srvBox and type(srvBox.RefreshData) == "function" and type(srvBox.RelayoutColumns) == "function",
+            "40.9a7: ServerSyncTab must build cleanly and expose RefreshData/RelayoutColumns")
+        srvBox.RefreshData()
+    end
+
+    -- 40.10 (User feedback): PrintItemBankSplitPlan item links + Valdris locked-slot wait, stale-forge key fix & anti-swap-loop guard
+    do
+        -- 40.10a: PrintItemBankSplitPlan outputs clickable item links, forge tier tags, and counts
+        local prevItems = AP.serverSync.ib.items
+        local prevFull = AP.serverSync.ib.fullLoaded
+        local prevSkill = AP.serverSync.ib.dspSkill
+        local prevFnSrv = _G.CustomAttuneItemStatus
+        local prevGII = _G.GetItemInfo
+        local prevAM = DEFAULT_CHAT_FRAME.AddMessage
+        AP.serverSync.ib.items = {
+            { guid = 9101, entry = 50730, suffix = 0, forge = 3, dsp = 400, link = "item:50730:0:0:0:0:0:0:0:80" },
+            { guid = 9102, entry = 50730, suffix = 0, forge = 3, dsp = 400, link = "item:50730:0:0:0:0:0:0:0:80" },
+            { guid = 9103, entry = 50603, suffix = 0, forge = 1, dsp = 400, link = "item:50603:0:0:0:0:0:0:0:80" },
+        }
+        AP.serverSync.ib.fullLoaded = true
+        AP.serverSync.ib.dspSkill = 450
+        _G.CustomAttuneItemStatus = function(eid, forge)
+            -- Both items already absorbed to titanic (completed) so all copies are split-eligible
+            return true, false, 100, true
+        end
+        _G.GetItemInfo = function(arg)
+            local id = tonumber(tostring(arg):match("item:(%d+)") or arg)
+            if id == 50730 then return "Глоренцельг", "|cffa335ee|Hitem:50730|h[Глоренцельг]|h|r", 4, 284, 80, "Оружие", "Мечи", 1, "INVTYPE_2HWEAPON" end
+            if id == 50603 then return "Создатель склепов", "|cffa335ee|Hitem:50603|h[Создатель склепов]|h|r", 4, 277, 80, "Оружие", "Дробящее", 1, "INVTYPE_2HWEAPON" end
+            if prevGII then return prevGII(arg) end
+        end
+        local lines = {}
+        DEFAULT_CHAT_FRAME.AddMessage = function(_, m) lines[#lines + 1] = tostring(m or "") end
+        AP:PrintItemBankSplitPlan(true, 25, false)
+        DEFAULT_CHAT_FRAME.AddMessage = prevAM
+        AP.serverSync.ib.items = prevItems
+        AP.serverSync.ib.fullLoaded = prevFull
+        AP.serverSync.ib.dspSkill = prevSkill
+        _G.CustomAttuneItemStatus = prevFnSrv
+        _G.GetItemInfo = prevGII
+        local joined = table.concat(lines, "\n")
+        assert(joined:find("К разбору готово: 3 шт.", 1, true), "40.10a1: PrintItemBankSplitPlan must print summary header! got=" .. joined)
+        assert(joined:find("[Глоренцельг]", 1, true) and joined:find("[Титан]", 1, true) and joined:find("x2", 1, true),
+            "40.10a2: PrintItemBankSplitPlan must list clickable item link, forge tag, and x2 count! got=" .. joined)
+        assert(joined:find("[Создатель склепов]", 1, true) and joined:find("[Эпик]", 1, true),
+            "40.10a3: PrintItemBankSplitPlan must list second group item with [Эпик] tag! got=" .. joined)
+
+        -- 40.10b + 40.10c + 40.10d: Valdris locked-slot wait, ASMSG_IPROG_INFO stale-tier actualKey fix, and anti-swap-loop guard
+        local oIPF = _G.ItemProgressFrame
+        local oGNS, oGIL, oGCII = _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo
+        local oGII2, oCAS2 = _G.GetItemInfo, _G.CustomAttuneItemStatus
+        local oSSM = _G.SendServerMessage
+        local sentMsgs = {}
+        _G.ItemProgressFrame = { IsShown = function() return true end }
+        _G.SendServerMessage = function(pfx, body) sentMsgs[#sentMsgs + 1] = pfx .. "|" .. tostring(body or ""); return true end
+        local bagLink = "|cffa335ee|Hitem:50603:0:0:0:0:0:0:0:80|h[Создатель склепов]|h|r"
+        local slotLocked = true
+        _G.GetContainerNumSlots = function(b) return b == 0 and 4 or 0 end
+        _G.GetContainerItemLink = function(b, s) if b == 0 and s == 1 then return bagLink end end
+        _G.GetContainerItemInfo = function(b, s) if b == 0 and s == 1 then return "tex", 1, slotLocked, 4, false, false, bagLink end end
+        _G.GetItemInfo = function(arg)
+            local id = tonumber(tostring(arg):match("item:(%d+)") or arg)
+            if id == 50603 then return "Создатель склепов", bagLink, 4, 277, 80, "Оружие", "Дробящее", 1, "INVTYPE_2HWEAPON" end
+            if oGII2 then return oGII2(arg) end
+        end
+        _G.CustomAttuneItemStatus = function(eid, forge)
+            if eid == 50603 then return (forge <= 2), false, 50, true end
+            return false, false, 0, false
+        end
+
+        local vp = AP.serverSync.valdris
+        local prevIncBank = AP:GetSetting("valdrisIncludeBank")
+        local prevIncEq = AP:GetSetting("valdrisIncludeEquipped")
+        AP:SetSetting("valdrisIncludeBank", false)
+        AP:SetSetting("valdrisIncludeEquipped", false)
+        AP.forgeBag = { [0] = { [1] = 0 } } -- intentionally stale tier 0 (server real tier is 1)
+        vp.running = true
+        vp.skip, vp.skipItem, vp.skipItemAny, vp.readyInfo = {}, {}, {}, {}
+        vp.swapAttempts, vp.staleSlotHits, vp.blockedByTier, vp.blockedRules = {}, {}, {}, {}
+        vp.inFlightQuery, vp.inFlightDo, vp.pendingRelocate = nil, nil, nil
+        vp.nextDoAt = 0
+        vp.activeBankReturn = { entry = 50603, sfx = 0, bag = 0, slot = 1, link = bagLink }
+
+        -- 40.10b: While slot (0,1) is temporarily locked, RunValdrisStep must wait ("active_slot_locked"), NOT return item to bank!
+        local ok1, st1 = AP:RunValdrisStep()
+        assert(st1 == "active_slot_locked" and vp.activeBankReturn ~= nil and not vp.pendingBankReturn,
+            "40.10b: Locked active bag slot must wait instead of prematurely returning to ItemBank! got=" .. tostring(st1))
+
+        -- 40.10c: Unlock slot -> sends QUERY -> ASMSG_IPROG_INFO returns cur=1, nxt=2 (stale forgeBag 0 -> 1) -> must immediately send DO (not loop QUERY)!
+        slotLocked = false
+        sentMsgs = {}
+        local ok2, st2 = AP:RunValdrisStep()
+        assert(ok2 == true and st2 == "query", "40.10c1: Unlocked active item must send ACMSG_IPROG_QUERY! got=" .. tostring(st2))
+        sentMsgs = {}
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:1:777888:50603:0:1:2:12:0\t", "WHISPER", UnitName("player"))
+        assert(vp.inFlightDo ~= nil and vp.inFlightDo.guid == 777888 and vp.inFlightDo.from == 1 and vp.inFlightDo.to == 2,
+            "40.10c2: ASMSG_IPROG_INFO with cur=1 != stale forge=0 must store readyInfo under actualKey and immediately fire ACMSG_IPROG_DO!")
+
+        -- 40.10d: Anti-ping-pong swapAttempts cap blocks 3rd pull of same (eid,sfx) without forging
+        vp.inFlightDo = nil
+        vp.activeBankReturn = nil
+        vp.skip, vp.skipItem, vp.skipItemAny = {}, {}, {}
+        vp.swapAttempts = { ["50603:0"] = 2 }
+        _G.GetContainerItemLink = function() return nil end
+        AP:SetSetting("valdrisIncludeBank", true)
+        AP.serverSync.ib.items = { { guid = 9501, entry = 50603, suffix = 0, forge = 0, link = bagLink } }
+        AP.serverSync.ib.fullLoaded = true
+        local ok3, st3 = AP:RunValdrisStep()
+        assert(st3 == "swap_loop" and vp.skipItemAny["50603:0"] == "swap_loop",
+            "40.10d: 3rd bank/equip pull of same item without forge must trip swap_loop circuit breaker! got=" .. tostring(st3))
+
+        -- Cleanup
+        vp.running = false
+        vp.inFlightQuery, vp.inFlightDo, vp.activeBankReturn = nil, nil, nil
+        AP:SetSetting("valdrisIncludeBank", prevIncBank)
+        AP:SetSetting("valdrisIncludeEquipped", prevIncEq)
+        AP.serverSync.ib.items = prevItems
+        AP.serverSync.ib.fullLoaded = prevFull
+        _G.ItemProgressFrame = oIPF
+        _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo = oGNS, oGIL, oGCII
+        _G.GetItemInfo, _G.CustomAttuneItemStatus, _G.SendServerMessage = oGII2, oCAS2, oSSM
+    end
+    ''')
+
+    if include_talorian:
+        lua.execute(r'''
+        local AP = AttuneParser
+        local TTP = TalorianTP
+        _G._FireEvent("ADDON_LOADED", "TalorianTP")
+        _G._FireEvent("PLAYER_LOGIN")
+
+        -- 40.7a: TalorianTP_Skin StyleInput / WireEditBox / AttachScroll delta==0
+        do
+            local PS = TTP.Skin
+            local w = CreateFrame("Frame", nil, UIParent)
+            PS.StyleInput(w)
+            local bg1 = w._psInBg
+            PS.StyleInput(w)
+            assert(w._psInBg == bg1, "40.7a1: TalorianTP_Skin StyleInput must not duplicate _psInBg!")
+            local h = CreateFrame("Frame", nil, UIParent)
+            h:SetSize(180, 100)
+            local sf2 = PS.AttachScroll(h, 100, 20, 5, function() end)
+            sf2:SetTotal(15)
+            sf2.offset = 3
+            sf2._scripts.OnMouseWheel(sf2, 0)
+            assert(sf2.offset == 3, "40.7a2: TalorianTP_Skin AttachScroll delta==0 must not scroll! got=" .. tostring(sf2.offset))
+        end
+
+        -- 40.7b: TalorianTP macro commands & card mBtn call mainUI:RefreshButtons() cleanly (no self==nil crash!)
+        do
+            local oICL, oGNM, oGMI, oCM, oEM, oDM = _G.InCombatLockdown, _G.GetNumMacros, _G.GetMacroInfo, _G.CreateMacro, _G.EditMacro, _G.DeleteMacro
+            local macros = {}
+            _G.InCombatLockdown = function() return false end
+            _G.GetNumMacros = function() return 0, #macros end
+            _G.GetMacroInfo = function(idx)
+                local m = macros[idx - 36]
+                if m then return m.name, m.icon, m.body end
+            end
+            _G.CreateMacro = function(name, icon, body)
+                macros[#macros + 1] = { name = name, icon = icon, body = body }
+                return 36 + #macros
+            end
+            _G.EditMacro = function(idx, name, icon, body)
+                local m = macros[idx - 36]
+                if m then m.name, m.icon, m.body = name, icon, body end
+                return idx
+            end
+            _G.DeleteMacro = function(idx) table.remove(macros, idx - 36) end
+
+            TTP:OpenUI(1)
+            local ui = _G.TalorianMainFrame
+            assert(ui and ui.destButtons and ui.destButtons[1] and ui.destButtons[1].mBtn, "40.7b0: TalorianMainFrame must open on tab 1")
+            TalorianTP_CreateMacro_TopRaids()
+            TalorianTP_CreateMacro_Buffer()
+            TalorianTP_Delete_TopRaids()
+            if ui.destButtons[1].destData and ui.destButtons[1].mBtn._scripts and ui.destButtons[1].mBtn._scripts.OnClick then
+                ui.destButtons[1].mBtn._scripts.OnClick(ui.destButtons[1].mBtn, "LeftButton")
+            end
+            _G.InCombatLockdown, _G.GetNumMacros, _G.GetMacroInfo, _G.CreateMacro, _G.EditMacro, _G.DeleteMacro = oICL, oGNM, oGMI, oCM, oEM, oDM
+        end
+
+        -- 40.7c: UpdateSecureBtnMacro does not emit /cast when player does not own Talorian, and throttles <1.2s double-click
+        do
+            local oGNC, oGCI = _G.GetNumCompanions, _G.GetCompanionInfo
+            local b = CreateFrame("Button", nil, UIParent, "SecureActionButtonTemplate")
+            TalorianTP_DB.enabled = true
+            -- Case 1: does not own Talorian
+            _G.GetNumCompanions = function() return 0 end
+            if TTP._comp then TTP._comp.critterCache = nil end
+            if TTP.serverCtrl and TTP.serverCtrl.ret then TTP.serverCtrl.ret.loaded = false end
+            _G.TalorianTP_UpdateSecureMacro(b)
+            local mtNoOwn = b:GetAttribute("macrotext") or ""
+            assert(not mtNoOwn:find("/cast", 1, true),
+                "40.7c1: UpdateSecureBtnMacro must not emit /cast when player does not own Talorian! got=" .. mtNoOwn)
+
+            -- Case 2: owns Talorian, not summoned -> first call emits /cast, immediate second call (<1.2s) must NOT double-cast
+            _G.GetNumCompanions = function() return 1 end
+            _G.GetCompanionInfo = function(_, i) if i == 1 then return 1, "Талориан", 91200, "icon", false end end
+            if TTP._comp then TTP._comp.critterCache = nil end
+            _G._TIME = _G._TIME + 10
+            _G.TalorianTP_UpdateSecureMacro(b)
+            local mtFirst = b:GetAttribute("macrotext") or ""
+            assert(mtFirst:find("/cast", 1, true), "40.7c2: First call with owned unsummoned Talorian must emit /cast!")
+            _G._TIME = _G._TIME + 0.3
+            _G.TalorianTP_UpdateSecureMacro(b)
+            local mtSecond = b:GetAttribute("macrotext") or ""
+            assert(not mtSecond:find("/cast", 1, true),
+                "40.7c3: Immediate second call (<1.2s) must throttle /cast to prevent toggle-dismiss! got=" .. mtSecond)
+            _G.GetNumCompanions, _G.GetCompanionInfo = oGNC, oGCI
+        end
+
+        -- 40.7d: TalorianTP_Analysis OnForgeViewUpdated handles (ev, ctx) from AP:Fire("FORGE_VIEW_UPDATED", "TRADE")
+        do
+            local prevSA = AP._hasStandaloneTradeAlert
+            local prevTF = _G.TradeFrame
+            local prevGetCands = AP.GetInspectTradeCandidates
+            local prevAddMsg = DEFAULT_CHAT_FRAME.AddMessage
+            local msgs = {}
+            AP._hasStandaloneTradeAlert = false
+            _G.TradeFrame = { IsShown = function() return true end }
+            AP.GetInspectTradeCandidates = function(_, ctx)
+                if ctx == "TRADE" then
+                    return { { itemId = 40384, name = "ТестТопор", instanceTierName = "Накс", gainNowPct = 20, gainNowStats = 55 } }
+                end
+                return {}
+            end
+            DEFAULT_CHAT_FRAME.AddMessage = function(self, msg)
+                msgs[#msgs + 1] = tostring(msg or "")
+            end
+            AP:Fire("FORGE_VIEW_UPDATED", "TRADE")
+            AP._hasStandaloneTradeAlert = prevSA
+            _G.TradeFrame = prevTF
+            AP.GetInspectTradeCandidates = prevGetCands
+            DEFAULT_CHAT_FRAME.AddMessage = prevAddMsg
+            local foundTradeMsg = false
+            for _, m in ipairs(msgs) do
+                if m:find("Обмен: доступно", 1, true) then foundTradeMsg = true; break end
+            end
+            assert(foundTradeMsg,
+                "40.7d: TalorianTP_Analysis OnForgeViewUpdated must handle (ev, ctx) from AP:Fire('FORGE_VIEW_UPDATED', 'TRADE')!")
+        end
+
+        -- 40.8b (Post-cleanliness): TalorianTP.IsCombatLocked() flushes deferred UI on PLAYER_REGEN_ENABLED even if UnitAffectingCombat lags 1 frame + ToggleEnabled()
+        do
+            assert(type(TTP.Skin.BD_SOLID_1) == "table" and type(TTP.Skin.BD_FILL) == "table" and type(TTP.Skin.BD_EDGE_1) == "table",
+                "40.8b1: TalorianTP.Skin must export reusable BD_SOLID_1/BD_FILL/BD_EDGE_1 constants!")
+            local oICL, oUAC = _G.InCombatLockdown, _G.UnitAffectingCombat
+            _G.InCombatLockdown = function() return false end
+            _G.UnitAffectingCombat = function() return true end
+            assert(TTP.IsCombatLocked() == false and TTP.IsInCombat() == true,
+                "40.8b2: TalorianTP IsCombatLocked vs IsInCombat must distinguish InCombatLockdown from UnitAffectingCombat!")
+            TTP._pendingLayoutRefresh = true
+            _G._FireEvent("PLAYER_REGEN_ENABLED")
+            assert(TTP._pendingLayoutRefresh == nil,
+                "40.8b3: PLAYER_REGEN_ENABLED must flush _pendingLayoutRefresh even while UnitAffectingCombat lags 1 frame!")
+            _G.InCombatLockdown, _G.UnitAffectingCombat = oICL, oUAC
+
+            local prevEn = TalorianTP_DB.enabled
+            TTP:ToggleEnabled()
+            assert(TalorianTP_DB.enabled == (not prevEn), "40.8b4: TalorianTP:ToggleEnabled() must toggle enabled state!")
+            TTP:ToggleEnabled()
+            assert(TalorianTP_DB.enabled == prevEn, "40.8b5: Second TalorianTP:ToggleEnabled() must restore enabled state!")
+        end
+
+        -- 40.9b (Option 2 deep refactor): TalorianTP MakeText/Print + modularized InitTalorianUI tabs 1..5 & highlights
+        do
+            local tmpF = CreateFrame("Frame", nil, UIParent)
+            assert(TTP.Skin.MakeText(tmpF, "B", 11.5) ~= nil, "40.9b1: TalorianTP.Skin.MakeText must return FontString")
+            local captured = {}
+            local origAM = DEFAULT_CHAT_FRAME.AddMessage
+            DEFAULT_CHAT_FRAME.AddMessage = function(_, m) captured[#captured + 1] = tostring(m or "") end
+            TTP.Print("ttp_opt2_ok")
+            DEFAULT_CHAT_FRAME.AddMessage = origAM
+            assert(#captured == 1 and captured[1]:find("[Talorian]", 1, true) and captured[1]:find("ttp_opt2_ok", 1, true),
+                "40.9b2: TalorianTP.Print must route dynamically through DEFAULT_CHAT_FRAME:AddMessage with prefix!")
+
+            TTP:OpenUI(1)
+            local ui = _G.TalorianMainFrame
+            assert(ui and ui.modeBtns and #ui.modeBtns == 5 and ui.raidDiffBtns and #ui.raidDiffBtns == 4 and ui.dungeonDiffBtns and #ui.dungeonDiffBtns == 2,
+                "40.9b3: Modularized InitTalorianUI must create all mode/diff buttons")
+            for tabId = 1, 5 do
+                TalorianTP_DB.activeTab = tabId
+                ui:SwitchTab(tabId)
+            end
+            TalorianTP_DB.activeTab = 1
+            ui:ApplyBlockLayout()
+            ui:UpdateModeHighlight()
+            ui:UpdateRaidEraHighlight()
+            ui:UpdateDungeonEraHighlight()
+            ui:UpdateStatusNote()
+            ui:UpdateDiffButtonCounts()
+        end
+        ''')
+
+    print(f"SUITE 40 FULL MODULE AUDIT REGRESSION: PASSED (include_talorian={include_talorian})")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
+    parser.add_argument("--suites", default=None, help="Comma-separated suite IDs or tags (e.g. 32,35,39 or valdris,auction,ui,talorian)")
+    parser.add_argument("--quiet", action="store_true", help="Print single-line summary on success (full error on failure)")
+    parser.add_argument("--json-summary", default=None, help="Write structured JSON test summary to path")
     args = parser.parse_args()
     if args.talorian_dir:
         TALORIAN_DIR = args.talorian_dir
-    if os.path.isfile(os.path.join(TALORIAN_DIR, "TalorianTP.lua")):
-        run_tests()
-        run_real_full_integrated_tests()
-        run_ui_overhaul_tests(include_talorian=True)
-        run_search_and_instance_explorer_tests(include_talorian=True)
-        run_world_boss_portraits_and_timers_tests()
-        run_prime_clarity_ui_tests(include_talorian=True)
-        run_full_ui_harmonization_tests(include_talorian=True)
-        run_audit_bugfixes_and_server_perf_tests(include_talorian=True)
-        run_suite_32_auction_autobuy()
-        run_suite_33_version_check_and_github(include_talorian=True)
-        run_suite_34_companions_morkel_xp(include_talorian=True)
-        run_suite_35_valdris_refund_and_ah_suffixes()
-        run_suite_36_ibput_refund_and_valdris_perf()
-        run_suite_37_autoequip_order_combat_and_perf(include_talorian=True)
-        run_suite_38_final_audit_bugfixes(include_talorian=True)
+
+    has_talorian = os.path.isfile(os.path.join(TALORIAN_DIR, "TalorianTP.lua"))
+    mode_label = "integrated" if has_talorian else "standalone"
+
+    if has_talorian:
+        registry = [
+            ("1-21", {"core", "serversync", "itembank", "valdris", "talorian", "serverhub", "analysis"}, lambda: run_tests()),
+            ("22-25", {"core", "serversync", "talorian", "analysis"}, lambda: run_real_full_integrated_tests()),
+            ("26", {"ui", "skin", "talorian"}, lambda: run_ui_overhaul_tests(include_talorian=True)),
+            ("27", {"ui", "core", "talorian", "analysis"}, lambda: run_search_and_instance_explorer_tests(include_talorian=True)),
+            ("28", {"serversync", "ui"}, lambda: run_world_boss_portraits_and_timers_tests()),
+            ("29", {"ui", "skin", "talorian"}, lambda: run_prime_clarity_ui_tests(include_talorian=True)),
+            ("30", {"ui", "skin", "talorian"}, lambda: run_full_ui_harmonization_tests(include_talorian=True)),
+            ("31", {"core", "serversync", "talorian", "serverhub"}, lambda: run_audit_bugfixes_and_server_perf_tests(include_talorian=True)),
+            ("32", {"auction", "integrations"}, lambda: run_suite_32_auction_autobuy()),
+            ("33", {"ui", "talorian", "serverhub"}, lambda: run_suite_33_version_check_and_github(include_talorian=True)),
+            ("34", {"talorian", "morkel", "core", "serverhub"}, lambda: run_suite_34_companions_morkel_xp(include_talorian=True)),
+            ("35", {"valdris", "auction"}, lambda: run_suite_35_valdris_refund_and_ah_suffixes()),
+            ("36", {"itembank", "valdris"}, lambda: run_suite_36_ibput_refund_and_valdris_perf()),
+            ("37", {"itembank", "valdris", "talorian", "serverhub"}, lambda: run_suite_37_autoequip_order_combat_and_perf(include_talorian=True)),
+            ("38", {"core", "ui", "auction", "itembank", "valdris", "morkel", "talorian", "serverhub"}, lambda: run_suite_38_final_audit_bugfixes(include_talorian=True)),
+            ("39", {"core", "ui", "auction", "serversync", "itembank", "valdris", "morkel", "talorian", "serverhub", "analysis"}, lambda: run_suite_39_post_release_audit_tests(include_talorian=True)),
+            ("40", {"core", "ui", "skin", "integrations", "serversync", "valdris", "talorian", "analysis"}, lambda: run_suite_40_full_module_audit_tests(include_talorian=True)),
+        ]
     else:
-        print("TalorianTP not found at", TALORIAN_DIR, "-> running standalone AttuneParser suites only")
-        check_lua51_scopes(include_talorian=False)
-        run_standalone_integrations_tests()
-        run_real_attune_parser_core_tests()
-        run_ui_overhaul_tests(include_talorian=False)
-        run_search_and_instance_explorer_tests(include_talorian=False)
-        run_world_boss_portraits_and_timers_tests()
-        run_prime_clarity_ui_tests(include_talorian=False)
-        run_full_ui_harmonization_tests(include_talorian=False)
-        run_audit_bugfixes_and_server_perf_tests(include_talorian=False)
-        run_suite_32_auction_autobuy()
-        run_suite_33_version_check_and_github(include_talorian=False)
-        run_suite_34_companions_morkel_xp(include_talorian=False)
-        run_suite_35_valdris_refund_and_ah_suffixes()
-        run_suite_36_ibput_refund_and_valdris_perf()
-        run_suite_37_autoequip_order_combat_and_perf(include_talorian=False)
-        run_suite_38_final_audit_bugfixes(include_talorian=False)
+        if not args.quiet:
+            print("TalorianTP not found at", TALORIAN_DIR, "-> running standalone AttuneParser suites only")
+        registry = [
+            ("scope", {"core", "ui", "skin", "integrations", "auction", "serversync", "itembank", "valdris", "morkel"}, lambda: check_lua51_scopes(include_talorian=False)),
+            ("21s", {"integrations", "serversync", "itembank", "valdris"}, lambda: run_standalone_integrations_tests()),
+            ("core", {"core", "ui", "skin"}, lambda: run_real_attune_parser_core_tests()),
+            ("26", {"ui", "skin"}, lambda: run_ui_overhaul_tests(include_talorian=False)),
+            ("27", {"ui", "core"}, lambda: run_search_and_instance_explorer_tests(include_talorian=False)),
+            ("28", {"serversync", "ui"}, lambda: run_world_boss_portraits_and_timers_tests()),
+            ("29", {"ui", "skin"}, lambda: run_prime_clarity_ui_tests(include_talorian=False)),
+            ("30", {"ui", "skin"}, lambda: run_full_ui_harmonization_tests(include_talorian=False)),
+            ("31", {"core", "serversync"}, lambda: run_audit_bugfixes_and_server_perf_tests(include_talorian=False)),
+            ("32", {"auction", "integrations"}, lambda: run_suite_32_auction_autobuy()),
+            ("33", {"ui"}, lambda: run_suite_33_version_check_and_github(include_talorian=False)),
+            ("34", {"morkel", "core"}, lambda: run_suite_34_companions_morkel_xp(include_talorian=False)),
+            ("35", {"valdris", "auction"}, lambda: run_suite_35_valdris_refund_and_ah_suffixes()),
+            ("36", {"itembank", "valdris"}, lambda: run_suite_36_ibput_refund_and_valdris_perf()),
+            ("37", {"itembank", "valdris"}, lambda: run_suite_37_autoequip_order_combat_and_perf(include_talorian=False)),
+            ("38", {"core", "ui", "auction", "itembank", "valdris", "morkel"}, lambda: run_suite_38_final_audit_bugfixes(include_talorian=False)),
+            ("39", {"core", "ui", "auction", "serversync", "itembank", "valdris", "morkel"}, lambda: run_suite_39_post_release_audit_tests(include_talorian=False)),
+            ("40", {"core", "ui", "skin", "integrations", "serversync", "valdris"}, lambda: run_suite_40_full_module_audit_tests(include_talorian=False)),
+        ]
+
+    if args.suites and args.suites.strip().lower() != "all":
+        want = {tok.strip().lower() for tok in args.suites.split(",") if tok.strip()}
+        selected = [(sid, tags, fn) for sid, tags, fn in registry if sid.lower() in want or (tags & want)]
+        if not selected:
+            raise SystemExit(f"No suites matched --suites={args.suites!r}")
+    else:
+        selected = registry
+
+    t0 = time.perf_counter()
+    passed = []
+    summary = {
+        "ok": False,
+        "mode": mode_label,
+        "filter": args.suites or "all",
+        "selected": [sid for sid, _, _ in selected],
+        "passed": [],
+        "failed_suite": None,
+        "elapsed_sec": 0.0,
+        "error": None,
+    }
+    try:
+        for sid, _, fn in selected:
+            if args.quiet:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    fn()
+            else:
+                fn()
+            passed.append(sid)
+        summary["ok"] = True
+        summary["passed"] = passed
+        summary["elapsed_sec"] = round(time.perf_counter() - t0, 2)
+        if args.quiet:
+            print(f"HARDMODE_OK ({mode_label}): {len(passed)}/{len(selected)} runners passed [{','.join(passed)}] in {summary['elapsed_sec']}s")
+    except Exception as exc:
+        summary["passed"] = passed
+        summary["failed_suite"] = selected[len(passed)][0] if len(passed) < len(selected) else "unknown"
+        summary["elapsed_sec"] = round(time.perf_counter() - t0, 2)
+        summary["error"] = f"{type(exc).__name__}: {exc}"
+        if args.json_summary:
+            with open(args.json_summary, "w", encoding="utf-8") as fh:
+                json.dump(summary, fh, ensure_ascii=False, indent=2)
+        raise
+    if args.json_summary:
+        with open(args.json_summary, "w", encoding="utf-8") as fh:
+            json.dump(summary, fh, ensure_ascii=False, indent=2)

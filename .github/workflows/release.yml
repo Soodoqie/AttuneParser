@@ -30,7 +30,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           mkdir -p "dist/AttuneParser"
-          cp AttuneParser.toc AttuneParser.lua AttuneParser_Data.lua AttuneParser_Data2.lua AttuneParser_UI.lua AttuneParser_Integrations.lua "dist/AttuneParser/"
+          cp AttuneParser.toc *.lua "dist/AttuneParser/"
           (cd dist && zip -r "AttuneParser-${TAG}.zip" AttuneParser)
 
       - name: Upload asset to GitHub Release

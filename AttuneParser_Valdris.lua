@@ -1,0 +1,3687 @@
+-- AttuneParser_Valdris.lua - Автоулучшение у Валдриса (Custom_ItemProgress), выбор вещей, Alt-клик и Мор'Кель
+local AP = rawget(_G, "AttuneParser")
+if not AP or not AP.serverSync then return end
+
+local function Now()
+    return (type(GetTime) == "function" and GetTime()) or 0
+end
+
+local function SnapshotBagLinks()
+    local snap = {}
+    if type(GetContainerNumSlots) == "function" and type(GetContainerItemLink) == "function" then
+        for b = 0, 4 do
+            local nS = GetContainerNumSlots(b) or 0
+            for s = 1, nS do
+                local lk = GetContainerItemLink(b, s)
+                if lk then snap[b * 100 + s] = lk end
+            end
+        end
+    end
+    return snap
+end
+
+local PS = AP.Skin
+local SendAddonWhisp = AP._SendServerWhisp
+
+---------------------------------------------------------------------------
+-- 6. Valdris Auto-Upgrader + Item Picker + Alt-Click (Custom_ItemProgress)
+---------------------------------------------------------------------------
+do
+    local math_floor, math_max = math.floor, math.max
+    local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
+    local SS = AP.serverSync
+    local vp = SS.valdris
+    local vpDrv = CreateFrame("Frame")
+    vpDrv:Hide()
+    local vpBar, vpPicker, vpSortMenu = nil, nil, nil
+
+    local DEFAULT_PICK_ICON = (PS and PS.PrimeTex) and PS.PrimeTex("ii_forge", "Interface\\Icons\\INV_Hammer_20") or "Interface\\Icons\\INV_Hammer_20"
+    local IPROG_ST = {
+        OK            = 0,
+        THROTTLED     = 2,
+        BUSY          = 3,
+        NO_RULE       = 9,
+        NOT_ELIGIBLE  = 10,
+        NO_RESOURCES  = 13,
+        UNSUPPORTED   = 21,
+        ABSORBED_MAX  = 25,
+        REFUND_LOCKED = 26,
+    }
+    local function MarkValdrisSkipItem(entryId, sfx, curTier, reason)
+        local eid = tonumber(entryId) or 0
+        if eid <= 0 then return end
+        vp.skipItem = vp.skipItem or {}
+        vp.skipItem[eid .. ":" .. (tonumber(sfx) or 0) .. ":" .. (tonumber(curTier) or 0)] = reason
+    end
+    local function MarkValdrisSkipAnyTier(entryId, sfx, reason)
+        local eid = tonumber(entryId) or 0
+        if eid <= 0 then return end
+        vp.skipItemAny = vp.skipItemAny or {}
+        vp.skipItemAny[eid .. ":" .. (tonumber(sfx) or 0)] = reason
+    end
+    local TIER_SHORT = {
+        [1] = "Эпик (1)",
+        [2] = "Легенд. (2)",
+        [3] = "Титан (3)",
+    }
+    local FORGE_VIS = {
+        [1] = { name = "Эпический",    short = "Эпик",    r = 0.733, g = 0.475, b = 0.910, hex = "ffbb79e8", blp = "Interface\\FrameXML\\Custom_Attune\\attune_epic" },
+        [2] = { name = "Легендарный",  short = "Легенд.", r = 1.000, g = 0.500, b = 0.000, hex = "ffff8000", blp = "Interface\\FrameXML\\Custom_Attune\\attune_legendary" },
+        [3] = { name = "Титанический", short = "Титан",   r = 0.000, g = 1.000, b = 0.800, hex = "ff00ffcc", blp = "Interface\\FrameXML\\Custom_Attune\\attune_titanic" },
+    }
+    local INV_ID_TO_LOC = {
+        [1]  = "INVTYPE_HEAD",
+        [2]  = "INVTYPE_NECK",
+        [3]  = "INVTYPE_SHOULDER",
+        [5]  = "INVTYPE_CHEST",
+        [6]  = "INVTYPE_WAIST",
+        [7]  = "INVTYPE_LEGS",
+        [8]  = "INVTYPE_FEET",
+        [9]  = "INVTYPE_WRIST",
+        [10] = "INVTYPE_HAND",
+        [11] = "INVTYPE_FINGER",
+        [12] = "INVTYPE_TRINKET",
+        [13] = "INVTYPE_WEAPON",
+        [14] = "INVTYPE_SHIELD",
+        [15] = "INVTYPE_RANGED",
+        [16] = "INVTYPE_CLOAK",
+        [17] = "INVTYPE_2HWEAPON",
+        [20] = "INVTYPE_ROBE",
+        [21] = "INVTYPE_WEAPONMAINHAND",
+        [22] = "INVTYPE_WEAPONOFFHAND",
+        [23] = "INVTYPE_HOLDABLE",
+        [25] = "INVTYPE_THROWN",
+        [26] = "INVTYPE_RANGEDRIGHT",
+        [28] = "INVTYPE_RELIC",
+    }
+    local function ResolveBagForge(bag, slot, eid)
+        local t = (bag and slot and AP.forgeBag and AP.forgeBag[bag]) and AP.forgeBag[bag][slot]
+        if t == nil and bag == -1 and slot and AP.forgeEquip then
+            t = AP.forgeEquip[38 + slot]
+        end
+        if t ~= nil then return tonumber(t) or 0 end
+        return 0
+    end
+    local function ResolveEquipForge(invSlot, eid)
+        if invSlot and AP.forgeEquip and AP.forgeEquip[invSlot] ~= nil then
+            return tonumber(AP.forgeEquip[invSlot]) or 0
+        end
+        if invSlot and SS.ib and SS.ib.worn and SS.ib.worn[invSlot] ~= nil then
+            return tonumber(SS.ib.worn[invSlot]) or 0
+        end
+        local pib = rawget(_G, "PRIME_ItemBank")
+        if invSlot and type(pib) == "table" and type(pib.worn) == "table" and pib.worn[invSlot - 1] ~= nil then
+            return tonumber(pib.worn[invSlot - 1]) or 0
+        end
+        if (not AP.forgeMapLoaded) and eid and AP.forgeByEntry and AP.forgeByEntry[eid] ~= nil then
+            return tonumber(AP.forgeByEntry[eid]) or 0
+        end
+        return 0
+    end
+    local function ApplyForgeIconVisual(iconBox, forgeBadge, absChk, forgeTier, qual, isAbsorbed)
+        local fv = forgeTier and FORGE_VIS[forgeTier]
+        if iconBox and iconBox.SetBackdropBorderColor then
+            if fv then
+                iconBox:SetBackdropBorderColor(fv.r, fv.g, fv.b, 1)
+            elseif qual and qual >= 2 and type(GetItemQualityColor) == "function" then
+                local qr, qg, qb = GetItemQualityColor(qual)
+                if qr then
+                    iconBox:SetBackdropBorderColor(qr, qg, qb, 0.85)
+                else
+                    iconBox:SetBackdropBorderColor(0.45, 0.38, 0.22, 0.82)
+                end
+            else
+                iconBox:SetBackdropBorderColor(0.45, 0.38, 0.22, 0.82)
+            end
+        end
+        if forgeBadge then
+            if fv and fv.blp then
+                forgeBadge:SetTexture(fv.blp)
+                forgeBadge:Show()
+            else
+                forgeBadge:Hide()
+            end
+        end
+        if absChk then
+            if isAbsorbed then absChk:Show() else absChk:Hide() end
+        end
+    end
+    local EQUIP_SLOTS = {
+        { id = 1,  label = "Голова" },
+        { id = 2,  label = "Шея" },
+        { id = 3,  label = "Плечи" },
+        { id = 15, label = "Спина" },
+        { id = 5,  label = "Грудь" },
+        { id = 9,  label = "Запястья" },
+        { id = 10, label = "Кисти" },
+        { id = 6,  label = "Пояс" },
+        { id = 7,  label = "Ноги" },
+        { id = 8,  label = "Ступни" },
+        { id = 11, label = "Кольцо 1" },
+        { id = 12, label = "Кольцо 2" },
+        { id = 13, label = "Аксессуар 1" },
+        { id = 14, label = "Аксессуар 2" },
+        { id = 16, label = "Правая рука" },
+        { id = 17, label = "Левая рука" },
+        { id = 18, label = "Дальний бой" },
+    }
+
+    -- Exact 855 Tier-9 / Tier-10 set items upgraded via separate set master (57 sets x 15 items)
+    local MORKEL_SET_DEFS = {
+        { id=843, cls="MAGE", fac="A", tier="T9", role="Боец", name="Регалии Кадгара", items={47748,47749,47750,47751,47752,47753,47754,47755,47756,47757,47758,47759,47760,47761,47762} },
+        { id=844, cls="MAGE", fac="H", tier="T9", role="Боец", name="Регалии Солнечного Скитальца", items={47763,47764,47765,47766,47767,47768,47769,47770,47771,47772,47773,47774,47775,47776,47777} },
+        { id=845, cls="WARLOCK", fac="H", tier="T9", role="Боец", name="Регалии Гул'дана", items={47793,47794,47795,47796,47797,47798,47799,47800,47801,47802,47803,47804,47805,47806,47807} },
+        { id=846, cls="WARLOCK", fac="A", tier="T9", role="Боец", name="Регалии Кел'Тузада", items={47778,47779,47780,47781,47782,47783,47784,47785,47786,47787,47788,47789,47790,47791,47792} },
+        { id=847, cls="PRIEST", fac="A", tier="T9", role="Лекарь", name="Облачение Велена", items={47914,47936,47980,47981,47982,47983,47984,47985,47986,47987,48029,48031,48033,48035,48037} },
+        { id=848, cls="PRIEST", fac="H", tier="T9", role="Лекарь", name="Облачение Забры", items={48057,48058,48059,48060,48061,48062,48063,48064,48065,48066,48067,48068,48069,48070,48071} },
+        { id=849, cls="PRIEST", fac="A", tier="T9", role="Тьма", name="Регалии Велена", items={48072,48073,48074,48075,48076,48077,48078,48079,48080,48081,48082,48083,48084,48085,48086} },
+        { id=850, cls="PRIEST", fac="H", tier="T9", role="Тьма", name="Регалии Забры", items={48087,48088,48089,48090,48091,48092,48093,48094,48095,48096,48097,48098,48099,48100,48101} },
+        { id=851, cls="DRUID", fac="A", tier="T9", role="Исцеление", name="Наряд Малфуриона", items={48102,48129,48130,48131,48132,48133,48134,48135,48136,48137,48138,48139,48140,48141,48142} },
+        { id=852, cls="DRUID", fac="H", tier="T9", role="Исцеление", name="Наряд Рунического Тотема", items={48143,48144,48145,48146,48147,48148,48149,48150,48151,48152,48153,48154,48155,48156,48157} },
+        { id=853, cls="DRUID", fac="A", tier="T9", role="Баланс", name="Регалии Малфуриона", items={48158,48159,48160,48161,48162,48163,48164,48165,48166,48167,48168,48169,48170,48171,48172} },
+        { id=854, cls="DRUID", fac="H", tier="T9", role="Баланс", name="Регалии Рунического Тотема", items={48173,48174,48175,48176,48177,48178,48179,48180,48181,48182,48183,48184,48185,48186,48187} },
+        { id=855, cls="DRUID", fac="A", tier="T9", role="Сила зверя", name="Броня Малфуриона", items={48203,48204,48205,48206,48207,48208,48209,48210,48211,48212,48213,48214,48215,48216,48217} },
+        { id=856, cls="DRUID", fac="H", tier="T9", role="Сила зверя", name="Броня Рунического Тотема", items={48188,48189,48190,48191,48192,48193,48194,48195,48196,48197,48198,48199,48200,48201,48202} },
+        { id=857, cls="ROGUE", fac="A", tier="T9", role="Боец", name="Броня ван Клифа", items={48218,48219,48220,48221,48222,48223,48224,48225,48226,48227,48228,48229,48230,48231,48232} },
+        { id=858, cls="ROGUE", fac="H", tier="T9", role="Боец", name="Броня Гароны", items={48233,48234,48235,48236,48237,48238,48239,48240,48241,48242,48243,48244,48245,48246,48247} },
+        { id=859, cls="HUNTER", fac="A", tier="T9", role="Боец", name="Броня Ветрокрылой", items={48250,48251,48252,48253,48254,48255,48256,48257,48258,48259,48260,48261,48262,48263,48264} },
+        { id=860, cls="HUNTER", fac="H", tier="T9", role="Боец", name="Одеяние Ветрокрылой", items={48265,48266,48267,48268,48269,48270,48271,48272,48273,48274,48275,48276,48277,48278,48279} },
+        { id=861, cls="SHAMAN", fac="A", tier="T9", role="Исцеление", name="Наряд Нобундо", items={48280,48281,48282,48283,48284,48285,48286,48287,48288,48289,48290,48291,48292,48293,48294} },
+        { id=862, cls="SHAMAN", fac="H", tier="T9", role="Исцеление", name="Наряд Тралла", items={48295,48296,48297,48298,48299,48300,48301,48302,48303,48304,48305,48306,48307,48308,48309} },
+        { id=863, cls="SHAMAN", fac="H", tier="T9", role="Стихии", name="Регалии Тралла", items={48326,48327,48328,48329,48330,48331,48332,48333,48334,48335,48336,48337,48338,48339,48340} },
+        { id=864, cls="SHAMAN", fac="A", tier="T9", role="Стихии", name="Регалии Нобундо", items={48310,48312,48313,48314,48315,48316,48317,48318,48319,48320,48321,48322,48323,48324,48325} },
+        { id=865, cls="SHAMAN", fac="A", tier="T9", role="Совершенствование", name="Броня Нобундо", items={48341,48342,48343,48344,48345,48346,48347,48348,48349,48350,48351,48352,48353,48354,48355} },
+        { id=866, cls="SHAMAN", fac="H", tier="T9", role="Совершенствование", name="Броня Тралла", items={48356,48357,48358,48359,48360,48361,48362,48363,48364,48365,48366,48367,48368,48369,48370} },
+        { id=867, cls="WARRIOR", fac="A", tier="T9", role="Боец", name="Броня Ринна", items={48371,48372,48373,48374,48375,48376,48377,48378,48379,48380,48381,48382,48383,48384,48385} },
+        { id=868, cls="WARRIOR", fac="H", tier="T9", role="Боец", name="Броня Адского Крика", items={48386,48387,48388,48389,48390,48391,48392,48393,48394,48395,48396,48397,48398,48399,48400} },
+        { id=869, cls="WARRIOR", fac="A", tier="T9", role="Защита", name="Латы Ринна", items={48429,48430,48433,48436,48445,48446,48447,48448,48449,48450,48451,48452,48453,48454,48455} },
+        { id=870, cls="WARRIOR", fac="H", tier="T9", role="Защита", name="Латы Адского Крика", items={48456,48457,48458,48459,48460,48461,48462,48463,48464,48465,48466,48467,48468,48469,48470} },
+        { id=871, cls="DEATHKNIGHT", fac="A", tier="T9", role="Боец", name="Броня Тассариана", items={48472,48474,48476,48478,48480,48481,48482,48483,48484,48485,48486,48487,48488,48489,48490} },
+        { id=872, cls="DEATHKNIGHT", fac="H", tier="T9", role="Боец", name="Броня Кольтиры", items={48491,48492,48493,48494,48495,48496,48497,48498,48499,48500,48501,48502,48503,48504,48505} },
+        { id=873, cls="DEATHKNIGHT", fac="A", tier="T9", role="Защита", name="Латы Тассариана", items={48529,48531,48533,48535,48537,48538,48539,48540,48541,48542,48543,48544,48545,48546,48547} },
+        { id=874, cls="DEATHKNIGHT", fac="H", tier="T9", role="Защита", name="Латы Кольтиры", items={48548,48549,48550,48551,48552,48553,48554,48555,48556,48557,48558,48559,48560,48561,48562} },
+        { id=875, cls="PALADIN", fac="A", tier="T9", role="Свет", name="Наряд Туралиона", items={48564,48566,48568,48572,48574,48575,48576,48577,48578,48579,48580,48581,48582,48583,48584} },
+        { id=876, cls="PALADIN", fac="H", tier="T9", role="Свет", name="Наряд Лиадрин", items={48585,48586,48587,48588,48589,48590,48591,48592,48593,48594,48595,48596,48597,48598,48599} },
+        { id=877, cls="PALADIN", fac="A", tier="T9", role="Воздаяние", name="Броня Туралиона", items={48602,48603,48604,48605,48606,48607,48608,48609,48610,48611,48612,48613,48614,48615,48616} },
+        { id=878, cls="PALADIN", fac="H", tier="T9", role="Воздаяние", name="Броня Лиадрин", items={48617,48618,48619,48620,48621,48622,48623,48624,48625,48626,48627,48628,48629,48630,48631} },
+        { id=879, cls="PALADIN", fac="A", tier="T9", role="Защита", name="Латы Туралиона", items={48632,48633,48634,48635,48636,48637,48638,48639,48640,48641,48642,48643,48644,48645,48646} },
+        { id=880, cls="PALADIN", fac="H", tier="T9", role="Защита", name="Латы Лиадрин", items={48647,48648,48649,48650,48651,48652,48653,48654,48655,48656,48657,48658,48659,48660,48661} },
+        { id=883, cls="MAGE", tier="T10", role="Боец", name="Регалии волшебника крови", items={50275,50276,50277,50278,50279,51155,51156,51157,51158,51159,51280,51281,51282,51283,51284} },
+        { id=884, cls="WARLOCK", tier="T10", role="Боец", name="Регалии мрачного шабаша", items={50240,50241,50242,50243,50244,51205,51206,51207,51208,51209,51230,51231,51232,51233,51234} },
+        { id=885, cls="PRIEST", tier="T10", role="Лекарь", name="Облачение послушника Багрового Легиона", items={50765,50766,50767,50768,50769,51175,51176,51177,51178,51179,51260,51261,51262,51263,51264} },
+        { id=886, cls="PRIEST", tier="T10", role="Тьма", name="Регалии послушника Багрового Легиона", items={50391,50392,50393,50394,50396,51180,51181,51182,51183,51184,51255,51256,51257,51258,51259} },
+        { id=887, cls="DRUID", tier="T10", role="Исцеление", name="Плеточные одеяния", items={50106,50107,50108,50109,50113,51135,51136,51137,51138,51139,51300,51301,51302,51303,51304} },
+        { id=888, cls="DRUID", tier="T10", role="Баланс", name="Плеточные регалии", items={50819,50820,50821,50822,50823,51145,51146,51147,51148,51149,51290,51291,51292,51293,51294} },
+        { id=889, cls="DRUID", tier="T10", role="Сила зверя", name="Плеточная броня", items={50824,50825,50826,50827,50828,51140,51141,51142,51143,51144,51295,51296,51297,51298,51299} },
+        { id=890, cls="ROGUE", tier="T10", role="Боец", name="Броня теневого клинка", items={50087,50088,50089,50090,50105,51185,51186,51187,51188,51189,51250,51251,51252,51253,51254} },
+        { id=891, cls="HUNTER", tier="T10", role="Боец", name="Броня ан'кахарского охотника", items={50114,50115,50116,50117,50118,51150,51151,51152,51153,51154,51285,51286,51287,51288,51289} },
+        { id=892, cls="SHAMAN", tier="T10", role="Исцеление", name="Одеяния ледяной ведьмы", items={50835,50836,50837,50838,50839,51190,51191,51192,51193,51194,51245,51246,51247,51248,51249} },
+        { id=893, cls="SHAMAN", tier="T10", role="Стихии", name="Регалии ледяной ведьмы", items={50841,50842,50843,50844,50845,51200,51201,51202,51203,51204,51235,51236,51237,51238,51239} },
+        { id=894, cls="SHAMAN", tier="T10", role="Совершенствование", name="Броня ледяной ведьмы", items={50830,50831,50832,50833,50834,51195,51196,51197,51198,51199,51240,51241,51242,51243,51244} },
+        { id=895, cls="WARRIOR", tier="T10", role="Боец", name="Броня имирьярского повелителя", items={50078,50079,50080,50081,50082,51210,51211,51212,51213,51214,51225,51226,51227,51228,51229} },
+        { id=896, cls="WARRIOR", tier="T10", role="Защита", name="Латы имирьярского повелителя", items={50846,50847,50848,50849,50850,51215,51216,51217,51218,51219,51220,51221,51222,51223,51224} },
+        { id=897, cls="DEATHKNIGHT", tier="T10", role="Боец", name="Броня повелителя Плети", items={50094,50095,50096,50097,50098,51125,51126,51127,51128,51129,51310,51311,51312,51313,51314} },
+        { id=898, cls="DEATHKNIGHT", tier="T10", role="Защита", name="Латы повелителя Плети", items={50853,50854,50855,50856,50857,51130,51131,51132,51133,51134,51305,51306,51307,51308,51309} },
+        { id=899, cls="PALADIN", tier="T10", role="Свет", name="Одеяния клятвы Свету", items={50865,50866,50867,50868,50869,51165,51166,51167,51168,51169,51270,51271,51272,51273,51274} },
+        { id=900, cls="PALADIN", tier="T10", role="Воздаяние", name="Броня клятвы Свету", items={50324,50325,50326,50327,50328,51160,51161,51162,51163,51164,51275,51276,51277,51278,51279} },
+        { id=901, cls="PALADIN", tier="T10", role="Защита", name="Латы клятвы Свету", items={50860,50861,50862,50863,50864,51170,51171,51172,51173,51174,51265,51266,51267,51268,51269} },
+    }
+    local MORKEL_ITEMS = {}
+    for _, sd in ipairs(MORKEL_SET_DEFS) do
+        for _, eid in ipairs(sd.items) do
+            MORKEL_ITEMS[eid] = true
+        end
+    end
+    AP.MORKEL_SETS = MORKEL_SET_DEFS
+    AP.MORKEL_ITEMS = MORKEL_ITEMS
+
+    function AP:IsMorKelItem(eid)
+        eid = AP.ExtractItemId and AP.ExtractItemId(eid) or tonumber(eid)
+        if not eid then return false end
+        if MORKEL_ITEMS[eid] then return true end
+        local db = rawget(_G, "AttuneParserDB")
+        local ks = type(db) == "table" and db.valdrisKnownSkip
+        return (type(ks) == "table" and ks[eid] == 21) and true or false
+    end
+
+    local function GetValdrisKnownSkip(eid)
+        if not eid then return nil end
+        local db = rawget(_G, "AttuneParserDB")
+        local ks = type(db) == "table" and db.valdrisKnownSkip
+        return type(ks) == "table" and ks[eid] or nil
+    end
+
+    local function SaveValdrisKnownSkip(eid, st)
+        if not eid or eid <= 0 or not st then return end
+        local db = rawget(_G, "AttuneParserDB")
+        if type(db) == "table" then
+            db.valdrisKnownSkip = db.valdrisKnownSkip or {}
+            db.valdrisKnownSkip[eid] = st
+        end
+    end
+
+    local function IsMorKelOrNoRuleItem(eid)
+        if not eid or eid <= 0 then return true, "no_rule" end
+        local ks = GetValdrisKnownSkip(eid)
+        if ks == 21 or MORKEL_ITEMS[eid] then return true, "morkel" end
+        if ks == 9 or ks == 10 or (eid >= 1702000 and eid <= 1702999) then return true, "no_rule" end
+        return false, nil
+    end
+
+    local refundScanTip = nil
+    local function EnsureRefundScanTip()
+        if refundScanTip then return refundScanTip end
+        if type(CreateFrame) ~= "function" then return nil end
+        refundScanTip = CreateFrame("GameTooltip", "AP_ValdrisRefundScanTip", UIParent, "GameTooltipTemplate")
+        return refundScanTip
+    end
+
+    local function ParseDurationFromText(low)
+        local h = tonumber(low:match("(%d+)%s*ч"))
+            or tonumber(low:match("(%d+)%s*hr"))
+            or tonumber(low:match("(%d+)%s*hour"))
+            or tonumber(low:match("(%d+)%s*h[%s%.,%)]")) or tonumber(low:match("(%d+)%s*h$")) or 0
+        local m = tonumber(low:match("(%d+)%s*мин"))
+            or tonumber(low:match("(%d+)%s*min"))
+            or tonumber(low:match("(%d+)%s*м[%s%.,%)]")) or tonumber(low:match("(%d+)%s*м$"))
+            or tonumber(low:match("(%d+)%s*m[%s%.,%)]")) or tonumber(low:match("(%d+)%s*m$")) or 0
+        local s = tonumber(low:match("(%d+)%s*сек"))
+            or tonumber(low:match("(%d+)%s*sec"))
+            or tonumber(low:match("(%d+)%s*с[%s%.,%)]")) or tonumber(low:match("(%d+)%s*с$"))
+            or tonumber(low:match("(%d+)%s*s[%s%.,%)]")) or tonumber(low:match("(%d+)%s*s$")) or 0
+        local total = h * 3600 + m * 60 + s
+        if total <= 0 then total = 60 end
+        return total
+    end
+
+    local function ParseRefundDurationSec(txt)
+        if type(txt) ~= "string" or txt == "" then return 0 end
+        local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        local low = AP.Norm and AP.Norm(clean) or clean:lower()
+        local isRefund = low:find("вернуть торговц", 1, true)
+            or low:find("срок возврата", 1, true)
+            or low:find("sell this item to a vendor within", 1, true)
+        if not isRefund and type(_G.REFUND_TIME_REMAINING) == "string" and _G.REFUND_TIME_REMAINING ~= "" then
+            local pfx = _G.REFUND_TIME_REMAINING:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):match("^(.-)%%s")
+            if pfx and #pfx >= 8 then
+                local pNorm = AP.Norm and AP.Norm(pfx) or pfx:lower()
+                if pNorm ~= "" and low:find(pNorm, 1, true) then isRefund = true end
+            end
+        end
+        if not isRefund then return 0 end
+        return ParseDurationFromText(low)
+    end
+
+    local function ParseTradeDurationSec(txt)
+        if type(txt) ~= "string" or txt == "" then return 0 end
+        local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        local low = AP.Norm and AP.Norm(clean) or clean:lower()
+        local isTrade = low:find("передать этот предмет", 1, true)
+            or low:find("можно передать", 1, true)
+            or low:find("trade this item with players", 1, true)
+        if not isTrade and type(_G.BIND_TRADE_TIME_REMAINING) == "string" and _G.BIND_TRADE_TIME_REMAINING ~= "" then
+            local pfx = _G.BIND_TRADE_TIME_REMAINING:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):match("^(.-)%%s")
+            if pfx and #pfx >= 8 then
+                local pNorm = AP.Norm and AP.Norm(pfx) or pfx:lower()
+                if pNorm ~= "" and low:find(pNorm, 1, true) then isTrade = true end
+            end
+        end
+        if not isTrade then return 0 end
+        return ParseDurationFromText(low)
+    end
+
+    local function FormatRefundRemShort(sec)
+        sec = tonumber(sec) or 0
+        if sec <= 0 then return nil end
+        if sec >= 3600 then
+            local h = math_floor(sec / 3600)
+            local m = math_floor((sec % 3600) / 60)
+            return (m > 0) and string.format("%dч %dм", h, m) or string.format("%dч", h)
+        elseif sec >= 60 then
+            return string.format("%dм", math.ceil(sec / 60))
+        end
+        return "<1м"
+    end
+
+    -- Unified single-pass tooltip lock scanner shared by Valdris (refund) and ItemBank Auto-Put (refund + raid trade)
+    local function ScanSlotTimedLock(bag, slot, invSlot, link, eid)
+        local now = Now()
+        vp.refundBlocked = vp.refundBlocked or {}
+        local locKey = invSlot and ("eq:" .. invSlot) or ((bag ~= nil and slot ~= nil) and ("b:" .. bag .. ":" .. slot) or nil)
+        local rec = locKey and vp.refundBlocked[locKey] or nil
+        if rec then
+            if link and rec.link and rec.link ~= link then
+                vp.refundBlocked[locKey] = nil
+                rec = nil
+            elseif now > 0 and (rec.checkAt or 0) > now then
+                return rec, now, locKey, true
+            end
+        end
+
+        if locKey and not AP.IsInCombat() then
+            local tip = EnsureRefundScanTip()
+            if tip then
+                tip:SetOwner(UIParent, "ANCHOR_NONE")
+                tip:ClearLines()
+                local ok = false
+                if invSlot and type(tip.SetInventoryItem) == "function" then
+                    ok = pcall(tip.SetInventoryItem, tip, "player", invSlot)
+                elseif bag ~= nil and slot ~= nil and type(tip.SetBagItem) == "function" then
+                    ok = pcall(tip.SetBagItem, tip, bag, slot)
+                end
+                local refundSec, tradeSec = 0, 0
+                local nL = 0
+                if ok then
+                    nL = (type(tip.NumLines) == "function" and tip:NumLines()) or 0
+                    for i = 2, nL do
+                        local fs = _G["AP_ValdrisRefundScanTipTextLeft" .. i]
+                        local txt = (fs and type(fs.GetText) == "function" and fs:GetText()) or (tip.lines and tip.lines[i]) or nil
+                        if txt and txt ~= "" then
+                            if refundSec == 0 then
+                                local rs = ParseRefundDurationSec(txt)
+                                if rs > 0 then refundSec = rs end
+                            end
+                            if tradeSec == 0 then
+                                local ts = ParseTradeDurationSec(txt)
+                                if ts > 0 then tradeSec = ts end
+                            end
+                            if refundSec > 0 and tradeSec > 0 then break end
+                        end
+                    end
+                end
+                tip:Hide()
+                if (not ok) or nL < 2 then
+                    return rec, now, locKey, false
+                end
+                -- Preserve server-confirmed refund/trade block until its expiry if tooltip didn't show a timer line
+                if rec and rec.serverConfirmed and refundSec == 0 and tradeSec == 0 then
+                    local prevMax = math_max(rec.refundUntil or 0, rec.tradeUntil or 0, rec.untilAt or 0)
+                    if prevMax > now then
+                        rec.checkAt = now + math.min(prevMax - now, 15)
+                        return rec, now, locKey, true
+                    end
+                end
+                local maxSec = math_max(refundSec, tradeSec)
+                local newRec = {
+                    link = link,
+                    eid = eid,
+                    untilAt = (refundSec > 0) and (now + refundSec) or 0,
+                    refundUntil = (refundSec > 0) and (now + refundSec) or 0,
+                    tradeUntil = (tradeSec > 0) and (now + tradeSec) or 0,
+                    checkAt = now + ((maxSec > 0) and math.min(maxSec, 15) or 3),
+                }
+                vp.refundBlocked[locKey] = newRec
+                if refundSec <= 0 and eid and vp.refundBlockedByEntry then
+                    vp.refundBlockedByEntry[eid] = nil
+                end
+                return newRec, now, locKey, true
+            end
+        end
+
+        return rec, now, locKey, false
+    end
+
+    function AP:GetItemRefundRemaining(bag, slot, invSlot, link, eid)
+        local rec, now, locKey, scanned = ScanSlotTimedLock(bag, slot, invSlot, link, eid)
+        local rUntil = rec and (rec.refundUntil or rec.untilAt or 0) or 0
+        if rUntil > now then
+            local rem = math.ceil(rUntil - now)
+            return true, rem, FormatRefundRemShort(rem)
+        end
+        if scanned then
+            return false, 0, nil
+        end
+        if eid and vp.refundBlockedByEntry and vp.refundBlockedByEntry[eid] then
+            local be = vp.refundBlockedByEntry[eid]
+            if (be.untilAt or 0) > now and (not locKey) then
+                local rem = math.ceil(be.untilAt - now)
+                return true, rem, FormatRefundRemShort(rem)
+            elseif (be.untilAt or 0) <= now then
+                vp.refundBlockedByEntry[eid] = nil
+            end
+        end
+        return false, 0, nil
+    end
+
+    function AP:GetItemBankLockRemaining(bag, slot, link, eid)
+        local rec, now = ScanSlotTimedLock(bag, slot, nil, link, eid)
+        if rec then
+            local rUntil = rec.refundUntil or rec.untilAt or 0
+            local tUntil = rec.tradeUntil or 0
+            if rUntil > now and rUntil >= tUntil then
+                local rem = math.ceil(rUntil - now)
+                return true, rem, FormatRefundRemShort(rem), "refund"
+            elseif tUntil > now then
+                local rem = math.ceil(tUntil - now)
+                return true, rem, FormatRefundRemShort(rem), "trade"
+            end
+        end
+        return false, 0, nil, nil
+    end
+
+    function AP:MarkItemBankLockBlocked(bag, slot, link, eid, kind)
+        local now = Now()
+        vp.refundBlocked = vp.refundBlocked or {}
+        local locKey = (bag ~= nil and slot ~= nil) and ("b:" .. bag .. ":" .. slot) or nil
+        if locKey then vp.refundBlocked[locKey] = nil end
+        local isLk, remSec = AP:GetItemBankLockRemaining(bag, slot, link, eid)
+        if isLk and remSec and remSec > 0 then
+            return remSec
+        end
+        remSec = 180
+        if locKey then
+            local isTrade = (kind == "trade")
+            vp.refundBlocked[locKey] = {
+                link = link,
+                eid = eid,
+                untilAt = isTrade and 0 or (now + remSec),
+                refundUntil = isTrade and 0 or (now + remSec),
+                tradeUntil = isTrade and (now + remSec) or 0,
+                checkAt = now + 20,
+                serverConfirmed = true,
+            }
+        end
+        return remSec
+    end
+
+    local function MarkValdrisRefundBlocked(bag, slot, invSlot, link, eid)
+        local now = Now()
+        vp.refundBlocked = vp.refundBlocked or {}
+        vp.refundBlockedByEntry = vp.refundBlockedByEntry or {}
+        local locKey = invSlot and ("eq:" .. invSlot) or ((bag ~= nil and slot ~= nil) and ("b:" .. bag .. ":" .. slot) or nil)
+        if locKey then vp.refundBlocked[locKey] = nil end
+        local isRef, remSec, lbl = AP:GetItemRefundRemaining(bag, slot, invSlot, link, eid)
+        if not isRef or remSec <= 0 then
+            remSec = 90
+            lbl = FormatRefundRemShort(remSec)
+            if locKey then
+                vp.refundBlocked[locKey] = { link = link, eid = eid, untilAt = now + remSec, refundUntil = now + remSec, tradeUntil = 0, checkAt = now + 15, serverConfirmed = true }
+            end
+        end
+        if eid and eid > 0 then
+            vp.refundBlockedByEntry[eid] = { untilAt = now + remSec }
+        end
+        return remSec, lbl
+    end
+
+    local function ParseIProgCostInfo(raw)
+        if type(raw) ~= "string" or raw == "" then return nil, false, false end
+        local list = {}
+        local anyZero = false
+        local anyShort = false
+        for part in raw:gmatch("[^|]+") do
+            local en, need, have = strsplit(",", part)
+            en, need, have = tonumber(en), tonumber(need) or 0, tonumber(have) or 0
+            if en and need > 0 then
+                list[#list + 1] = { entry = en, need = need, have = have }
+                if have < need then
+                    anyShort = true
+                    if have <= 0 then anyZero = true end
+                end
+            end
+        end
+        return list, anyShort, anyZero
+    end
+
+    local RefreshValdrisBar, RefreshValdrisPicker, RefreshValdrisRunningBtn
+
+    local function SendIProgSrv(prefix, body)
+        if type(AP.SendPrimeMessage) == "function" then
+            return AP.SendPrimeMessage(prefix, body or "")
+        end
+        if type(SendServerMessage) == "function" then
+            return pcall(SendServerMessage, prefix, body or "")
+        end
+        return SendAddonWhisp(prefix, body or "")
+    end
+
+    local function IsValdrisFrameOpen()
+        local f = rawget(_G, "ItemProgressFrame")
+        return (type(f) == "table" and type(f.IsShown) == "function" and f:IsShown()) and true or false
+    end
+
+    local function IsValdrisDispTabOpen()
+        local f = rawget(_G, "ItemProgressFrame")
+        local d = f and f.DispLeftInset
+        return (type(d) == "table" and type(d.IsShown) == "function" and d:IsShown()) and true or false
+    end
+
+    local function IsItemBankOpen()
+        local pib = rawget(_G, "PRIME_ItemBank")
+        if type(pib) == "table" and type(pib.F) == "table" and type(pib.F.IsShown) == "function" and pib.F:IsShown() then
+            return true
+        end
+        local ibf = rawget(_G, "PrimeItemBankFrame")
+        return (type(ibf) == "table" and type(ibf.IsShown) == "function" and ibf:IsShown()) and true or false
+    end
+
+    local function IsPlayerBusyCombatOrDead()
+        if AP.IsInCombat() then return true, "combat" end
+        if type(UnitIsDeadOrGhost) == "function" and UnitIsDeadOrGhost("player") then
+            return true, "dead"
+        end
+        return false, nil
+    end
+
+    local function NormalizeIProgBagSlot(bag, slot)
+        bag, slot = tonumber(bag), tonumber(slot)
+        if not bag or not slot then return nil, nil end
+        if bag == 255 then
+            return 0, (slot >= 23) and (slot - 22) or slot
+        elseif bag >= 19 and bag <= 22 then
+            return bag - 18, slot + 1
+        end
+        return bag, slot
+    end
+
+    local function FindFreeNormalBagSlot()
+        for bag = 0, 4 do
+            local allow = true
+            if bag > 0 and type(GetContainerNumFreeSlots) == "function" then
+                local free, fam = GetContainerNumFreeSlots(bag)
+                if free ~= nil then
+                    allow = (free > 0) and ((tonumber(fam) or 0) == 0)
+                end
+            end
+            if allow then
+                local nSlots = (type(GetContainerNumSlots) == "function" and GetContainerNumSlots(bag)) or 0
+                for slot = 1, nSlots do
+                    if not (type(GetContainerItemLink) == "function" and GetContainerItemLink(bag, slot)) then
+                        return bag, slot
+                    end
+                end
+            end
+        end
+        return nil, nil
+    end
+
+    local function ClearCursorSafe()
+        if type(CursorHasItem) == "function" and CursorHasItem() and type(ClearCursor) == "function" then
+            ClearCursor()
+        elseif type(ClearCursor) == "function" then
+            ClearCursor()
+        end
+    end
+
+    local function CropText(s, maxChars)
+        s = tostring(s or "")
+        if s == "" then return "" end
+        maxChars = tonumber(maxChars) or 32
+        local total, cutByte = 0, #s
+        local limit = (maxChars > 3) and (maxChars - 2) or maxChars
+        local i, len = 1, #s
+        while i <= len do
+            local b = s:byte(i)
+            local cl = 1
+            if b >= 240 then cl = 4
+            elseif b >= 224 then cl = 3
+            elseif b >= 192 then cl = 2 end
+            if i + cl - 1 > len then break end
+            total = total + 1
+            if total == limit then cutByte = i + cl - 1 end
+            i = i + cl
+        end
+        if total <= maxChars then return s end
+        if limit <= 0 then return ".." end
+        return s:sub(1, cutByte) .. ".."
+    end
+
+    function AP:GetValdrisMaxTier()
+        local t = tonumber(AP:GetSetting("valdrisMaxTier")) or 3
+        if t < 1 then t = 1 elseif t > 3 then t = 3 end
+        return math_floor(t)
+    end
+
+    function AP:SetValdrisMaxTier(tier)
+        local t = math_floor(tonumber(tier) or 3)
+        if t < 1 then t = 1 elseif t > 3 then t = 3 end
+        AP:SetSetting("valdrisMaxTier", t)
+        vp.skip = {}
+        vp.blockedByTier = {}
+        vp.blockedRules = {}
+        vp.absorbedMaxSession = {}
+        vp.readyInfo = {}
+        if RefreshValdrisBar then RefreshValdrisBar() end
+        if RefreshValdrisPicker then RefreshValdrisPicker() end
+        AP:Fire("SERVER_SYNC_UPDATED", "VALDRIS_TIER")
+        return t
+    end
+
+    function AP:CycleValdrisMaxTier()
+        local cur = AP:GetValdrisMaxTier()
+        local nxt = (cur >= 3) and 1 or (cur + 1)
+        return AP:SetValdrisMaxTier(nxt)
+    end
+
+    function AP:SetValdrisAutoOpen(on)
+        local val = (on == true)
+        AP:SetSetting("valdrisAutoOpen", val)
+        if RefreshValdrisBar then RefreshValdrisBar() end
+        return val
+    end
+
+    function AP:SetValdrisIncludeEquipped(on)
+        local val = (on == true)
+        AP:SetSetting("valdrisIncludeEquipped", val)
+        vp.skip = {}
+        vp.blockedByTier = {}
+        vp.blockedRules = {}
+        if RefreshValdrisBar then RefreshValdrisBar() end
+        if RefreshValdrisPicker then RefreshValdrisPicker() end
+        AP:Fire("SERVER_SYNC_UPDATED", "VALDRIS_EQUIPPED")
+        return val
+    end
+
+    function AP:SetValdrisIncludeBank(on)
+        local val = (on == true)
+        AP:SetSetting("valdrisIncludeBank", val)
+        vp.skip = {}
+        vp.blockedByTier = {}
+        vp.blockedRules = {}
+        vp.bankSpaceFull = false
+        if RefreshValdrisBar then RefreshValdrisBar() end
+        if RefreshValdrisPicker then RefreshValdrisPicker() end
+        AP:Fire("SERVER_SYNC_UPDATED", "VALDRIS_BANK")
+        return val
+    end
+
+    local VALDRIS_SORT_MODES = {
+        {
+            key = "default",
+            btnLabel = "Сорт: По умолч.",
+            menuLabel = "По умолчанию (тир -> макс. ilvl)",
+            desc = "Сначала меньший тир ковки (0 -> 1 -> 2), внутри тира выше ilvl.",
+            spec = { { "forge", true }, { "ilvl", false }, { "qual", false }, { "coreStats", false } },
+        },
+        {
+            key = "worst",
+            btnLabel = "Сорт: Худш -> Лучш",
+            menuLabel = "Худшие сначала (зел -> синь -> мал. ilvl)",
+            desc = "От худшего к лучшему: зелёнка -> синька -> эпик, ниже ilvl и меньше статов. Дешевле ковка и быстрее чистит сумки.",
+            spec = { { "qual", true }, { "ilvl", true }, { "coreStats", true }, { "forge", true } },
+        },
+        {
+            key = "ilvl_asc",
+            btnLabel = "Сорт: ilvl мин ->+",
+            menuLabel = "По ilvl: меньше -> больше",
+            desc = "Сначала предметы с самым низким уровнем (ilvl), затем выше.",
+            spec = { { "ilvl", true }, { "qual", true }, { "coreStats", true }, { "forge", true } },
+        },
+        {
+            key = "ilvl_desc",
+            btnLabel = "Сорт: ilvl макс ->-",
+            menuLabel = "По ilvl: больше -> меньше",
+            desc = "Сначала предметы с самым высоким уровнем (ilvl), затем ниже.",
+            spec = { { "ilvl", false }, { "qual", false }, { "coreStats", false }, { "forge", true } },
+        },
+        {
+            key = "qual_desc",
+            btnLabel = "Сорт: Кач. макс ->-",
+            menuLabel = "По качеству: эпик/легенд -> зелен",
+            desc = "Сначала легендарные и эпические, затем редкие и необычные (зелёные).",
+            spec = { { "qual", false }, { "ilvl", false }, { "coreStats", false }, { "forge", true } },
+        },
+        {
+            key = "stats_asc",
+            btnLabel = "Сорт: Статы мин ->+",
+            menuLabel = "По статам: меньше -> больше",
+            desc = "Сначала предметы с наименьшей суммой базовых характеристик.",
+            spec = { { "coreStats", true }, { "ilvl", true }, { "qual", true }, { "forge", true } },
+        },
+        {
+            key = "stats_desc",
+            btnLabel = "Сорт: Статы макс ->-",
+            menuLabel = "По статам: больше -> меньше",
+            desc = "Сначала предметы с наибольшей суммой базовых характеристик.",
+            spec = { { "coreStats", false }, { "ilvl", false }, { "qual", false }, { "forge", true } },
+        },
+    }
+    local VALDRIS_SORT_MAP = {}
+    for idx, sm in ipairs(VALDRIS_SORT_MODES) do
+        sm.index = idx
+        VALDRIS_SORT_MAP[sm.key] = sm
+    end
+    local VALDRIS_SORT_ALIASES = {
+        def = "default",
+        tier = "default",
+        bad = "worst",
+        cheap = "worst",
+        qual_asc = "worst",
+        ["qual+"] = "worst",
+        ["qual-"] = "qual_desc",
+        ["ilvl+"] = "ilvl_asc",
+        ["ilvl-"] = "ilvl_desc",
+        ["stats+"] = "stats_asc",
+        ["stats-"] = "stats_desc",
+    }
+
+    local function NormalizeValdrisSortMode(mode)
+        if type(mode) ~= "string" then return "default" end
+        local low = mode:lower():gsub("^%s+", ""):gsub("%s+$", "")
+        if VALDRIS_SORT_MAP[low] then return low end
+        return VALDRIS_SORT_ALIASES[low] or "default"
+    end
+
+    local function GetValdrisSortDef(mode)
+        return VALDRIS_SORT_MAP[NormalizeValdrisSortMode(mode)] or VALDRIS_SORT_MODES[1]
+    end
+
+    local function ResolveValdrisSortMeta(eid, sfx, link, qHint, ilvlHint)
+        local q = tonumber(qHint)
+        local il = tonumber(ilvlHint)
+        local cKey = eid and (eid .. ":" .. (tonumber(sfx) or 0)) or nil
+        local cached = cKey and vp.sortMetaCache and vp.sortMetaCache[cKey] or nil
+        if cached then
+            return (q and q > 0) and q or cached.q, (il and il > 0) and il or cached.il, cached.cs
+        end
+        local rec = (eid and type(AP.ParseItemRecord) == "function") and AP.ParseItemRecord(eid) or nil
+        if (not q or q <= 0) and rec and (rec.quality or 0) > 0 then
+            q = rec.quality
+        end
+        if (not il or il <= 0) and rec and (rec.ilvl or 0) > 0 then
+            il = rec.ilvl
+        end
+        local coreSum = 0
+        if eid and type(AP.GetItemStats) == "function" then
+            local arg = (sfx and sfx ~= 0 and link) and link or (sfx or 0)
+            local _, cs = AP:GetItemStats(eid, arg)
+            coreSum = tonumber(cs) or 0
+        elseif rec and rec.coreSum then
+            coreSum = tonumber(rec.coreSum) or 0
+        end
+        q = q or 0
+        il = il or 0
+        if cKey and (il > 0 or coreSum > 0) then
+            vp.sortMetaCache = vp.sortMetaCache or {}
+            vp.sortMetaCache[cKey] = { q = q, il = il, cs = coreSum }
+        end
+        return q, il, coreSum
+    end
+
+    local function CompareValdrisItems(a, b, mode)
+        local spec = GetValdrisSortDef(mode).spec
+        for i = 1, #spec do
+            local k, asc = spec[i][1], spec[i][2]
+            local va = tonumber(a[k]) or 0
+            local vb = tonumber(b[k]) or 0
+            if va ~= vb then
+                if asc then return va < vb end
+                return va > vb
+            end
+        end
+        return nil
+    end
+
+    function AP:GetValdrisSort()
+        return NormalizeValdrisSortMode(AP:GetSetting("valdrisSort"))
+    end
+
+    function AP:GetValdrisSortInfo(mode)
+        return GetValdrisSortDef(mode or AP:GetValdrisSort())
+    end
+
+    function AP:GetValdrisSortModes()
+        return VALDRIS_SORT_MODES
+    end
+
+    function AP:SetValdrisSort(mode)
+        local key = NormalizeValdrisSortMode(mode)
+        AP:SetSetting("valdrisSort", key)
+        if vpPicker then vpPicker.offset = 0 end
+        if RefreshValdrisBar then RefreshValdrisBar() end
+        if RefreshValdrisPicker then RefreshValdrisPicker() end
+        AP:Fire("SERVER_SYNC_UPDATED", "VALDRIS_SORT")
+        return key
+    end
+
+    function AP:CycleValdrisSort(step)
+        local cur = GetValdrisSortDef(AP:GetValdrisSort())
+        local n = #VALDRIS_SORT_MODES
+        local idx = ((cur.index or 1) - 1 + (tonumber(step) or 1)) % n + 1
+        return AP:SetValdrisSort(VALDRIS_SORT_MODES[idx].key)
+    end
+
+    local function EvalItemForValdris(eid, sfx, bagForge, wantMax, link, equipLoc, bag, slot, invSlot, isBank)
+        if not eid or eid <= 0 or (eid >= 1702000 and eid <= 1702999) then
+            return false, "no_rule"
+        end
+        local skipSet, skipWhy = IsMorKelOrNoRuleItem(eid, link, equipLoc, bag, slot, invSlot)
+        if skipSet then
+            return false, skipWhy or "morkel"
+        end
+        if type(AP.IsItemBlacklisted) == "function" and AP:IsItemBlacklisted(eid, bagForge) then
+            return false, "blacklist"
+        end
+        if bagForge >= wantMax then
+            return false, "max_tier"
+        end
+        if vp.absorbedMaxSession and vp.absorbedMaxSession[eid .. ":" .. (tonumber(sfx) or 0)] then
+            return false, "max_tier"
+        end
+        if vp.running and vp.skipItemAny and vp.skipItemAny[eid .. ":" .. (tonumber(sfx) or 0)] then
+            return false, "skipped"
+        end
+        if vp.running and vp.skipItem and vp.skipItem[eid .. ":" .. (tonumber(sfx) or 0) .. ":" .. (tonumber(bagForge) or 0)] then
+            return false, "skipped"
+        end
+        if vp.blockedRules and vp.ruleByItem then
+            local knownRule = vp.ruleByItem[eid .. ":" .. bagForge]
+            if knownRule and vp.blockedRules[knownRule] then
+                return false, "no_res"
+            end
+        end
+        if not isBank then
+            local isRef, _, refLbl = AP:GetItemRefundRemaining(bag, slot, invSlot, link, eid)
+            if isRef then
+                return false, "refund_timer", refLbl
+            end
+        end
+        local fnSrv = rawget(_G, "CustomAttuneItemStatus")
+        local curDone, nextOpen = false, true
+        if type(fnSrv) == "function" then
+            local ok, done, cant, _, attun = pcall(fnSrv, eid, bagForge, sfx)
+            if ok and attun == false then
+                return false, "no_attune"
+            elseif ok and attun ~= nil then
+                curDone = (done == true) and (not cant)
+                if curDone then
+                    local okM, doneM = pcall(fnSrv, eid, wantMax, sfx)
+                    if okM and doneM == true then nextOpen = false end
+                end
+            end
+        elseif type(AP.GetItemServerStatus) == "function" then
+            local st = AP:GetItemServerStatus(eid, link or ("item:" .. eid))
+            if st and (st.doneTier or -1) >= bagForge and not st.isCompleted then
+                curDone = true
+                if (st.doneTier or -1) >= wantMax then nextOpen = false end
+            end
+        end
+        if not curDone then return false, "unabsorbed" end
+        if not nextOpen then return false, "max_tier" end
+        return true, "ready"
+    end
+
+    local function MakeBagCand(bag, slot, invSlot, link, eid, sfx, bagForge, qHint, ilvlHint, name, ibGuid)
+        local qual, ilvl, coreStats = ResolveValdrisSortMeta(eid, sfx, link, qHint, ilvlHint)
+        return {
+            bag = bag,
+            slot = slot,
+            invSlot = invSlot,
+            ibGuid = ibGuid,
+            isEquipped = (invSlot ~= nil),
+            isBank = (ibGuid ~= nil),
+            link = link,
+            eid = eid,
+            entry = eid,
+            sfx = sfx,
+            forge = bagForge,
+            qual = qual,
+            ilvl = ilvl,
+            coreStats = coreStats,
+            name = name or ("#" .. eid),
+            key = ibGuid and ("ib:" .. ibGuid .. ":" .. bagForge)
+                  or (invSlot and ("eq:" .. invSlot .. ":" .. link .. ":" .. bagForge)
+                  or (bag .. ":" .. slot .. ":" .. link .. ":" .. bagForge)),
+        }
+    end
+
+    local function TryWarmValdrisItem(eid, seenWarm, slotLocs)
+        if not eid or eid <= 0 then return seenWarm, false end
+        if IsMorKelOrNoRuleItem(eid) then return seenWarm, false end
+        if type(AP.ParseItemRecord) == "function" then
+            local rec = AP.ParseItemRecord(eid)
+            if rec and rec.statsKnown then
+                local loc = INV_ID_TO_LOC[rec.inv or 0]
+                if not loc or not slotLocs[loc] or (tonumber(rec.quality) or 0) < 2 then
+                    return seenWarm, false
+                end
+            end
+        end
+        vp.warmAttempts = vp.warmAttempts or {}
+        local tries = vp.warmAttempts[eid] or 0
+        if tries >= 4 then
+            return seenWarm, false
+        end
+        if seenWarm < 40 and SS._ibWarmCache then
+            vp.warmAttempts[eid] = tries + 1
+            seenWarm = seenWarm + 1
+            SS._ibWarmCache("item:" .. eid)
+        end
+        return seenWarm, true
+    end
+
+    local function ResolveItemEquipMeta(link, eid)
+        if type(GetItemInfo) ~= "function" then return nil, nil, nil, nil end
+        local name, _, q, ilvl, _, _, _, _, equipLoc = GetItemInfo(link)
+        if (not equipLoc or equipLoc == "") and eid then
+            name, _, q, ilvl, _, _, _, _, equipLoc = GetItemInfo(eid)
+        end
+        return name, q, ilvl, equipLoc
+    end
+
+    local function CheckValdrisEligibleEid(eid)
+        if not IsValdrisDispTabOpen() and eid then
+            local skip, skipWhy = IsMorKelOrNoRuleItem(eid)
+            if skip then
+                return false, (skipWhy == "morkel") and "Эту вещь улучшает другой мастер (не Прогрессия)" or "Этот предмет не улучшается в Прогрессии"
+            end
+        end
+        return true, nil
+    end
+
+    function AP:GetValdrisCandidates(maxTierOverride, sortModeOverride)
+        local wantMax = maxTierOverride and math_floor(tonumber(maxTierOverride) or 3) or AP:GetValdrisMaxTier()
+        if wantMax < 1 then wantMax = 1 elseif wantMax > 3 then wantMax = 3 end
+        local sortMode = sortModeOverride and NormalizeValdrisSortMode(sortModeOverride) or AP:GetValdrisSort()
+        local incEq = (AP:GetSetting("valdrisIncludeEquipped") == true)
+        local incBank = (AP:GetSetting("valdrisIncludeBank") ~= false)
+        local slotLocs = SS._ibSlotLocs or {}
+        local out, totalEligible = {}, 0
+        local seenWarm, needsWarm = 0, false
+
+        for bag = 0, 4 do
+            local nSlots = (type(GetContainerNumSlots) == "function" and GetContainerNumSlots(bag)) or 0
+            for slot = 1, nSlots do
+                local link = (type(GetContainerItemLink) == "function") and GetContainerItemLink(bag, slot)
+                if link then
+                    local locked = false
+                    if type(GetContainerItemInfo) == "function" then
+                        local _, _, lck = GetContainerItemInfo(bag, slot)
+                        locked = (lck == true or lck == 1)
+                    end
+                    if not locked then
+                        local eid = AP.ExtractItemId and AP.ExtractItemId(link)
+                        if eid and eid > 0 and (eid < 1702000 or eid > 1702999) then
+                            local bagForge = ResolveBagForge(bag, slot, eid)
+                            if bagForge < wantMax then
+                                local name, q, ilvl, equipLoc = ResolveItemEquipMeta(link, eid)
+                                if not equipLoc or equipLoc == "" then
+                                    local didNeed
+                                    seenWarm, didNeed = TryWarmValdrisItem(eid, seenWarm, slotLocs)
+                                    if didNeed then needsWarm = true end
+                                elseif slotLocs[equipLoc] and (tonumber(q) or 0) >= 2 then
+                                    local sfx = AP.ExtractSuffix and AP.ExtractSuffix(link) or 0
+                                    if EvalItemForValdris(eid, sfx, bagForge, wantMax, link, equipLoc, bag, slot, nil) then
+                                        totalEligible = totalEligible + 1
+                                        local cand = MakeBagCand(bag, slot, nil, link, eid, sfx, bagForge, q, ilvl, name, nil)
+                                        if not vp.skip[cand.key] and not vp.blockedByTier[bagForge + 1] then
+                                            out[#out + 1] = cand
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if incBank and type(SS._ibGetItems) == "function" then
+            local ibItems = SS._ibGetItems()
+            for _, it in ipairs(ibItems) do
+                if type(it) == "table" and it.guid and (it.entry or it.link) then
+                    local eid = tonumber(it.entry) or (AP.ExtractItemId and AP.ExtractItemId(it.link))
+                    if eid and eid > 0 and not IsMorKelOrNoRuleItem(eid) then
+                        local fTier = tonumber(it.forge) or 0
+                        if fTier < wantMax then
+                            local lk = it.link or ("item:" .. eid)
+                            local name, q, ilvl, equipLoc = ResolveItemEquipMeta(lk, eid)
+                            if not equipLoc or equipLoc == "" then
+                                local didNeed
+                                seenWarm, didNeed = TryWarmValdrisItem(eid, seenWarm, slotLocs)
+                                if didNeed then needsWarm = true end
+                            elseif slotLocs[equipLoc] and (tonumber(q) or 0) >= 2 then
+                                local sfx = tonumber(it.suffix) or (AP.ExtractSuffix and AP.ExtractSuffix(lk)) or 0
+                                if EvalItemForValdris(eid, sfx, fTier, wantMax, lk, equipLoc, nil, nil, nil, true) then
+                                    totalEligible = totalEligible + 1
+                                    local cand = MakeBagCand(nil, nil, nil, lk, eid, sfx, fTier, q, ilvl, name, it.guid)
+                                    if not vp.skip[cand.key] and not vp.blockedByTier[fTier + 1] and not vp.bankSpaceFull then
+                                        out[#out + 1] = cand
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if incEq and type(GetInventoryItemLink) == "function" then
+            for _, eqDef in ipairs(EQUIP_SLOTS) do
+                local link = GetInventoryItemLink("player", eqDef.id)
+                if link then
+                    local eid = AP.ExtractItemId and AP.ExtractItemId(link)
+                    if eid and eid > 0 and (eid < 1702000 or eid > 1702999) then
+                        local eqForge = ResolveEquipForge(eqDef.id, eid)
+                        if eqForge < wantMax then
+                            local name, q, ilvl, equipLoc = ResolveItemEquipMeta(link, eid)
+                            if equipLoc and slotLocs[equipLoc] and (tonumber(q) or 0) >= 2 then
+                                local sfx = AP.ExtractSuffix and AP.ExtractSuffix(link) or 0
+                                if EvalItemForValdris(eid, sfx, eqForge, wantMax, link, equipLoc, nil, nil, eqDef.id) then
+                                    totalEligible = totalEligible + 1
+                                    local cand = MakeBagCand(nil, nil, eqDef.id, link, eid, sfx, eqForge, q, ilvl, name, nil)
+                                    if not vp.skip[cand.key] and not vp.blockedByTier[eqForge + 1] then
+                                        out[#out + 1] = cand
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        table.sort(out, function(a, b)
+            local sa = a.isBank and 2 or (a.isEquipped and 3 or 1)
+            local sb = b.isBank and 2 or (b.isEquipped and 3 or 1)
+            if sa ~= sb then return sa < sb end
+            local cr = CompareValdrisItems(a, b, sortMode)
+            if cr ~= nil then return cr end
+            if (a.bag or 99) ~= (b.bag or 99) then return (a.bag or 99) < (b.bag or 99) end
+            local ka = tonumber(a.slot or a.invSlot or a.ibGuid) or 0
+            local kb = tonumber(b.slot or b.invSlot or b.ibGuid) or 0
+            if ka ~= kb then return ka < kb end
+            return tostring(a.ibGuid or a.key or "") < tostring(b.ibGuid or b.key or "")
+        end)
+
+        return out, totalEligible, needsWarm
+    end
+
+    function AP:GetValdrisPickerItems(filterKind, searchText, sortModeOverride)
+        filterKind = filterKind or "all"
+        local sortMode = sortModeOverride and NormalizeValdrisSortMode(sortModeOverride) or AP:GetValdrisSort()
+        local qStr = (type(searchText) == "string" and searchText ~= "") and AP.Norm(searchText) or nil
+        local wantMax = AP:GetValdrisMaxTier()
+        local isDisp = IsValdrisDispTabOpen()
+        local slotLocs = SS._ibSlotLocs or {}
+        local items = {}
+        local warmBank = 0
+
+        local function AddEntry(bag, slot, invSlot, slotLabel, link, forge, ibGuid)
+            local eid = AP.ExtractItemId and AP.ExtractItemId(link)
+            if not eid or eid <= 0 then return end
+            local isBank = (ibGuid ~= nil)
+            local name, fullLink, qual, ilvl, _, _, _, _, equipLoc, tex
+            if type(GetItemInfo) == "function" then
+                name, fullLink, qual, ilvl, _, _, _, _, equipLoc, tex = GetItemInfo(link)
+                if not name then
+                    name, fullLink, qual, ilvl, _, _, _, _, equipLoc, tex = GetItemInfo(eid)
+                end
+            end
+            if not tex and type(GetItemTexture) == "function" then tex = GetItemTexture(link) end
+            if isBank and not name and warmBank < 6 and SS._ibWarmCache then
+                warmBank = warmBank + 1
+                SS._ibWarmCache("item:" .. eid)
+            end
+            if not isDisp then
+                if isBank then
+                    if equipLoc and equipLoc ~= "" and (not slotLocs[equipLoc] or (tonumber(qual) or 0) < 2) then
+                        return
+                    end
+                elseif not equipLoc or not slotLocs[equipLoc] or (tonumber(qual) or 0) < 2 then
+                    return
+                end
+            else
+                if forge <= 0 and equipLoc and not slotLocs[equipLoc] then
+                    return
+                end
+            end
+            local dName = name or ("Предмет #" .. eid)
+            if qStr and not AP.Norm(dName):find(qStr, 1, true) then
+                return
+            end
+            local sfx = AP.ExtractSuffix and AP.ExtractSuffix(link) or 0
+            local statusTag, statusOrder, statusKey = "", 4, nil
+            if isDisp then
+                if forge > 0 then
+                    statusTag = "|cff38bdf8Т" .. forge .. " (распыл)|r"
+                    statusOrder = 1
+                else
+                    statusTag = "|cff888888Без ковки|r"
+                    statusOrder = 5
+                end
+            else
+                local quickSkip, quickWhy = IsMorKelOrNoRuleItem(eid)
+                if quickSkip then
+                    if quickWhy == "morkel" then
+                        return
+                    end
+                    statusKey = quickWhy or "no_rule"
+                    statusTag = "|cff888888Не улучш.|r"
+                    statusOrder = 6
+                elseif isBank and not name then
+                    statusTag = "|cff888888Загрузка...|r"
+                    statusKey = "warming"
+                    statusOrder = 5
+                else
+                    local ready, why, whyExtra = EvalItemForValdris(eid, sfx, forge, wantMax, link, equipLoc, bag, slot, invSlot, isBank)
+                    statusKey = why
+                    if ready then
+                        statusTag = "|cff40ff40-> " .. (TIER_SHORT[forge + 1] or ("Т" .. (forge + 1))) .. "|r"
+                        statusOrder = 1
+                    elseif why == "unabsorbed" then
+                        statusTag = "|cffffb020Не погл.|r"
+                        statusOrder = 2
+                    elseif why == "refund_timer" then
+                        statusTag = "|cffff9f40Возврат" .. (whyExtra and (" (" .. whyExtra .. ")") or "") .. "|r"
+                        statusOrder = 3
+                    elseif why == "max_tier" then
+                        statusTag = "|cff888888Готово (Т" .. forge .. ")|r"
+                        statusOrder = 4
+                    elseif why == "morkel" then
+                        statusTag = "|cffff9f40Другой мастер|r"
+                        statusOrder = 5
+                    elseif why == "blacklist" then
+                        statusTag = "|cffff4040[ЧС]|r"
+                        statusOrder = 7
+                    else
+                        statusTag = "|cff888888Не улучш.|r"
+                        statusOrder = 6
+                    end
+                end
+            end
+            local mQual, mIlvl, mCore = ResolveValdrisSortMeta(eid, sfx, fullLink or link, qual, ilvl)
+            items[#items + 1] = {
+                bag = bag,
+                slot = slot,
+                invSlot = invSlot,
+                ibGuid = ibGuid,
+                isEquipped = (invSlot ~= nil),
+                isBank = isBank,
+                slotLabel = slotLabel,
+                link = fullLink or link,
+                eid = eid,
+                sfx = sfx,
+                forge = forge,
+                qual = (mQual and mQual > 0 and mQual) or (isBank and 4 or 1),
+                ilvl = mIlvl or 0,
+                coreStats = mCore or 0,
+                name = dName,
+                tex = tex or DEFAULT_PICK_ICON,
+                statusTag = statusTag,
+                statusKey = statusKey,
+                statusOrder = statusOrder,
+            }
+        end
+
+        if filterKind == "all" or filterKind == "equipped" then
+            if type(GetInventoryItemLink) == "function" then
+                for _, eqDef in ipairs(EQUIP_SLOTS) do
+                    local link = GetInventoryItemLink("player", eqDef.id)
+                    if link then
+                        local eid = AP.ExtractItemId and AP.ExtractItemId(link)
+                        local eqForge = ResolveEquipForge(eqDef.id, eid)
+                        AddEntry(nil, nil, eqDef.id, eqDef.label, link, eqForge, nil)
+                    end
+                end
+            end
+        end
+
+        if filterKind == "all" or filterKind == "bags" then
+            for bag = 0, 4 do
+                local nSlots = (type(GetContainerNumSlots) == "function" and GetContainerNumSlots(bag)) or 0
+                for slot = 1, nSlots do
+                    local link = (type(GetContainerItemLink) == "function") and GetContainerItemLink(bag, slot)
+                    if link then
+                        local eid = AP.ExtractItemId and AP.ExtractItemId(link)
+                        local bagForge = ResolveBagForge(bag, slot, eid)
+                        AddEntry(bag, slot, nil, "Сумка", link, bagForge, nil)
+                    end
+                end
+            end
+        end
+
+        if filterKind == "all" or filterKind == "bank" then
+            local ibItems = (type(SS._ibGetItems) == "function") and SS._ibGetItems() or (SS.ib and SS.ib.items) or {}
+            for _, it in ipairs(ibItems) do
+                if type(it) == "table" and it.guid and (it.entry or it.link) then
+                    local eid = tonumber(it.entry) or (AP.ExtractItemId and AP.ExtractItemId(it.link))
+                    if eid and eid > 0 then
+                        local lk = it.link or ("item:" .. eid)
+                        local fTier = tonumber(it.forge) or 0
+                        AddEntry(nil, nil, nil, "Банк вещей", lk, fTier, it.guid)
+                    end
+                end
+            end
+        end
+
+        table.sort(items, function(a, b)
+            if a.statusOrder ~= b.statusOrder then return a.statusOrder < b.statusOrder end
+            local ka = a.isEquipped and 1 or (a.isBank and 3 or 2)
+            local kb = b.isEquipped and 1 or (b.isBank and 3 or 2)
+            if sortMode == "default" and ka ~= kb then return ka < kb end
+            local cr = CompareValdrisItems(a, b, sortMode)
+            if cr ~= nil then return cr end
+            if ka ~= kb then return ka < kb end
+            return tostring(a.name) < tostring(b.name)
+        end)
+        if warmBank > 0 and AP.After and SS.valdrisRefreshPicker then
+            AP.After(0.65, SS.valdrisRefreshPicker, "ap_vp_warm_refresh")
+        end
+        return items
+    end
+
+    local function RecordSelectedVisual(bag, slot, link)
+        if not bag or not slot or not link then
+            vp.lastPicked = nil
+            if RefreshValdrisBar then RefreshValdrisBar() end
+            return
+        end
+        local name, _, q, _, _, _, _, _, _, tex
+        if type(GetItemInfo) == "function" then
+            name, _, q, _, _, _, _, _, _, tex = GetItemInfo(link)
+        end
+        if not tex and type(GetContainerItemInfo) == "function" then
+            tex = GetContainerItemInfo(bag, slot)
+        end
+        vp.lastPicked = {
+            bag = bag,
+            slot = slot,
+            link = link,
+            name = name,
+            q = tonumber(q) or 1,
+            tex = tex or DEFAULT_PICK_ICON,
+        }
+        if RefreshValdrisBar then RefreshValdrisBar() end
+    end
+
+    local function SelectBagSlotInValdris(bag, slot)
+        if not IsValdrisFrameOpen() then
+            return false, "Окно улучшения предметов закрыто"
+        end
+        if AP.IsInCombat() then
+            return false, "В бою недоступно"
+        end
+        local link = (type(GetContainerItemLink) == "function") and GetContainerItemLink(bag, slot)
+        if not link then
+            return false, "В этой ячейке нет предмета"
+        end
+        ClearCursorSafe()
+
+        local ipf = rawget(_G, "ItemProgressFrame")
+        if ipf and ipf.DustLeftInset and type(ipf.DustLeftInset.IsShown) == "function" and ipf.DustLeftInset:IsShown()
+           and type(_G.ItemProgress_SetTab) == "function" then
+            _G.ItemProgress_SetTab(1)
+        end
+
+        RecordSelectedVisual(bag, slot, link)
+
+        local didUI = false
+        if type(PickupContainerItem) == "function" then
+            if IsValdrisDispTabOpen() and rawget(_G, "ItemProgressDispSlot") and type(_G.ItemProgressDispSlot_OnReceiveDrag) == "function" then
+                PickupContainerItem(bag, slot)
+                if type(CursorHasItem) ~= "function" or CursorHasItem() then
+                    didUI = pcall(_G.ItemProgressDispSlot_OnReceiveDrag, _G.ItemProgressDispSlot) and true or false
+                end
+            elseif rawget(_G, "ItemProgressItemSlot") and type(_G.ItemProgressSlot_OnReceiveDrag) == "function" then
+                PickupContainerItem(bag, slot)
+                if type(CursorHasItem) ~= "function" or CursorHasItem() then
+                    didUI = pcall(_G.ItemProgressSlot_OnReceiveDrag, _G.ItemProgressItemSlot) and true or false
+                end
+            end
+        end
+        ClearCursorSafe()
+
+        if not didUI then
+            if IsValdrisDispTabOpen() then
+                SendIProgSrv("ACMSG_IPROG_DQ", bag .. ":" .. slot)
+            else
+                SendIProgSrv("ACMSG_IPROG_QUERY", bag .. ":" .. slot)
+            end
+        end
+        return true, "selected"
+    end
+
+    function AP:PickBagItemForValdris(bag, slot)
+        if AP.IsInCombat() then
+            return false, "В бою недоступно"
+        end
+        if type(SpellIsTargeting) == "function" and SpellIsTargeting() then
+            return false, "Курсор занят заклинанием"
+        end
+        if not IsValdrisDispTabOpen() and type(GetContainerItemLink) == "function" then
+            local link = GetContainerItemLink(bag, slot)
+            local eid = link and AP.ExtractItemId and AP.ExtractItemId(link)
+            if eid then
+                local skip, skipWhy = IsMorKelOrNoRuleItem(eid)
+                if skip then
+                    return false, (skipWhy == "morkel") and "Эту вещь улучшает другой мастер (не Прогрессия)" or "Этот предмет не улучшается в Прогрессии"
+                end
+                local isRef, _, refLbl = AP:GetItemRefundRemaining(bag, slot, nil, link, eid)
+                if isRef then
+                    return false, "Идет срок возврата торговцу" .. (refLbl and (" (" .. refLbl .. ")") or "") .. " - улучшение доступно после окончания таймера"
+                end
+            end
+        end
+        local ok, err = SelectBagSlotInValdris(bag, slot)
+        if vpPicker and vpPicker:IsShown() then vpPicker:Hide() end
+        return ok, err
+    end
+
+    function AP:PickEquippedItemForValdris(invSlot, opts)
+        if not IsValdrisFrameOpen() then
+            return false, "Откройте окно улучшения (Прогрессия предметов)"
+        end
+        local busy, why = IsPlayerBusyCombatOrDead()
+        if busy then return false, (why == "combat") and "В бою нельзя снимать вещи" or "Персонаж мертв" end
+        if type(SpellIsTargeting) == "function" and SpellIsTargeting() then
+            return false, "Курсор занят заклинанием"
+        end
+        if type(CursorHasItem) == "function" and CursorHasItem() then
+            return false, "Освободите курсор"
+        end
+        local link = (type(GetInventoryItemLink) == "function") and GetInventoryItemLink("player", invSlot)
+        if not link then
+            return false, "Слот пуст"
+        end
+        local eid = AP.ExtractItemId and AP.ExtractItemId(link)
+        local okElig, eligErr = CheckValdrisEligibleEid(eid)
+        if not okElig then return false, eligErr end
+        if not IsValdrisDispTabOpen() and eid then
+            local isRef, _, refLbl = AP:GetItemRefundRemaining(nil, nil, invSlot, link, eid)
+            if isRef then
+                return false, "Идет срок возврата торговцу" .. (refLbl and (" (" .. refLbl .. ")") or "") .. " - улучшение доступно после окончания таймера"
+            end
+        end
+        if type(PickupInventoryItem) ~= "function" or type(PickupContainerItem) ~= "function" then
+            return false, "API недоступен"
+        end
+        local fb, fs = FindFreeNormalBagSlot()
+        if not fb or not fs then
+            AP.Chat("|cffffd200[Прогрессия]|r Нет свободного места в обычных сумках, чтобы снять " .. tostring(link))
+            return false, "bag_full"
+        end
+
+        local now = GetTime()
+        local eqForge = ResolveEquipForge(invSlot, eid)
+        local beforeLinks = SnapshotBagLinks()
+        vp.pauseEquipUntil = now + 12.0
+        PickupInventoryItem(invSlot)
+        if type(CursorHasItem) == "function" and not CursorHasItem() then
+            vp.pauseEquipUntil = 0
+            return false, "unequip_failed"
+        end
+        PickupContainerItem(fb, fs)
+        if type(CursorHasItem) == "function" and CursorHasItem() then
+            if type(EquipCursorItem) == "function" then pcall(EquipCursorItem, invSlot) end
+            ClearCursorSafe()
+            vp.pauseEquipUntil = 0
+            return false, "unequip_failed"
+        end
+
+        if vpPicker and vpPicker:IsShown() and not (opts and opts.keepPicker) then
+            vpPicker:Hide()
+        end
+
+        local silent = opts and opts.silent
+        local onReady = opts and opts.onReady
+
+        local curLk = (type(GetContainerItemLink) == "function") and GetContainerItemLink(fb, fs)
+        if curLk == link or (curLk and eid and AP.ExtractItemId and AP.ExtractItemId(curLk) == eid) then
+            vp.pendingUnequip = nil
+            AP.forgeBag = AP.forgeBag or {}
+            AP.forgeBag[fb] = AP.forgeBag[fb] or {}
+            AP.forgeBag[fb][fs] = eqForge
+            if not vp.running then
+                SelectBagSlotInValdris(fb, fs)
+            end
+            if not silent and DEFAULT_CHAT_FRAME then
+                AP.Chat("|cff38bdf8[Прогрессия]|r Снято в сумку и выбрано: " .. tostring(link))
+            end
+            if onReady then pcall(onReady, fb, fs, invSlot) end
+            return true, "picked", fb, fs
+        end
+
+        vp.pendingUnequip = {
+            bag = fb,
+            slot = fs,
+            invSlot = invSlot,
+            link = link,
+            eid = eid,
+            sfx = (AP.ExtractSuffix and AP.ExtractSuffix(link)) or 0,
+            forge = eqForge,
+            beforeLinks = beforeLinks,
+            at = now,
+            silent = silent,
+            onReady = onReady,
+        }
+        vpDrv:Show()
+        return true, "waiting_bag", fb, fs
+    end
+
+    local function RestoreActiveEquippedItem()
+        local r = vp.activeEquippedRestore
+        if not r then return false end
+        local now = GetTime()
+        local busy = IsPlayerBusyCombatOrDead()
+        if busy or (type(CursorHasItem) == "function" and CursorHasItem()) then return false end
+        if (type(UnitCastingInfo) == "function" and UnitCastingInfo("player"))
+           or (type(UnitChannelInfo) == "function" and UnitChannelInfo("player"))
+           or (type(UnitOnTaxi) == "function" and UnitOnTaxi("player"))
+           or (type(SpellIsTargeting) == "function" and SpellIsTargeting()) then
+            return false
+        end
+        if (not vp.running) and (now - (vp.lastRestoreTryAt or 0)) < 0.20 then
+            return false
+        end
+        if type(GetInventoryItemLink) == "function" and GetInventoryItemLink("player", r.invSlot) then
+            vp.activeEquippedRestore = nil
+            return false
+        end
+        if type(PickupContainerItem) ~= "function" or type(EquipCursorItem) ~= "function" then return false end
+
+        local wantSfx = tonumber(r.sfx)
+        local bestB, bestS, bestF, bestExact = nil, nil, -1, false
+        for b = 0, 4 do
+            local nS = (type(GetContainerNumSlots) == "function" and GetContainerNumSlots(b)) or 0
+            for s = 1, nS do
+                local lk = GetContainerItemLink(b, s)
+                local e = lk and AP.ExtractItemId and AP.ExtractItemId(lk)
+                if e and e == r.entry then
+                    local sfxNow = (AP.ExtractSuffix and AP.ExtractSuffix(lk)) or 0
+                    local exactSfx = (wantSfx == nil) or (sfxNow == wantSfx)
+                    local f = ResolveBagForge(b, s, e)
+                    if b == r.bag and s == r.slot and exactSfx then
+                        bestB, bestS, bestF, bestExact = b, s, f, true
+                        break
+                    elseif (exactSfx and not bestExact) or (exactSfx == bestExact and f > bestF) then
+                        bestB, bestS, bestF, bestExact = b, s, f, exactSfx
+                    end
+                end
+            end
+            if bestB == r.bag and bestS == r.slot and bestExact then break end
+        end
+        if bestB and bestS then
+            if type(GetContainerItemInfo) == "function" then
+                local _, _, isLocked = GetContainerItemInfo(bestB, bestS)
+                if isLocked == true or isLocked == 1 then
+                    vp.lastRestoreTryAt = now
+                    return false
+                end
+            end
+            vp.lastRestoreTryAt = now
+            vp.pauseEquipUntil = now + 4.0
+            PickupContainerItem(bestB, bestS)
+            if type(CursorHasItem) ~= "function" or CursorHasItem() then
+                EquipCursorItem(r.invSlot)
+                if type(CursorHasItem) == "function" and CursorHasItem() then
+                    ClearCursorSafe()
+                    return false
+                end
+                ClearCursorSafe()
+                vp.activeEquippedRestore = nil
+                local finalF = math_max(bestF, tonumber(r.knownForge) or -1)
+                if finalF >= 0 then
+                    AP.forgeEquip = AP.forgeEquip or {}
+                    AP.forgeEquip[r.invSlot] = finalF
+                end
+                return true
+            end
+            ClearCursorSafe()
+            return false
+        end
+        if not vp.pendingRelocate and not vp.deferredDo then
+            vp.activeEquippedRestore = nil
+        end
+        return false
+    end
+
+    local function CheckPendingUnequip()
+        local u = vp.pendingUnequip
+        if not u then return false end
+        local now = GetTime()
+        if (now - (u.at or 0)) > 2.2 then
+            vp.pendingUnequip = nil
+            vp.unequipRetries = vp.unequipRetries or {}
+            local rKey = u.invSlot or 0
+            local tries = (vp.unequipRetries[rKey] or 0) + 1
+            vp.unequipRetries[rKey] = tries
+            if tries >= 2 then
+                vp.unequipRetries[rKey] = nil
+                if vp.skip and u.invSlot and u.link then
+                    vp.skip["eq:" .. u.invSlot .. ":" .. u.link .. ":" .. (tonumber(u.forge) or 0)] = "unequip_timeout"
+                end
+                MarkValdrisSkipItem(u.eid, u.sfx, u.forge, "unequip_timeout")
+            end
+            if vp.running then AP:ScheduleValdrisStep(0.05) end
+            return false
+        end
+        local ab, as
+        local lk = (type(GetContainerItemLink) == "function") and GetContainerItemLink(u.bag, u.slot)
+        if lk and (lk == u.link or (u.eid and AP.ExtractItemId and AP.ExtractItemId(lk) == u.eid)) then
+            ab, as = u.bag, u.slot
+        elseif u.link and type(GetContainerItemLink) == "function" then
+            for b = 0, 4 do
+                local nS = (type(GetContainerNumSlots) == "function" and GetContainerNumSlots(b)) or 0
+                for s = 1, nS do
+                    local cl = GetContainerItemLink(b, s)
+                    if cl == u.link and (not u.beforeLinks or u.beforeLinks[b * 100 + s] ~= cl) then
+                        ab, as = b, s
+                        break
+                    end
+                end
+                if ab then break end
+            end
+        end
+        if ab and as then
+            vp.pendingUnequip = nil
+            if vp.unequipRetries and u.invSlot then vp.unequipRetries[u.invSlot] = nil end
+            if u.forge ~= nil then
+                AP.forgeBag = AP.forgeBag or {}
+                AP.forgeBag[ab] = AP.forgeBag[ab] or {}
+                AP.forgeBag[ab][as] = u.forge
+            end
+            if not vp.running then
+                SelectBagSlotInValdris(ab, as)
+            end
+            if not u.silent and DEFAULT_CHAT_FRAME then
+                AP.Chat("|cff38bdf8[Прогрессия]|r Снято в сумку и выбрано: " .. tostring(u.link))
+            end
+            if u.onReady then pcall(u.onReady, ab, as, u.invSlot) end
+            return true
+        end
+        return false
+    end
+
+    local function CheckPendingBankTake()
+        local bt = vp.pendingBankTake
+        if not bt then return false end
+        local now = GetTime()
+        if (now - (bt.at or 0)) > 3.2 then
+            vp.pendingBankTake = nil
+            vp.bankTakeRetries = vp.bankTakeRetries or {}
+            local rKey = bt.guid or bt.entry or 0
+            local tries = (vp.bankTakeRetries[rKey] or 0) + 1
+            vp.bankTakeRetries[rKey] = tries
+            if tries >= 2 then
+                vp.bankTakeRetries[rKey] = nil
+                if bt.guid and vp.skip then
+                    vp.skip["ib:" .. bt.guid .. ":" .. (tonumber(bt.forge) or 0)] = "bank_take_timeout"
+                end
+                MarkValdrisSkipItem(bt.entry, bt.sfx, bt.forge, "bank_take_timeout")
+            end
+            if vp.running then AP:ScheduleValdrisStep(0.10) end
+            return false
+        end
+        if type(GetContainerNumSlots) ~= "function" or type(GetContainerItemLink) ~= "function" then return false end
+        local ab, as, alk
+        for b = 0, 4 do
+            local nS = GetContainerNumSlots(b) or 0
+            for s = 1, nS do
+                local lk = GetContainerItemLink(b, s)
+                if lk and lk ~= (bt.beforeLinks and bt.beforeLinks[b * 100 + s]) then
+                    local eid = AP.ExtractItemId and AP.ExtractItemId(lk)
+                    if (bt.entry and eid == bt.entry) or (bt.link and lk == bt.link) then
+                        ab, as, alk = b, s, lk
+                        break
+                    end
+                end
+            end
+            if ab then break end
+        end
+        if ab and as then
+            vp.pendingBankTake = nil
+            if vp.bankTakeRetries then vp.bankTakeRetries[bt.guid or bt.entry or 0] = nil end
+            AP.forgeBag = AP.forgeBag or {}
+            AP.forgeBag[ab] = AP.forgeBag[ab] or {}
+            if bt.forge and bt.forge >= 0 then
+                AP.forgeBag[ab][as] = bt.forge
+            end
+            if not vp.running then
+                SelectBagSlotInValdris(ab, as)
+            end
+            if not bt.silent and DEFAULT_CHAT_FRAME then
+                AP.Chat("|cff38bdf8[Прогрессия]|r Забрано из Банка вещей и выбрано: " .. tostring(alk or bt.link))
+            end
+            if bt.onReady then pcall(bt.onReady, ab, as, bt.entry, alk or bt.link) end
+            return true
+        end
+        return false
+    end
+
+    local function ReturnActiveBankItem()
+        local br = vp.activeBankReturn
+        if not br then return false end
+        local busy = IsPlayerBusyCombatOrDead()
+        if busy or type(SS._ibSendAddon) ~= "function" then return false end
+        if type(GetContainerNumSlots) ~= "function" or type(GetContainerItemLink) ~= "function" then return false end
+        local b, s, lk
+        local wantSfx = tonumber(br.sfx)
+        if br.bag and br.slot then
+            local cl = GetContainerItemLink(br.bag, br.slot)
+            if cl and AP.ExtractItemId and AP.ExtractItemId(cl) == br.entry then
+                local sfxNow = (AP.ExtractSuffix and AP.ExtractSuffix(cl)) or 0
+                if wantSfx == nil or sfxNow == wantSfx then
+                    b, s, lk = br.bag, br.slot, cl
+                end
+            end
+        end
+        if not b then
+            for cb = 0, 4 do
+                local nS = GetContainerNumSlots(cb) or 0
+                for cs = 1, nS do
+                    local cl = GetContainerItemLink(cb, cs)
+                    if cl and AP.ExtractItemId and AP.ExtractItemId(cl) == br.entry then
+                        local sfxNow = (AP.ExtractSuffix and AP.ExtractSuffix(cl)) or 0
+                        if wantSfx == nil or sfxNow == wantSfx then
+                            b, s, lk = cb, cs, cl
+                            break
+                        elseif not b then
+                            b, s, lk = cb, cs, cl
+                        end
+                    end
+                end
+                if b and (wantSfx == nil or ((AP.ExtractSuffix and AP.ExtractSuffix(lk)) or 0) == wantSfx) then break end
+            end
+        end
+        if not b or not s then
+            if not vp.pendingRelocate and not vp.deferredDo then
+                vp.activeBankReturn = nil
+            end
+            return false
+        end
+        local srvBag = (b == 0) and 255 or (18 + b)
+        local srvSlot = (b == 0) and (22 + s) or (s - 1)
+        if SS._ibSendAddon("ACMSG_IB_PUT", srvBag .. ":" .. srvSlot) then
+            local nowT = GetTime()
+            vp.lastIbSendAt = nowT
+            vp.activeBankReturn = nil
+            vp.pendingBankReturn = { bag = b, slot = s, entry = br.entry, sfx = br.sfx, link = lk, retries = br.retries or 0, at = nowT }
+            return true
+        end
+        return false
+    end
+
+    local function CheckPendingBankReturn()
+        local pr = vp.pendingBankReturn
+        if not pr then return false end
+        local now = GetTime()
+        if (now - (pr.at or 0)) > 1.4 then
+            vp.pendingBankReturn = nil
+            return false
+        end
+        local lk = (type(GetContainerItemLink) == "function") and GetContainerItemLink(pr.bag, pr.slot)
+        if not lk or (pr.entry and AP.ExtractItemId and AP.ExtractItemId(lk) ~= pr.entry) then
+            vp.pendingBankReturn = nil
+            return true
+        end
+        return false
+    end
+
+    function AP:PickBankItemForValdris(guid, link, forge, opts)
+        if not IsValdrisFrameOpen() then
+            return false, "Откройте окно улучшения (Прогрессия предметов)"
+        end
+        local busy, why = IsPlayerBusyCombatOrDead()
+        if busy then return false, (why == "combat") and "В бою недоступно" or "Персонаж мертв" end
+        if type(CursorHasItem) == "function" and CursorHasItem() then
+            return false, "Освободите курсор"
+        end
+        guid = tonumber(guid)
+        if not guid or guid <= 0 then return false, "Некорректный предмет" end
+        local eid = AP.ExtractItemId and AP.ExtractItemId(link)
+        local okElig, eligErr = CheckValdrisEligibleEid(eid)
+        if not okElig then return false, eligErr end
+        if vp.pendingBankTake and (GetTime() - (vp.pendingBankTake.at or 0)) <= 3.2 then
+            return false, "Ожидается забор вещи из Банка вещей"
+        end
+        local fb, fs = FindFreeNormalBagSlot()
+        if not fb or not fs then
+            AP.Chat("|cffffd200[Прогрессия]|r Нет свободного места в обычных сумках, чтобы забрать вещь из Банка вещей.")
+            return false, "bag_full"
+        end
+        local beforeLinks = SnapshotBagLinks()
+        vp.pauseEquipUntil = GetTime() + 12.0
+        vp.pendingBankTake = {
+            guid = guid,
+            entry = eid,
+            sfx = (AP.ExtractSuffix and AP.ExtractSuffix(link)) or 0,
+            forge = tonumber(forge) or 0,
+            link = link,
+            beforeLinks = beforeLinks,
+            at = GetTime(),
+            silent = opts and opts.silent,
+            onReady = opts and opts.onReady,
+        }
+        if not AP:TakeItemBankItem(guid) then
+            vp.pendingBankTake = nil
+            return false, "Ошибка запроса предмета из Банка вещей"
+        end
+        vp.lastIbSendAt = GetTime()
+        if vpPicker and vpPicker:IsShown() and not (opts and opts.keepPicker) then vpPicker:Hide() end
+        if CheckPendingBankTake() then
+            return true, "picked"
+        end
+        vpDrv:Show()
+        return true, "waiting_bag"
+    end
+
+    local function ResolvePendingRelocate()
+        local pr = vp.pendingRelocate
+        if not pr then return false end
+        local now = GetTime()
+        if (now - (pr.at or 0)) > 2.5 then
+            vp.pendingRelocate = nil
+            return false
+        end
+        if type(GetContainerItemLink) ~= "function" then return false end
+        local wantSfx = tonumber(pr.sfx)
+        local fb, fs, flk = nil, nil, nil
+        -- 1) Direct slot from ASMSG_IPROG_RESULT
+        if pr.rBag and pr.rSlot then
+            local lkR = GetContainerItemLink(pr.rBag, pr.rSlot)
+            if lkR and AP.ExtractItemId and AP.ExtractItemId(lkR) == pr.entry then
+                local sfxR = (AP.ExtractSuffix and AP.ExtractSuffix(lkR)) or 0
+                if wantSfx == nil or sfxR == wantSfx then
+                    fb, fs, flk = pr.rBag, pr.rSlot, lkR
+                end
+            end
+        end
+        -- 2) Full bag scan for relocated recreated item (strictly newly-changed slots; never hijack untouched duplicate copies)
+        if not fb and type(GetContainerNumSlots) == "function" then
+            for b = 0, 4 do
+                local nS = GetContainerNumSlots(b) or 0
+                for s = 1, nS do
+                    local lk = GetContainerItemLink(b, s)
+                    if lk and AP.ExtractItemId and AP.ExtractItemId(lk) == pr.entry then
+                        local sfxNow = (AP.ExtractSuffix and AP.ExtractSuffix(lk)) or 0
+                        if wantSfx == nil or sfxNow == wantSfx then
+                            local prevLk = pr.beforeLinks and pr.beforeLinks[b * 100 + s] or nil
+                            if prevLk ~= lk then
+                                fb, fs, flk = b, s, lk
+                                break
+                            end
+                        end
+                    end
+                end
+                if fb then break end
+            end
+        end
+        if fb and fs and flk then
+            AP.forgeBag = AP.forgeBag or {}
+            AP.forgeBag[fb] = AP.forgeBag[fb] or {}
+            AP.forgeBag[fb][fs] = pr.to
+            if vp.activeEquippedRestore and vp.activeEquippedRestore.entry == pr.entry then
+                vp.activeEquippedRestore.bag = fb
+                vp.activeEquippedRestore.slot = fs
+            end
+            if vp.activeBankReturn and vp.activeBankReturn.entry == pr.entry then
+                vp.activeBankReturn.bag = fb
+                vp.activeBankReturn.slot = fs
+                vp.activeBankReturn.link = flk
+            end
+            vp.pendingRelocate = nil
+            return true
+        end
+        return false
+    end
+
+    function AP:GetValdrisUpgradeSummary(fastOnly)
+        local cands, totalEligible, needsWarm = AP:GetValdrisCandidates()
+        return {
+            running = vp.running == true,
+            windowOpen = IsValdrisFrameOpen(),
+            maxTier = AP:GetValdrisMaxTier(),
+            sortMode = AP:GetValdrisSort(),
+            autoOpen = (AP:GetSetting("valdrisAutoOpen") == true),
+            includeEquipped = (AP:GetSetting("valdrisIncludeEquipped") == true),
+            includeBank = (AP:GetSetting("valdrisIncludeBank") ~= false),
+            eligibleCount = #cands,
+            totalEligible = totalEligible or 0,
+            needsWarm = needsWarm == true,
+            doneCount = vp.doneCount or 0,
+            lastName = vp.lastName,
+            lastError = vp.lastError,
+            nextCand = cands[1],
+        }
+    end
+
+    local function RefreshValdrisSortButton(btn)
+        if not (btn and btn.label) then return end
+        local def = GetValdrisSortDef(AP:GetValdrisSort())
+        if def.key ~= "default" then
+            btn.label:SetText("|cff40ff40" .. def.btnLabel .. "|r")
+        else
+            btn.label:SetText(def.btnLabel)
+        end
+    end
+
+    RefreshValdrisRunningBtn = function()
+        if not (vpBar and vpBar.goBtn and vpBar.goBtn.label) then return end
+        vp.lastBarUiAt = GetTime()
+        if not vp.running then return end
+        PS.PaintBtn(vpBar.goBtn, "red")
+        local wait = (vp.nextDoAt or 0) - vp.lastBarUiAt
+        if wait > 0.2 then
+            vpBar.goBtn.label:SetText(string.format("Стоп %dс (%d)", math.ceil(wait), vp.doneCount or 0))
+        elseif (vp.warmRetries or 0) > 0 and not vp.inFlightQuery and not vp.inFlightDo then
+            vpBar.goBtn.label:SetText("Кэш (" .. (vp.doneCount or 0) .. ")...")
+        else
+            vpBar.goBtn.label:SetText("Стоп (" .. (vp.doneCount or 0) .. ")")
+        end
+    end
+
+    RefreshValdrisBar = function()
+        if not vpBar then return end
+        local open = IsValdrisFrameOpen()
+        if not open or AP:GetSetting("showValdrisBar") == false then
+            vpBar:Hide()
+            if vpPicker then vpPicker:Hide() end
+            if vpSortMenu then vpSortMenu:Hide() end
+            return
+        end
+        vp.lastBarUiAt = GetTime()
+        vpBar:Show()
+        -- Skip expensive full bag+ItemBank candidate scan while auto-upgrade is actively running
+        local sum = (not vp.running) and AP:GetValdrisUpgradeSummary(false) or nil
+        local maxT = (sum and sum.maxTier) or AP:GetValdrisMaxTier() or 3
+        if vpBar.pickBtn then
+            local lp = vp.lastPicked
+            local curLk = (lp and lp.bag and lp.slot and type(GetContainerItemLink) == "function")
+                and GetContainerItemLink(lp.bag, lp.slot) or nil
+            if lp and curLk == lp.link then
+                local lpEid = AP.ExtractItemId and AP.ExtractItemId(curLk)
+                local lpForge = ResolveBagForge(lp.bag, lp.slot, lpEid)
+                if vpBar.pickBtn.icon then
+                    local tx = lp.tex or DEFAULT_PICK_ICON
+                    vpBar.pickBtn.icon:SetTexture(tx)
+                    if type(tx) == "string" and tx:find("PrimeHub\\tex\\", 1, true) then
+                        vpBar.pickBtn.icon:SetTexCoord(0, 1, 0, 1)
+                    else
+                        vpBar.pickBtn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                    end
+                end
+                ApplyForgeIconVisual(vpBar.pickBtn.iconBox, vpBar.pickBtn.forgeBadge, nil, lpForge, lp.q, false)
+                if vpBar.pickBtn.label then vpBar.pickBtn.label:SetText(CropText(lp.name or "Выбрано", 15)) end
+            else
+                if vpBar.pickBtn.icon then
+                    vpBar.pickBtn.icon:SetTexture(DEFAULT_PICK_ICON)
+                    if type(DEFAULT_PICK_ICON) == "string" and DEFAULT_PICK_ICON:find("PrimeHub\\tex\\", 1, true) then
+                        vpBar.pickBtn.icon:SetTexCoord(0, 1, 0, 1)
+                    else
+                        vpBar.pickBtn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+                    end
+                end
+                ApplyForgeIconVisual(vpBar.pickBtn.iconBox, vpBar.pickBtn.forgeBadge, nil, 0, nil, false)
+                if vpBar.pickBtn.label then vpBar.pickBtn.label:SetText("Выбрать вещь") end
+            end
+        end
+        if vpBar.tierBtn and vpBar.tierBtn.label then
+            vpBar.tierBtn.label:SetText("Цель: " .. (TIER_SHORT[maxT] or tostring(maxT)))
+        end
+        RefreshValdrisSortButton(vpBar.sortBtn)
+        if vpSortMenu and vpSortMenu:IsShown() and vpSortMenu.UpdateActive then vpSortMenu.UpdateActive() end
+        if vpBar.incBkChk then
+            local bkOn = (AP:GetSetting("valdrisIncludeBank") ~= false)
+            if PS and PS.StyleCheck then
+                PS.StyleCheck(vpBar.incBkChk._box, vpBar.incBkChk._mk, bkOn)
+            else
+                vpBar.incBkChk._mk:SetText(bkOn and "|cff40ff40V|r" or "")
+                PS.StyleBox(vpBar.incBkChk._box, bkOn and 0.75 or 0.55, bkOn)
+            end
+        end
+        if vpBar.incEqChk then
+            local eqOn = (AP:GetSetting("valdrisIncludeEquipped") == true)
+            if PS and PS.StyleCheck then
+                PS.StyleCheck(vpBar.incEqChk._box, vpBar.incEqChk._mk, eqOn)
+            else
+                vpBar.incEqChk._mk:SetText(eqOn and "|cff40ff40V|r" or "")
+                PS.StyleBox(vpBar.incEqChk._box, eqOn and 0.75 or 0.55, eqOn)
+            end
+        end
+        if vpBar.autoChk then
+            local on = (AP:GetSetting("valdrisAutoOpen") == true)
+            if PS and PS.StyleCheck then
+                PS.StyleCheck(vpBar.autoChk._box, vpBar.autoChk._mk, on)
+            else
+                vpBar.autoChk._mk:SetText(on and "|cff40ff40V|r" or "")
+                PS.StyleBox(vpBar.autoChk._box, on and 0.75 or 0.55, on)
+            end
+        end
+        if vpBar.goBtn and vpBar.goBtn.label then
+            if vp.running then
+                RefreshValdrisRunningBtn()
+            else
+                local cnt = (sum and sum.totalEligible) or 0
+                PS.PaintBtn(vpBar.goBtn, cnt > 0 and "green" or "dark")
+                vpBar.goBtn.label:SetText("Улучшать (" .. cnt .. ")")
+            end
+        end
+        if sum and sum.needsWarm and not vp.running and AP.After and not vp.barWarmScheduled and (vp.barWarmCount or 0) < 3 then
+            vp.barWarmScheduled = true
+            vp.barWarmCount = (vp.barWarmCount or 0) + 1
+            AP.After(0.55, function()
+                vp.barWarmScheduled = false
+                if IsValdrisFrameOpen() and not vp.running then RefreshValdrisBar() end
+            end, "ap_vp_bar_warm")
+        end
+    end
+
+    function AP:StopValdrisAutoUpgrade(why)
+        local wasRunning = vp.running == true
+        vp.running = false
+        vp.pending = false
+        vp.inFlightQuery = nil
+        local hasDeferredRestore = (vp.activeEquippedRestore ~= nil) or (vp.activeBankReturn ~= nil)
+        if vp.inFlightDo then
+            if hasDeferredRestore then
+                vp.deferredDo = vp.inFlightDo
+            end
+            vp.inFlightDo = nil
+        end
+        if not hasDeferredRestore then
+            vp.pendingRelocate = nil
+            vp.deferredDo = nil
+        elseif vp.pendingRelocate then
+            ResolvePendingRelocate()
+        end
+        if why ~= "combat" and why ~= "dead" and not vp.pendingRelocate and not vp.deferredDo then
+            RestoreActiveEquippedItem()
+            ReturnActiveBankItem()
+        end
+        local stillNeedsDrv = (vp.pendingUnequip ~= nil) or (vp.pendingBankTake ~= nil)
+            or (vp.pendingBankReturn ~= nil) or (vp.pendingRelocate ~= nil)
+            or (vp.activeEquippedRestore ~= nil) or (vp.activeBankReturn ~= nil)
+            or (vp.deferredDo ~= nil)
+        if stillNeedsDrv then
+            vpDrv:Show()
+        else
+            vpDrv:Hide()
+        end
+        RefreshValdrisBar()
+        if wasRunning and DEFAULT_CHAT_FRAME and why then
+            if why == "done" then
+                AP.Chat(string.format("|cff40ff40[Прогрессия]|r Готово! Улучшено предметов: %d.", vp.doneCount or 0))
+            elseif why == "combat" then
+                AP.Chat("|cffffd200[Прогрессия]|r Автоулучшение остановлено (вход в бой).")
+            elseif why == "user" then
+                AP.Chat(string.format("|cff38bdf8[Прогрессия]|r Автоулучшение остановлено (улучшено: %d).", vp.doneCount or 0))
+            elseif why ~= "closed" then
+                AP.Chat("|cffffd200[Прогрессия]|r Остановлено: " .. tostring(why))
+            end
+        end
+        if AP:GetSetting("ibAutoEquip") == true and type(AP.ScheduleItemBankAutoEquip) == "function" then
+            AP:ScheduleItemBankAutoEquip(0.35)
+        end
+        AP:Fire("SERVER_SYNC_UPDATED", "VALDRIS_STOP")
+    end
+
+    function AP:ScheduleValdrisStep(delay)
+        if not vp.running then
+            vp.pending = false
+            if not AP.HasValdrisPendingOps(vp) then
+                vpDrv:Hide()
+            end
+            return false
+        end
+        local now = GetTime()
+        local targetAt = now + (delay or 0.15)
+        if not vp.pending or targetAt < (vp.scheduledAt or 0) or (vp.scheduledAt or 0) <= now then
+            vp.scheduledAt = targetAt
+        end
+        vp.pending = true
+        vpDrv:Show()
+        return true
+    end
+
+    local function IsActiveBagItemLockedOrWarming(rec)
+        if not rec or not rec.entry or type(GetContainerItemLink) ~= "function" then return false end
+        local wantSfx = tonumber(rec.sfx)
+        local function checkSlot(b, s)
+            local lk = GetContainerItemLink(b, s)
+            if not lk then return false end
+            local e = AP.ExtractItemId and AP.ExtractItemId(lk)
+            if e ~= rec.entry then return false end
+            local sfxNow = (AP.ExtractSuffix and AP.ExtractSuffix(lk)) or 0
+            if wantSfx ~= nil and sfxNow ~= wantSfx then return false end
+            if type(GetContainerItemInfo) == "function" then
+                local _, _, lck = GetContainerItemInfo(b, s)
+                if lck == true or lck == 1 then return true end
+            end
+            local _, _, _, equipLoc = ResolveItemEquipMeta(lk, e)
+            if not equipLoc or equipLoc == "" then return true end
+            return false
+        end
+        if rec.bag and rec.slot and checkSlot(rec.bag, rec.slot) then
+            return true
+        end
+        if type(GetContainerNumSlots) == "function" then
+            for b = 0, 4 do
+                local nS = GetContainerNumSlots(b) or 0
+                for s = 1, nS do
+                    if checkSlot(b, s) then
+                        rec.bag, rec.slot = b, s
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    function AP:RunValdrisStep()
+        if not vp.running then return false, "stopped" end
+        if not IsValdrisFrameOpen() then
+            AP:StopValdrisAutoUpgrade("closed")
+            return false, "closed"
+        end
+        if vp.hello and vp.hello.enabled == false then
+            AP:StopValdrisAutoUpgrade("Ковка выключена сервером")
+            return false, "disabled"
+        end
+        local busy, why = IsPlayerBusyCombatOrDead()
+        if busy then
+            AP:StopValdrisAutoUpgrade(why == "combat" and "combat" or "Персонаж мертв")
+            return false, why
+        end
+
+        if vp.pendingUnequip then
+            if CheckPendingUnequip() then
+                AP:ScheduleValdrisStep(0.01)
+            else
+                AP:ScheduleValdrisStep(0.04)
+            end
+            return false, "unequipping"
+        end
+        if vp.pendingBankTake then
+            if CheckPendingBankTake() then
+                AP:ScheduleValdrisStep(0.01)
+            else
+                AP:ScheduleValdrisStep(0.04)
+            end
+            return false, "bank_taking"
+        end
+        if vp.pendingBankReturn then
+            if not CheckPendingBankReturn() then
+                AP:ScheduleValdrisStep(0.04)
+                return false, "bank_returning"
+            end
+        end
+        if vp.pendingRelocate then
+            if ResolvePendingRelocate() then
+                AP:ScheduleValdrisStep(0.01)
+            else
+                AP:ScheduleValdrisStep(0.04)
+            end
+            return false, "relocating"
+        end
+
+        local now = GetTime()
+        if vp.inFlightDo then
+            if (now - (vp.inFlightDo.at or 0)) < 5.0 then
+                AP:ScheduleValdrisStep(0.15)
+                return false, "in_flight_do"
+            end
+            vp.skip[vp.inFlightDo.key] = "timeout"
+            MarkValdrisSkipItem(vp.inFlightDo.entry, vp.inFlightDo.sfx, vp.inFlightDo.from, "timeout")
+            vp.inFlightDo = nil
+        end
+        if vp.inFlightQuery then
+            if (now - (vp.inFlightQuery.at or 0)) < 2.2 then
+                AP:ScheduleValdrisStep(0.12)
+                return false, "in_flight_query"
+            end
+            vp.skip[vp.inFlightQuery.key] = "q_timeout"
+            MarkValdrisSkipItem(vp.inFlightQuery.entry, vp.inFlightQuery.sfx, vp.inFlightQuery.forge, "q_timeout")
+            vp.inFlightQuery = nil
+        end
+
+        local cands, _, needsWarm = AP:GetValdrisCandidates()
+        local cand = cands[1]
+        -- Finish remaining tiers on the currently active unequipped/bank-taken item before switching to another item
+        local function findActiveBagCand(rec)
+            local fallback = nil
+            for _, c in ipairs(cands) do
+                if not c.isEquipped and not c.isBank and c.eid == rec.entry and (rec.sfx == nil or (c.sfx or 0) == rec.sfx) then
+                    if c.bag == rec.bag and c.slot == rec.slot then return c end
+                    if not fallback then fallback = c end
+                end
+            end
+            return fallback
+        end
+        if vp.activeEquippedRestore then
+            local ar = vp.activeEquippedRestore
+            local activeCand = findActiveBagCand(ar)
+            if activeCand then
+                ar.lockWaitAt = nil
+                ar.bag, ar.slot = activeCand.bag, activeCand.slot
+                cand = activeCand
+            else
+                if IsActiveBagItemLockedOrWarming(ar) then
+                    ar.lockWaitAt = ar.lockWaitAt or now
+                    if (now - ar.lockWaitAt) < 1.5 then
+                        AP:ScheduleValdrisStep(0.06)
+                        return false, "active_slot_locked"
+                    end
+                end
+                ar.lockWaitAt = nil
+                RestoreActiveEquippedItem()
+                if vp.activeEquippedRestore then
+                    AP:ScheduleValdrisStep(0.25)
+                    return false, "restoring_equip"
+                end
+                cands, _, needsWarm = AP:GetValdrisCandidates()
+                cand = cands[1]
+            end
+        end
+        if vp.activeBankReturn then
+            local br = vp.activeBankReturn
+            local activeCand = findActiveBagCand(br)
+            if activeCand then
+                br.lockWaitAt = nil
+                br.bag, br.slot = activeCand.bag, activeCand.slot
+                cand = activeCand
+            else
+                if IsActiveBagItemLockedOrWarming(br) then
+                    br.lockWaitAt = br.lockWaitAt or now
+                    if (now - br.lockWaitAt) < 1.5 then
+                        AP:ScheduleValdrisStep(0.06)
+                        return false, "active_slot_locked"
+                    end
+                end
+                br.lockWaitAt = nil
+                local ibGap = (vp.lastIbSendAt or 0) + 0.16 - now
+                if ibGap > 0 then
+                    AP:ScheduleValdrisStep(ibGap)
+                    return false, "ib_throttle"
+                end
+                if ReturnActiveBankItem() then
+                    AP:ScheduleValdrisStep(0.04)
+                    return false, "bank_returning"
+                end
+                cands, _, needsWarm = AP:GetValdrisCandidates()
+                cand = cands[1]
+            end
+        end
+
+        if not cand then
+            if needsWarm and (vp.warmRetries or 0) < 6 then
+                vp.warmRetries = (vp.warmRetries or 0) + 1
+                if vp.warmRetries == 1 and DEFAULT_CHAT_FRAME then
+                    AP.Chat("|cff38bdf8[Прогрессия]|r Загрузка кэша предметов...")
+                end
+                AP:ScheduleValdrisStep(0.35)
+                RefreshValdrisRunningBtn()
+                return true, "warming"
+            end
+            AP:StopValdrisAutoUpgrade((vp.doneCount or 0) > 0 and "done" or "Нет вещей, готовых к улучшению")
+            return false, "done"
+        end
+        vp.warmRetries = 0
+
+        if cand.isBank or cand.isEquipped then
+            local swapKey = (cand.eid or 0) .. ":" .. (cand.sfx or 0)
+            vp.swapAttempts = vp.swapAttempts or {}
+            if (vp.swapAttempts[swapKey] or 0) >= 2 then
+                vp.skip[cand.key] = "swap_loop"
+                MarkValdrisSkipAnyTier(cand.eid, cand.sfx, "swap_loop")
+                AP.Chat("|cffff8040[Прогрессия]|r Пропуск " .. tostring(cand.link or cand.name or cand.eid) .. ": не удалось улучшить после перекладки.")
+                AP:ScheduleValdrisStep(0.01)
+                return false, "swap_loop"
+            end
+        end
+
+        if cand.isBank then
+            local ibGap = (vp.lastIbSendAt or 0) + 0.16 - now
+            if ibGap > 0 then
+                AP:ScheduleValdrisStep(ibGap)
+                return false, "ib_throttle"
+            end
+            local okBk, resBk = AP:PickBankItemForValdris(cand.ibGuid, cand.link, cand.forge, {
+                silent = true,
+                keepPicker = true,
+                onReady = function(ab, as, eid)
+                    vp.activeBankReturn = { entry = eid, sfx = cand.sfx or 0, bag = ab, slot = as, link = cand.link }
+                    if vp.running then AP:ScheduleValdrisStep(0.01) end
+                end,
+            })
+            if not okBk then
+                if resBk == "bag_full" then
+                    vp.bankSpaceFull = true
+                else
+                    vp.skip[cand.key] = resBk or "bank_take_err"
+                end
+                AP:ScheduleValdrisStep(0.01)
+                return false, resBk
+            end
+            local swapKey = (cand.eid or 0) .. ":" .. (cand.sfx or 0)
+            vp.swapAttempts[swapKey] = (vp.swapAttempts[swapKey] or 0) + 1
+            AP:ScheduleValdrisStep((resBk == "picked") and 0.01 or 0.04)
+            return true, "bank_take", cand
+        end
+
+        if cand.isEquipped then
+            local okEq, resEq = AP:PickEquippedItemForValdris(cand.invSlot, {
+                silent = true,
+                keepPicker = true,
+                onReady = function(fb, fs, origInv)
+                    vp.activeEquippedRestore = { invSlot = origInv, entry = cand.eid, sfx = cand.sfx or 0, bag = fb, slot = fs }
+                    if vp.running then AP:ScheduleValdrisStep(0.01) end
+                end,
+            })
+            if not okEq then
+                vp.skip[cand.key] = resEq or "unequip_err"
+                AP:ScheduleValdrisStep(0.01)
+                return false, resEq
+            end
+            local swapKey = (cand.eid or 0) .. ":" .. (cand.sfx or 0)
+            vp.swapAttempts[swapKey] = (vp.swapAttempts[swapKey] or 0) + 1
+            AP:ScheduleValdrisStep((resEq == "picked") and 0.01 or 0.04)
+            return true, "unequip", cand
+        end
+
+        local rec = vp.readyInfo[cand.key]
+        if not rec then
+            local sent = SendIProgSrv("ACMSG_IPROG_QUERY", cand.bag .. ":" .. cand.slot)
+            if not sent then
+                AP:StopValdrisAutoUpgrade("Ошибка отправки запроса")
+                return false, "send_failed"
+            end
+            vp.inFlightQuery = { key = cand.key, bag = cand.bag, slot = cand.slot, link = cand.link, entry = cand.eid, sfx = cand.sfx or 0, forge = cand.forge or 0, at = now }
+            AP:ScheduleValdrisStep(0.20)
+            RefreshValdrisRunningBtn()
+            return true, "query", cand
+        end
+
+        local curLk = (type(GetContainerItemLink) == "function") and GetContainerItemLink(cand.bag, cand.slot)
+        if curLk ~= cand.link or not rec.guid or rec.guid <= 0 then
+            vp.readyInfo[cand.key] = nil
+            vp.staleSlotHits = vp.staleSlotHits or {}
+            local hits = (vp.staleSlotHits[cand.key] or 0) + 1
+            vp.staleSlotHits[cand.key] = hits
+            if hits >= 3 then
+                vp.skip[cand.key] = "stale_slot"
+                MarkValdrisSkipItem(cand.eid, cand.sfx, cand.forge, "stale_slot")
+            end
+            AP:ScheduleValdrisStep(0.04)
+            return false, "stale_slot"
+        end
+
+        if now < (vp.nextDoAt or 0) then
+            AP:ScheduleValdrisStep(math_max(0.01, (vp.nextDoAt or now) - now))
+            RefreshValdrisRunningBtn()
+            return false, "throttle_wait"
+        end
+
+        -- Snapshot occupied bag slots so relocation to another bag/slot resolves in 0ms instead of timing out 2.5s
+        local beforeLinks = SnapshotBagLinks()
+
+        local sent = SendIProgSrv("ACMSG_IPROG_DO", rec.bag .. ":" .. rec.slot .. ":" .. rec.guid)
+        if not sent then
+            AP:StopValdrisAutoUpgrade("Ошибка отправки улучшения")
+            return false, "send_failed"
+        end
+        vp.lastDoSentAt = now
+        vp.inFlightDo = {
+            key = cand.key,
+            bag = rec.bag,
+            slot = rec.slot,
+            guid = rec.guid,
+            entry = rec.entry,
+            sfx = rec.suffix or cand.sfx or 0,
+            rule = rec.rule or 0,
+            from = rec.cur,
+            to = rec.next,
+            name = cand.name,
+            link = cand.link,
+            beforeLinks = beforeLinks,
+            at = now,
+        }
+        vp.lastName = cand.name
+        AP:ScheduleValdrisStep(0.25)
+        RefreshValdrisRunningBtn()
+        return true, "do", cand
+    end
+
+    function AP:StartValdrisAutoUpgrade()
+        if not IsValdrisFrameOpen() then
+            return false, "Откройте окно улучшения (Прогрессия предметов)"
+        end
+        local busy = IsPlayerBusyCombatOrDead()
+        if busy then return false, "В бою недоступно" end
+        local ipf = rawget(_G, "ItemProgressFrame")
+        if IsValdrisDispTabOpen() and type(_G.ItemProgress_SetTab) == "function" then
+            pcall(_G.ItemProgress_SetTab, 1)
+        elseif ipf and ipf.DustLeftInset and type(ipf.DustLeftInset.IsShown) == "function" and ipf.DustLeftInset:IsShown()
+           and type(_G.ItemProgress_SetTab) == "function" then
+            pcall(_G.ItemProgress_SetTab, 1)
+        end
+        if not vp.hello and (GetTime() - (vp.lastSyncAt or 0)) >= 2.0 then
+            vp.lastSyncAt = GetTime()
+            SendIProgSrv("ACMSG_IPROG_SYNC", "")
+        end
+        vp.running = true
+        vp.skip = {}
+        vp.skipItem = {}
+        vp.skipItemAny = {}
+        vp.swapAttempts = {}
+        vp.staleSlotHits = {}
+        vp.unequipRetries = {}
+        vp.bankTakeRetries = {}
+        vp.throttleStreak = 0
+        vp.blockedByTier = {}
+        vp.blockedRules = {}
+        vp.absorbedMaxSession = {}
+        vp.sortMetaCache = {}
+        vp.readyInfo = {}
+        if type(vp.passiveInfo) == "table" and type(GetContainerItemLink) == "function" then
+            local now = GetTime()
+            local maxT = AP:GetValdrisMaxTier()
+            for slotKey, p in pairs(vp.passiveInfo) do
+                local lkNow = GetContainerItemLink(p.bag, p.slot)
+                if lkNow and lkNow == p.link and (now - (p.at or 0)) < 25 and (p.cur or 0) < maxT and (p.nxt or 0) <= maxT then
+                    vp.readyInfo[p.bag .. ":" .. p.slot .. ":" .. lkNow .. ":" .. (p.cur or 0)] = {
+                        bag = p.bag,
+                        slot = p.slot,
+                        guid = p.guid,
+                        entry = p.entry,
+                        suffix = p.suffix,
+                        rule = p.rule or 0,
+                        cur = p.cur,
+                        next = p.nxt,
+                    }
+                else
+                    vp.passiveInfo[slotKey] = nil
+                end
+            end
+        end
+        vp.doneCount = 0
+        vp.cleanStreak = 0
+        vp.warmRetries = 0
+        vp.warmAttempts = {}
+        vp.lastError = nil
+        vp.inFlightQuery = nil
+        vp.inFlightDo = nil
+        vp.bankSpaceFull = false
+        if vpPicker and vpPicker:IsShown() then vpPicker:Hide() end
+        RefreshValdrisBar()
+        return AP:RunValdrisStep()
+    end
+
+    local function BumpValdrisThrottle(isThrottled)
+        if isThrottled then
+            local thr = (vp.hello and vp.hello.throttleMs) or 3000
+            vp.cleanStreak = 0
+            vp.throttleMargin = math.min(0.20, (vp.throttleMargin or 0.02) + 0.05)
+            vp.throttleSec = (thr > 0) and (thr / 1000 + vp.throttleMargin) or 0.02
+        end
+        return math.min(1.20, 0.25 * (vp.throttleStreak or 1))
+    end
+
+    local IPROG_HANDLERS = {
+        ASMSG_IPROG_OPEN = function(msg)
+            local mode, preSlot = strsplit("\t", msg)
+            if tonumber(mode) == 0 then
+                AP:StopValdrisAutoUpgrade("closed")
+                return
+            end
+            if type(preSlot) == "string" and preSlot:find(":", 1, true) then
+                local pb, ps = strsplit(":", preSlot)
+                pb, ps = NormalizeIProgBagSlot(pb, ps)
+                if pb and ps then
+                    local lk = (type(GetContainerItemLink) == "function") and GetContainerItemLink(pb, ps)
+                    if lk then RecordSelectedVisual(pb, ps, lk) end
+                end
+            end
+            AP.After(0.05, function()
+                SS.tryHookValdris()
+                RefreshValdrisBar()
+                if AP:GetSetting("valdrisAutoOpen") == true and IsValdrisFrameOpen() and not vp.running then
+                    AP.After(0.08, function()
+                        if IsValdrisFrameOpen() and not vp.running and AP:GetSetting("valdrisAutoOpen") == true then
+                            AP:StartValdrisAutoUpgrade()
+                        end
+                    end, "ap_valdris_autoopen")
+                end
+            end, "ap_valdris_open")
+        end,
+
+        ASMSG_IPROG_HELLO = function(msg)
+            local proto, maxT, thrMs, rules, en = strsplit(":", msg)
+            local thr = tonumber(thrMs) or 3000
+            vp.hello = {
+                proto = tonumber(proto) or 0,
+                maxTier = tonumber(maxT) or 3,
+                throttleMs = thr,
+                rules = tonumber(rules) or 0,
+                enabled = (tonumber(en) or 0) ~= 0,
+            }
+            vp.throttleMargin = vp.throttleMargin or 0.02
+            vp.throttleSec = (thr > 0) and (thr / 1000 + vp.throttleMargin) or 0.02
+            RefreshValdrisBar()
+        end,
+
+        ASMSG_IPROG_INFO = function(msg, now)
+            local head, costRaw = strsplit("\t", msg)
+            if not head then return end
+            local bag, slot, guid, entry, sfx, cur, nxt, ruleId, st = strsplit(":", head)
+            bag, slot, st = tonumber(bag), tonumber(slot), tonumber(st)
+            if not bag or not slot or not st then return end
+            local curN, nxtN = tonumber(cur) or 0, tonumber(nxt) or 0
+            local guidN = tonumber(guid) or 0
+            local ruleN = tonumber(ruleId) or 0
+            local sfxN = tonumber(sfx) or 0
+            local rBag, rSlot = NormalizeIProgBagSlot(bag, slot)
+            local linkHere = (rBag and rSlot and type(GetContainerItemLink) == "function") and GetContainerItemLink(rBag, rSlot) or nil
+            local entryNum = tonumber(entry) or 0
+            if entryNum > 0 and ruleN > 0 then
+                vp.ruleByItem = vp.ruleByItem or {}
+                vp.ruleByItem[entryNum .. ":" .. curN] = ruleN
+            end
+            local refLblInfo = nil
+            if (st == IPROG_ST.UNSUPPORTED or st == IPROG_ST.NO_RULE or st == IPROG_ST.NOT_ELIGIBLE) and entryNum > 0 then
+                SaveValdrisKnownSkip(entryNum, st)
+            elseif st == IPROG_ST.ABSORBED_MAX and entryNum > 0 then
+                vp.absorbedMaxSession = vp.absorbedMaxSession or {}
+                vp.absorbedMaxSession[entryNum .. ":" .. sfxN] = true
+            elseif st == IPROG_ST.REFUND_LOCKED then
+                _, refLblInfo = MarkValdrisRefundBlocked(rBag, rSlot, nil, linkHere, entryNum)
+                if vp.activeEquippedRestore and vp.activeEquippedRestore.entry == entryNum then
+                    MarkValdrisRefundBlocked(nil, nil, vp.activeEquippedRestore.invSlot, linkHere, entryNum)
+                end
+                if vp.passiveInfo and rBag and rSlot then
+                    vp.passiveInfo[rBag .. ":" .. rSlot] = nil
+                end
+            end
+            if linkHere and entryNum > 0 and AP.ExtractItemId and AP.ExtractItemId(linkHere) == entryNum
+               and st ~= IPROG_ST.NO_RULE and st ~= IPROG_ST.NOT_ELIGIBLE and st ~= IPROG_ST.UNSUPPORTED then
+                AP.forgeBag = AP.forgeBag or {}
+                AP.forgeBag[rBag] = AP.forgeBag[rBag] or {}
+                AP.forgeBag[rBag][rSlot] = curN
+                if st == IPROG_ST.OK and guidN > 0 then
+                    vp.passiveInfo = vp.passiveInfo or {}
+                    vp.passiveInfo[rBag .. ":" .. rSlot] = {
+                        bag = rBag, slot = rSlot, guid = guidN, entry = entryNum,
+                        suffix = sfxN, rule = ruleN, cur = curN, nxt = nxtN, link = linkHere, at = now,
+                    }
+                end
+            end
+            local q = vp.inFlightQuery
+            if not vp.running or not q or q.bag ~= rBag or q.slot ~= rSlot then
+                if not vp.running then RefreshValdrisBar() end
+                return
+            end
+            vp.inFlightQuery = nil
+            local maxT = AP:GetValdrisMaxTier()
+            local effEid = (entryNum > 0) and entryNum or (q.entry or 0)
+            local effSfx = (entryNum > 0) and sfxN or (q.sfx or 0)
+            local actualKey = rBag .. ":" .. rSlot .. ":" .. tostring(linkHere or q.link or "") .. ":" .. curN
+            local function skipQuery(reason, anyTier)
+                vp.skip[q.key] = reason
+                vp.skip[actualKey] = reason
+                MarkValdrisSkipItem(effEid, effSfx, curN, reason)
+                if q.forge ~= nil and q.forge ~= curN then
+                    MarkValdrisSkipItem(effEid, effSfx, q.forge, reason)
+                end
+                if anyTier then MarkValdrisSkipAnyTier(effEid, effSfx, reason) end
+            end
+            if st == IPROG_ST.OK then
+                vp.throttleStreak = 0
+                if curN < maxT and nxtN <= maxT and guidN > 0 then
+                    if actualKey ~= q.key then vp.readyInfo[q.key] = nil end
+                    vp.readyInfo[actualKey] = {
+                        bag = rBag, slot = rSlot, guid = guidN, entry = effEid,
+                        suffix = effSfx, rule = ruleN, cur = curN, next = nxtN,
+                    }
+                    if now >= (vp.nextDoAt or 0) then
+                        AP:RunValdrisStep()
+                    else
+                        AP:ScheduleValdrisStep(math_max(0.01, (vp.nextDoAt or now) - now))
+                    end
+                else
+                    if vp.activeEquippedRestore and effEid > 0 and vp.activeEquippedRestore.entry == effEid then
+                        vp.activeEquippedRestore.knownForge = curN
+                    end
+                    skipQuery(guidN <= 0 and "bad_guid" or "max_tier", curN >= maxT)
+                    AP:ScheduleValdrisStep(0.01)
+                end
+            elseif st == IPROG_ST.THROTTLED or st == IPROG_ST.BUSY then
+                vp.throttleStreak = (vp.throttleStreak or 0) + 1
+                if vp.throttleStreak >= 6 then
+                    vp.throttleStreak = 0
+                    skipQuery(st, false)
+                    AP.Chat("|cffff8040[Прогрессия]|r Пропуск " .. tostring(linkHere or effEid) .. ": сервер слишком долго отвечает «занято».")
+                    AP:ScheduleValdrisStep(0.05)
+                else
+                    local waitSec = BumpValdrisThrottle(st == IPROG_ST.THROTTLED)
+                    vp.nextDoAt = math_max(vp.nextDoAt or 0, now + waitSec)
+                    AP:ScheduleValdrisStep(waitSec)
+                end
+            elseif st == IPROG_ST.NO_RESOURCES then
+                local needTier = (nxtN > 0) and nxtN or (curN + 1)
+                local costList, _, anyZero = ParseIProgCostInfo(costRaw)
+                if (not costList) or #costList == 0 or anyZero then
+                    vp.blockedByTier[needTier] = true
+                    AP.Chat(string.format("|cffffd200[Прогрессия]|r Не хватает ресурсов для ступени %d - пропускаю.", needTier))
+                else
+                    if ruleN > 0 then
+                        vp.blockedRules = vp.blockedRules or {}
+                        vp.blockedRules[ruleN] = true
+                    end
+                    AP.Chat(string.format("|cffffd200[Прогрессия]|r Не хватает ресурсов на %s - ищу более дешевые вещи.", tostring(linkHere or effEid)))
+                end
+                skipQuery(IPROG_ST.NO_RESOURCES, false)
+                AP:ScheduleValdrisStep(0.01)
+            elseif st == IPROG_ST.ABSORBED_MAX then
+                skipQuery(IPROG_ST.ABSORBED_MAX, true)
+                AP:ScheduleValdrisStep(0.01)
+            elseif st == IPROG_ST.REFUND_LOCKED then
+                skipQuery(IPROG_ST.REFUND_LOCKED, true)
+                AP.Chat("|cffffb020[Прогрессия]|r Пропуск " .. tostring(linkHere or effEid) .. ": идет срок возврата торговцу" .. (refLblInfo and (" (" .. refLblInfo .. ")") or "") .. ".")
+                AP:ScheduleValdrisStep(0.01)
+            else
+                skipQuery(st, false)
+                AP:ScheduleValdrisStep(0.01)
+            end
+        end,
+
+        ASMSG_IPROG_RESULT = function(msg, now)
+            local head, text = strsplit("\t", msg)
+            local st, bag, slot, entry, from, to, newGuid = strsplit(":", head or "")
+            st = tonumber(st)
+            bag, slot = tonumber(bag), tonumber(slot)
+            entry = tonumber(entry) or 0
+            from, to = tonumber(from) or 0, tonumber(to) or 0
+            local newGuidN = tonumber(newGuid) or 0
+            local d = vp.inFlightDo or vp.deferredDo
+            if not d then
+                if st == IPROG_ST.OK then
+                    local rBag, rSlot = NormalizeIProgBagSlot(bag, slot)
+                    if vp.passiveInfo and rBag and rSlot then
+                        vp.passiveInfo[rBag .. ":" .. rSlot] = nil
+                    end
+                    local newLk = (rBag and rSlot and type(GetContainerItemLink) == "function") and GetContainerItemLink(rBag, rSlot) or nil
+                    if rBag and rSlot and newLk and (entry == 0 or not AP.ExtractItemId or AP.ExtractItemId(newLk) == entry) then
+                        AP.forgeBag = AP.forgeBag or {}
+                        AP.forgeBag[rBag] = AP.forgeBag[rBag] or {}
+                        AP.forgeBag[rBag][rSlot] = to
+                    end
+                    if entry > 0 then
+                        if AP.InvalidateItemStatus then AP:InvalidateItemStatus(entry) end
+                        if AP.InvalidateZoneCache then AP:InvalidateZoneCache(nil) end
+                    end
+                    RefreshValdrisBar()
+                    if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end
+                end
+                return
+            end
+            vp.inFlightDo = nil
+            vp.deferredDo = nil
+            local effEid = (entry > 0) and entry or (d and d.entry) or 0
+            if st == IPROG_ST.OK then
+                vp.doneCount = (vp.doneCount or 0) + 1
+                vp.cleanStreak = (vp.cleanStreak or 0) + 1
+                vp.throttleStreak = 0
+                vp.staleSlotHits = {}
+                if vp.swapAttempts and effEid > 0 then
+                    vp.swapAttempts[effEid .. ":" .. (d.sfx or 0)] = 0
+                end
+                if vp.cleanStreak >= 3 and (vp.throttleMargin or 0.02) > 0.02 then
+                    vp.cleanStreak = 0
+                    local thrM = (vp.hello and vp.hello.throttleMs) or 3000
+                    vp.throttleMargin = math_max(0.02, (vp.throttleMargin or 0.02) - 0.01)
+                    vp.throttleSec = (thrM > 0) and (thrM / 1000 + vp.throttleMargin) or 0.02
+                end
+                local thrSec = vp.throttleSec or 3.02
+                local refAt = (d and d.at) or vp.lastDoSentAt or now
+                local rtt = math_max(0, math.min(0.6, now - refAt))
+                if not vp.minRtt or rtt < vp.minRtt then vp.minRtt = rtt end
+                local spikePad = math.min(0.12, math_max(0, rtt - (vp.minRtt or rtt)) * 0.5)
+                vp.nextDoAt = math_max(now, refAt + thrSec + spikePad)
+                vp.readyInfo = {}
+                local rBag, rSlot = NormalizeIProgBagSlot(bag, slot)
+                rBag = rBag or d.bag
+                rSlot = rSlot or d.slot
+                if vp.passiveInfo then
+                    if d.bag and d.slot then vp.passiveInfo[d.bag .. ":" .. d.slot] = nil end
+                    if rBag and rSlot then vp.passiveInfo[rBag .. ":" .. rSlot] = nil end
+                end
+                AP.forgeBag = AP.forgeBag or {}
+                local oldLk = (d.bag and d.slot and type(GetContainerItemLink) == "function") and GetContainerItemLink(d.bag, d.slot) or nil
+                if d.bag and d.slot and (not oldLk or (entry > 0 and AP.ExtractItemId and AP.ExtractItemId(oldLk) ~= entry)) then
+                    if AP.forgeBag[d.bag] then AP.forgeBag[d.bag][d.slot] = nil end
+                end
+                local newLk = (rBag and rSlot and type(GetContainerItemLink) == "function") and GetContainerItemLink(rBag, rSlot) or nil
+                if rBag and rSlot and newLk and (entry == 0 or not AP.ExtractItemId or AP.ExtractItemId(newLk) == entry) then
+                    AP.forgeBag[rBag] = AP.forgeBag[rBag] or {}
+                    AP.forgeBag[rBag][rSlot] = to
+                    vp.pendingRelocate = nil
+                    if vp.activeEquippedRestore and vp.activeEquippedRestore.entry == entry then
+                        vp.activeEquippedRestore.bag = rBag
+                        vp.activeEquippedRestore.slot = rSlot
+                    end
+                    if vp.activeBankReturn and vp.activeBankReturn.entry == entry then
+                        vp.activeBankReturn.bag = rBag
+                        vp.activeBankReturn.slot = rSlot
+                        vp.activeBankReturn.link = newLk or vp.activeBankReturn.link
+                    end
+                elseif entry > 0 then
+                    vp.pendingRelocate = {
+                        entry = entry, sfx = d.sfx, newGuid = newGuidN,
+                        fromBag = d.bag, fromSlot = d.slot, rBag = rBag, rSlot = rSlot,
+                        to = to, beforeLinks = d.beforeLinks, at = now,
+                    }
+                    ResolvePendingRelocate()
+                end
+                local slotPfx = (d.bag or 0) .. ":" .. (d.slot or 0) .. ":"
+                for k in pairs(vp.skip) do
+                    if k:sub(1, #slotPfx) == slotPfx then vp.skip[k] = nil end
+                end
+                if entry > 0 then
+                    if AP.InvalidateItemStatus then AP:InvalidateItemStatus(entry) end
+                    if AP.InvalidateZoneCache then AP:InvalidateZoneCache(nil) end
+                end
+                AP.Chat(string.format("|cff40ff40[Прогрессия]|r +%d: %s (%d -> %d)", vp.doneCount, tostring(d.link or d.name or entry), from, to))
+                RefreshValdrisRunningBtn()
+                if vp.running then
+                    AP:ScheduleValdrisStep(vp.pendingRelocate and 0.03 or 0.01)
+                end
+            elseif st == IPROG_ST.THROTTLED then
+                vp.throttleStreak = (vp.throttleStreak or 0) + 1
+                if vp.throttleStreak >= 6 then
+                    vp.throttleStreak = 0
+                    vp.skip[d.key] = IPROG_ST.THROTTLED
+                    MarkValdrisSkipItem(effEid, d.sfx, d.from or from, IPROG_ST.THROTTLED)
+                    AP.Chat("|cffff8040[Прогрессия]|r Пропуск " .. tostring(d.name or effEid) .. ": превышено число повторов при троттлинге.")
+                    if vp.running then AP:ScheduleValdrisStep(0.05) end
+                else
+                    local waitSec = BumpValdrisThrottle(true)
+                    vp.nextDoAt = now + waitSec
+                    if vp.running then AP:ScheduleValdrisStep(waitSec) end
+                end
+            elseif st == IPROG_ST.NO_RESOURCES then
+                local needTier = (to > 0) and to or ((from or 0) + 1)
+                if (d.rule or 0) > 0 then
+                    vp.blockedRules = vp.blockedRules or {}
+                    vp.blockedRules[d.rule] = true
+                else
+                    vp.blockedByTier[needTier] = true
+                end
+                vp.skip[d.key] = IPROG_ST.NO_RESOURCES
+                MarkValdrisSkipItem(effEid, d.sfx, d.from or from, IPROG_ST.NO_RESOURCES)
+                vp.lastError = (text and text ~= "") and text or "Не хватает ресурсов"
+                AP.Chat("|cffffd200[Прогрессия]|r " .. vp.lastError .. " (пропускаю ступень " .. needTier .. ").")
+                if vp.running then AP:ScheduleValdrisStep(0.01) end
+            elseif st == IPROG_ST.ABSORBED_MAX then
+                if effEid > 0 then
+                    vp.absorbedMaxSession = vp.absorbedMaxSession or {}
+                    vp.absorbedMaxSession[effEid .. ":" .. (d.sfx or 0)] = true
+                    MarkValdrisSkipItem(effEid, d.sfx, d.from or from, IPROG_ST.ABSORBED_MAX)
+                    MarkValdrisSkipAnyTier(effEid, d.sfx, IPROG_ST.ABSORBED_MAX)
+                end
+                vp.skip[d.key] = IPROG_ST.ABSORBED_MAX
+                if vp.running then AP:ScheduleValdrisStep(0.01) end
+            elseif st == IPROG_ST.REFUND_LOCKED then
+                local rBag, rSlot = NormalizeIProgBagSlot(bag, slot)
+                local lkNow = (rBag and rSlot and type(GetContainerItemLink) == "function") and GetContainerItemLink(rBag, rSlot) or (d and d.link)
+                local _, refLbl = MarkValdrisRefundBlocked(rBag or (d and d.bag), rSlot or (d and d.slot), nil, lkNow, effEid)
+                if vp.activeEquippedRestore and effEid > 0 and vp.activeEquippedRestore.entry == effEid then
+                    MarkValdrisRefundBlocked(nil, nil, vp.activeEquippedRestore.invSlot, lkNow, effEid)
+                end
+                MarkValdrisSkipItem(effEid, d.sfx, d.from or from, IPROG_ST.REFUND_LOCKED)
+                MarkValdrisSkipAnyTier(effEid, d.sfx, IPROG_ST.REFUND_LOCKED)
+                vp.skip[d.key] = IPROG_ST.REFUND_LOCKED
+                vp.lastError = "Срок возврата торговцу" .. (refLbl and (" (" .. refLbl .. ")") or "")
+                AP.Chat("|cffffb020[Прогрессия]|r Пропуск " .. tostring(d.name or entry) .. ": идет срок возврата торговцу" .. (refLbl and (" (" .. refLbl .. ")") or "") .. ".")
+                if vp.running then AP:ScheduleValdrisStep(0.01) end
+            else
+                vp.skip[d.key] = st or "err"
+                MarkValdrisSkipItem(effEid, d.sfx, d.from or from, st or "err")
+                vp.lastError = (text and text ~= "") and text or ("Код " .. tostring(st))
+                AP.Chat("|cffff8040[Прогрессия]|r Пропуск " .. tostring(d.name or entry) .. ": " .. vp.lastError)
+                if vp.running then AP:ScheduleValdrisStep(0.01) end
+            end
+        end,
+    }
+
+    function SS.onIProgMsg(prefix, msg)
+        SS.tryHookValdris()
+        local fn = IPROG_HANDLERS[prefix]
+        if fn then fn(tostring(msg or ""), GetTime()) end
+    end
+
+    function SS.onValdrisBagUpdate()
+        local hasPendingOps = AP.HasValdrisPendingOps(vp)
+        local isOpen = IsValdrisFrameOpen()
+        if not isOpen and not hasPendingOps then return end
+        local anyResolved = false
+        if ResolvePendingRelocate() then anyResolved = true end
+        if CheckPendingUnequip() then anyResolved = true end
+        if CheckPendingBankTake() then anyResolved = true end
+        if CheckPendingBankReturn() then anyResolved = true end
+        if not vp.running and not vp.pendingRelocate and not vp.deferredDo then
+            if vp.activeEquippedRestore then RestoreActiveEquippedItem() end
+            if vp.activeBankReturn and GetTime() >= ((vp.lastIbSendAt or 0) + 0.16) then ReturnActiveBankItem() end
+        end
+        if not isOpen then return end
+        if vp.running then
+            RefreshValdrisRunningBtn()
+            if anyResolved or (not vp.inFlightDo and not vp.inFlightQuery and GetTime() >= (vp.nextDoAt or 0)) then
+                AP:ScheduleValdrisStep(0.01)
+            end
+        else
+            RefreshValdrisBar()
+            if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end
+        end
+    end
+
+    local function RefreshValdrisSortMenu()
+        if not vpSortMenu then return end
+        local curKey = AP:GetValdrisSort()
+        for _, r in ipairs(vpSortMenu.rows or {}) do
+            local active = (r.sortKey == curKey)
+            PS.PaintBtn(r, active and "green" or "dark")
+            if r.label then
+                r.label:SetText((active and "|cff40ff40[V]|r " or "    ") .. (r.sortDef and r.sortDef.menuLabel or ""))
+            end
+        end
+    end
+
+    local function EnsureValdrisSortMenu(ownerParent)
+        if vpSortMenu then return vpSortMenu end
+        local menuHost = rawget(_G, "ItemProgressFrame") or rawget(_G, "UIParent") or ownerParent
+        local dismissHost = rawget(_G, "UIParent") or menuHost
+        local bgDismiss = CreateFrame("Button", "AP_ValdrisSortDismiss", dismissHost)
+        bgDismiss:SetAllPoints(dismissHost)
+        bgDismiss:SetFrameStrata("FULLSCREEN_DIALOG")
+        bgDismiss:SetFrameLevel(18)
+        bgDismiss:EnableMouse(true)
+        bgDismiss:Hide()
+
+        local m = CreateFrame("Frame", "AP_ValdrisSortMenu", menuHost)
+        local rowH = 22
+        m:SetSize(272, #VALDRIS_SORT_MODES * rowH + 30)
+        m:SetFrameStrata("FULLSCREEN_DIALOG")
+        m:SetFrameLevel(20)
+        m:EnableMouse(true)
+        m:SetClampedToScreen(true)
+        m:Hide()
+        PS.StyleBox(m, 0.94, true)
+        m:SetBackdropBorderColor(0.78, 0.64, 0.32, 0.24)
+        bgDismiss:SetScript("OnClick", function() m:Hide() end)
+        m.dismissOverlay = bgDismiss
+
+        local hdr = PS.MakeText(m, "H", 12, "GameFontNormalSmall")
+        hdr:SetPoint("TOPLEFT", 8, -7)
+        hdr:SetText("|cffffd200Порядок ковки и списка|r")
+
+        local xBtn = CreateFrame("Button", nil, m)
+        xBtn:SetPoint("TOPRIGHT", -5, -5)
+        PS.StyleClose(xBtn, 16)
+        xBtn:SetFrameStrata("FULLSCREEN_DIALOG")
+        xBtn:SetFrameLevel(25)
+        xBtn:SetScript("OnClick", function() m:Hide() end)
+        m.closeBtn = xBtn
+
+        m.rows = {}
+        for i, sm in ipairs(VALDRIS_SORT_MODES) do
+            local rb = PS.MakeBtn(m, 256, 20, sm.menuLabel, "dark")
+            rb:SetFrameStrata("FULLSCREEN_DIALOG")
+            rb:SetFrameLevel(25)
+            rb:SetPoint("TOPLEFT", m, "TOPLEFT", 8, -(24 + (i - 1) * rowH))
+            if rb.label then
+                rb.label:ClearAllPoints()
+                rb.label:SetPoint("LEFT", rb, "LEFT", 6, 0)
+                rb.label:SetPoint("RIGHT", rb, "RIGHT", -6, 0)
+                rb.label:SetJustifyH("LEFT")
+                if rb.label.SetWordWrap then rb.label:SetWordWrap(false) end
+            end
+            rb.sortKey = sm.key
+            rb.sortDef = sm
+            rb:SetScript("OnClick", function(self)
+                AP:SetValdrisSort(self.sortKey)
+                m:Hide()
+            end)
+            rb:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetText("|cffffd200" .. self.sortDef.menuLabel .. "|r")
+                GameTooltip:AddLine(self.sortDef.desc, 0.9, 0.9, 0.9, true)
+                GameTooltip:Show()
+            end)
+            rb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            m.rows[#m.rows + 1] = rb
+        end
+        m:SetScript("OnShow", function()
+            if bgDismiss then bgDismiss:Show() end
+        end)
+        m:SetScript("OnHide", function()
+            if bgDismiss then bgDismiss:Hide() end
+            if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+        end)
+
+        vpSortMenu = m
+        m.UpdateActive = RefreshValdrisSortMenu
+        RefreshValdrisSortMenu()
+        return m
+    end
+
+    local function ToggleValdrisSortMenu(anchorBtn)
+        local m = EnsureValdrisSortMenu(anchorBtn)
+        if m:IsShown() and m.anchorBtn == anchorBtn then
+            m:Hide()
+            return
+        end
+        RefreshValdrisSortMenu()
+        m:SetFrameStrata("FULLSCREEN_DIALOG")
+        m:SetFrameLevel(20)
+        if m.dismissOverlay then
+            m.dismissOverlay:SetFrameStrata("FULLSCREEN_DIALOG")
+            m.dismissOverlay:SetFrameLevel(18)
+        end
+        if m.closeBtn then
+            m.closeBtn:SetFrameStrata("FULLSCREEN_DIALOG")
+            m.closeBtn:SetFrameLevel(25)
+        end
+        for _, rb in ipairs(m.rows or {}) do
+            rb:SetFrameStrata("FULLSCREEN_DIALOG")
+            rb:SetFrameLevel(25)
+        end
+        m.anchorBtn = anchorBtn
+        m:ClearAllPoints()
+        m:SetPoint("TOPLEFT", anchorBtn, "BOTTOMLEFT", 0, -3)
+        m:Show()
+    end
+
+    local function CreateValdrisSortButton(parent, width, height, ttAnchor)
+        local btn = PS.MakeBtn(parent, width, height or 20, "Сорт: По умолч.", "dark")
+        btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        if btn.label then
+            btn.label:ClearAllPoints()
+            btn.label:SetPoint("LEFT", btn, "LEFT", 5, 0)
+            btn.label:SetPoint("RIGHT", btn, "RIGHT", -5, 0)
+            btn.label:SetJustifyH("CENTER")
+            if btn.label.SetWordWrap then btn.label:SetWordWrap(false) end
+        end
+        RefreshValdrisSortButton(btn)
+        btn:SetScript("OnClick", function(self, mBtn)
+            if mBtn == "RightButton" then
+                AP:CycleValdrisSort(1)
+                if vpSortMenu and vpSortMenu:IsShown() then RefreshValdrisSortMenu() end
+            else
+                ToggleValdrisSortMenu(self)
+            end
+        end)
+        btn:SetScript("OnEnter", function(self)
+            local def = GetValdrisSortDef(AP:GetValdrisSort())
+            GameTooltip:SetOwner(self, ttAnchor or "ANCHOR_TOP")
+            GameTooltip:SetText("|cffffd200Сортировка ковки у Вальдриса|r")
+            GameTooltip:AddLine("Сейчас: |cff40ff40" .. def.menuLabel .. "|r", 0.9, 0.9, 0.9, true)
+            GameTooltip:AddLine(def.desc, 0.85, 0.9, 1.0, true)
+            GameTooltip:AddLine("ЛКМ: выбрать режим сортировки | ПКМ: переключить дальше.", 0.4, 1.0, 0.4, true)
+            GameTooltip:Show()
+        end)
+        btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        return btn
+    end
+
+    local function EnsureValdrisPicker(ipf, anchorBtn)
+        if vpPicker then return vpPicker end
+        local pf = CreateFrame("Frame", "AP_ValdrisPickerFrame", ipf)
+        pf:SetSize(486, 352)
+        pf:SetPoint("TOPLEFT", anchorBtn, "BOTTOMLEFT", 0, -4)
+        pf:SetFrameStrata("DIALOG")
+        pf:SetFrameLevel((ipf.GetFrameLevel and ipf:GetFrameLevel() or 1) + 30)
+        pf:EnableMouse(true)
+        pf:SetClampedToScreen(true)
+        pf:Hide()
+        PS.StyleBox(pf, 0.94, true)
+        pf:SetBackdropBorderColor(0.78, 0.64, 0.32, 0.24)
+
+        if PS and PS.MakeMedallion then
+            local vpEmb = PS.MakeMedallion(pf, 20, "ii_forge", DEFAULT_PICK_ICON, false)
+            vpEmb:SetPoint("TOPLEFT", 10, -7)
+            pf._emblem = vpEmb
+        end
+
+        local title = PS.MakeText(pf, "H", 13.5, "GameFontNormal")
+        title:SetPoint("TOPLEFT", (PS and PS.MakeMedallion) and 35 or 10, -8)
+        title:SetText("|cffffd200Выбор предмета для улучшения|r")
+
+        local closeBtn = CreateFrame("Button", nil, pf)
+        closeBtn:SetPoint("TOPRIGHT", -6, -6)
+        PS.StyleClose(closeBtn, 20)
+        closeBtn:SetScript("OnClick", function() pf:Hide() end)
+
+        local pSortBtn = CreateValdrisSortButton(pf, 148, 18, "ANCHOR_TOP")
+        pSortBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
+        pf.sortBtn = pSortBtn
+        pf:SetScript("OnHide", function()
+            if vpSortMenu and vpSortMenu:IsShown() and vpSortMenu.anchorBtn == pSortBtn then
+                vpSortMenu:Hide()
+            end
+        end)
+
+        pf.filterKind = "all"
+        pf.offset = 0
+        pf.listData = {}
+
+        local fBtns = {}
+        local tabs = {
+            { k = "all", txt = "Все", w = 42 },
+            { k = "bags", txt = "Сумки", w = 56 },
+            { k = "equipped", txt = "Надетые", w = 64 },
+            { k = "bank", txt = "Банк вещей", w = 82 },
+        }
+        local prevTab = nil
+        for _, td in ipairs(tabs) do
+            local b = PS.MakeBtn(pf, td.w, 20, td.txt, "dark")
+            if prevTab then
+                b:SetPoint("LEFT", prevTab, "RIGHT", 3, 0)
+            else
+                b:SetPoint("TOPLEFT", 10, -30)
+            end
+            b.key = td.k
+            b:SetScript("OnClick", function(self)
+                pf.filterKind = self.key
+                pf.offset = 0
+                RefreshValdrisPicker()
+            end)
+            fBtns[#fBtns + 1] = b
+            prevTab = b
+        end
+        pf.filterBtns = fBtns
+
+        local srchBg = CreateFrame("Frame", nil, pf)
+        srchBg:SetPoint("LEFT", prevTab, "RIGHT", 6, 0)
+        srchBg:SetPoint("RIGHT", pf, "RIGHT", -10, 0)
+        srchBg:SetHeight(20)
+        if PS.StyleInput then PS.StyleInput(srchBg) else PS.StyleBox(srchBg, 0.75, false) end
+        local srch = CreateFrame("EditBox", nil, srchBg)
+        srch:SetAllPoints(srchBg)
+        if srch.SetTextInsets then srch:SetTextInsets(6, 6, 0, 0) end
+        if PS.WireEditBox then
+            PS.WireEditBox(srch, srchBg)
+        else
+            if srchBg.EnableMouse then srchBg:EnableMouse(true) end
+            if srch.EnableMouse then srch:EnableMouse(true) end
+            if srch.SetAutoFocus then srch:SetAutoFocus(false) end
+            if srch.SetFontObject and GameFontHighlightSmall then srch:SetFontObject(GameFontHighlightSmall) end
+            if srch.SetTextColor then srch:SetTextColor(0.95, 0.96, 0.98, 1) end
+            srchBg:SetScript("OnMouseDown", function() if srch.SetFocus then srch:SetFocus() end end)
+            srch:SetScript("OnMouseDown", function(self) if self.SetFocus then self:SetFocus() end end)
+        end
+        if PS.ApplyFont then PS.ApplyFont(srch, "R", 11.5) end
+        if srch.SetFrameLevel and srchBg.GetFrameLevel then
+            srch:SetFrameLevel((srchBg:GetFrameLevel() or 1) + 2)
+        end
+        local srchPh = PS.MakeText(srchBg, "R", 11.5, "GameFontDisableSmall")
+        srchPh:SetPoint("LEFT", srchBg, "LEFT", 7, 0)
+        srchPh:SetText("|cff64748bПоиск предмета...|r")
+        local function UpdateSrchPh()
+            local t = srch.GetText and srch:GetText() or ""
+            local focused = (type(GetCurrentKeyBoardFocus) == "function" and GetCurrentKeyBoardFocus() == srch)
+                or (srch.HasFocus and srch:HasFocus())
+            if t ~= "" or focused then srchPh:Hide() else srchPh:Show() end
+        end
+        if srch.HookScript then
+            srch:HookScript("OnEditFocusGained", UpdateSrchPh)
+            srch:HookScript("OnEditFocusLost", UpdateSrchPh)
+        end
+        srch:SetScript("OnEscapePressed", function(self) self:ClearFocus(); pf:Hide() end)
+        srch:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+        srch:SetScript("OnTextChanged", function()
+            UpdateSrchPh()
+            pf.offset = 0
+            RefreshValdrisPicker()
+        end)
+        pf.searchBox = srch
+
+        local emptyFs = PS.MakeText(pf, "R", 12, "GameFontDisableSmall")
+        emptyFs:SetPoint("CENTER", 0, -10)
+        emptyFs:SetText("Нет подходящих вещей")
+        emptyFs:Hide()
+        pf.emptyFs = emptyFs
+
+        local ROWS = 8
+        local RenderValdrisRows
+        local sf = PS.AttachScroll(pf, ROWS * 33, 33, ROWS, function(offArg)
+            pf.offset = offArg or 0
+            if RenderValdrisRows then RenderValdrisRows() end
+        end)
+        sf:SetPoint("TOPLEFT", pf, "TOPLEFT", 10, -56)
+        sf:SetPoint("BOTTOMRIGHT", pf, "BOTTOMRIGHT", -8, 28)
+        pf.sf = sf
+
+        local rows = {}
+        for i = 1, ROWS do
+            local r = CreateFrame("Button", nil, sf)
+            r:SetSize(446, 32)
+            r:SetPoint("TOPLEFT", 0, -(i - 1) * 33)
+            PS.StyleScrollRow(r, (i % 2) == 1)
+
+            local icBox = CreateFrame("Frame", nil, r)
+            icBox:SetSize(28, 28)
+            icBox:SetPoint("LEFT", 4, 0)
+            PS.StyleBox(icBox, 0.78, false)
+            r.iconBox = icBox
+
+            local ic = icBox:CreateTexture(nil, "ARTWORK")
+            ic:SetPoint("TOPLEFT", 1, -1)
+            ic:SetPoint("BOTTOMRIGHT", -1, 1)
+            ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            r.icon = ic
+
+            local icOv = CreateFrame("Frame", nil, icBox)
+            icOv:SetAllPoints(icBox)
+            icOv:SetFrameLevel((icBox.GetFrameLevel and icBox:GetFrameLevel() or 1) + 3)
+            r.iconOv = icOv
+
+            local fb = icOv:CreateTexture(nil, "OVERLAY")
+            fb:SetSize(13, 13)
+            fb:SetPoint("BOTTOMRIGHT", icBox, "BOTTOMRIGHT", 2, -2)
+            fb:Hide()
+            r.forgeBadge = fb
+
+            local ac = icOv:CreateTexture(nil, "OVERLAY")
+            ac:SetSize(11, 11)
+            ac:SetPoint("TOPRIGHT", icBox, "TOPRIGHT", 1, 1)
+            ac:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+            ac:Hide()
+            r.absChk = ac
+
+            local nm = PS.MakeText(r, "B", 11.5)
+            nm:SetPoint("TOPLEFT", icBox, "TOPRIGHT", 6, -1)
+            nm:SetSize(294, 14)
+            nm:SetJustifyH("LEFT")
+            if nm.SetWordWrap then nm:SetWordWrap(false) end
+            r.nameFs = nm
+
+            local sub = PS.MakeText(r, "R", 10.5, "GameFontNormalSmall")
+            sub:SetPoint("BOTTOMLEFT", icBox, "BOTTOMRIGHT", 6, 1)
+            sub:SetSize(294, 12)
+            sub:SetJustifyH("LEFT")
+            if sub.SetWordWrap then sub:SetWordWrap(false) end
+            r.subFs = sub
+
+            local st = PS.MakeText(r, "B", 11)
+            st:SetPoint("RIGHT", r, "RIGHT", -6, 0)
+            st:SetSize(104, 26)
+            st:SetJustifyH("RIGHT")
+            r.statusFs = st
+
+            r:SetScript("OnEnter", function(self)
+                local d = self.itemData
+                if not d or not GameTooltip then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                if d.isEquipped then
+                    pcall(GameTooltip.SetInventoryItem, GameTooltip, "player", d.invSlot)
+                elseif d.isBank then
+                    if d.link then pcall(GameTooltip.SetHyperlink, GameTooltip, d.link) end
+                else
+                    pcall(GameTooltip.SetBagItem, GameTooltip, d.bag, d.slot)
+                end
+                GameTooltip:AddLine(" ")
+                if d.statusKey == "morkel" then
+                    GameTooltip:AddLine("Эту сетовую вещь улучшает другой мастер (не Прогрессия).", 1.0, 0.62, 0.25, true)
+                elseif d.statusKey == "warming" then
+                    GameTooltip:AddLine("Загрузка информации о предмете с сервера...", 0.75, 0.75, 0.75, true)
+                elseif d.statusKey == "no_rule" then
+                    GameTooltip:AddLine("Этот предмет не улучшается в Прогрессии.", 0.75, 0.75, 0.75, true)
+                elseif d.isEquipped then
+                    GameTooltip:AddLine("Клик: снять в сумку и выбрать для улучшения.", 0.4, 1.0, 0.4, true)
+                elseif d.isBank then
+                    GameTooltip:AddLine("Клик: забрать из Банка вещей и выбрать для улучшения.", 0.65, 0.55, 1.0, true)
+                else
+                    GameTooltip:AddLine("Клик: выбрать для улучшения.", 0.4, 1.0, 0.4, true)
+                end
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", function()
+                if GameTooltip then GameTooltip:Hide() end
+            end)
+            r:SetScript("OnClick", function(self)
+                local d = self.itemData
+                if not d then return end
+                if not IsValdrisDispTabOpen() and (d.statusKey == "morkel" or d.statusKey == "no_rule") then
+                    if DEFAULT_CHAT_FRAME then
+                        local msg = (d.statusKey == "morkel") and "Эту сетовую вещь улучшает другой мастер (не Прогрессия)." or "Этот предмет не улучшается в Прогрессии."
+                        AP.Chat("|cffffd200[Прогрессия]|r " .. msg)
+                    end
+                    return
+                end
+                if d.isEquipped then
+                    local ok, reason = AP:PickEquippedItemForValdris(d.invSlot)
+                    if not ok and DEFAULT_CHAT_FRAME then
+                        AP.Chat("|cffffd200[Прогрессия]|r " .. tostring(reason))
+                    end
+                elseif d.isBank then
+                    local ok, reason = AP:PickBankItemForValdris(d.ibGuid, d.link, d.forge)
+                    if not ok and DEFAULT_CHAT_FRAME then
+                        AP.Chat("|cffffd200[Прогрессия]|r " .. tostring(reason))
+                    end
+                else
+                    local ok, reason = AP:PickBagItemForValdris(d.bag, d.slot)
+                    if not ok and reason and DEFAULT_CHAT_FRAME then
+                        AP.Chat("|cffffd200[Прогрессия]|r " .. tostring(reason))
+                    end
+                end
+            end)
+            rows[i] = r
+        end
+        pf.rows = rows
+
+        local footFs = PS.MakeText(pf, "R", 11, "GameFontDisableSmall")
+        footFs:SetPoint("BOTTOMLEFT", 10, 8)
+        footFs:SetText("Колесо / ползунок: прокрутка | Alt+ЛКМ: сумка или слот")
+        pf.footFs = footFs
+
+        local pageFs = PS.MakeText(pf, "B", 11)
+        pageFs:SetPoint("BOTTOMRIGHT", -10, 8)
+        pf.pageFs = pageFs
+
+        pf:EnableMouseWheel(true)
+        pf:SetScript("OnMouseWheel", function(_, delta)
+            if sf and sf._OnWheel then sf:_OnWheel(delta) end
+        end)
+
+        RenderValdrisRows = function()
+            if not vpPicker then return end
+            local data = vpPicker.listData or {}
+            local total = #data
+            local off = vpPicker.offset or 0
+            if total == 0 then vpPicker.emptyFs:Show() else vpPicker.emptyFs:Hide() end
+            for i = 1, ROWS do
+                local r = vpPicker.rows[i]
+                local d = data[off + i]
+                if d then
+                    r.itemData = d
+                    r.icon:SetTexture(d.tex or DEFAULT_PICK_ICON)
+                    local fTier = d.forge or 0
+                    local fv = FORGE_VIS[fTier]
+                    ApplyForgeIconVisual(r.iconBox, r.forgeBadge, r.absChk, fTier, d.qual, (d.statusKey == "ready" or d.statusKey == "max_tier"))
+                    local qr, qg, qb = 1, 1, 1
+                    if type(GetItemQualityColor) == "function" then
+                        local r1, g1, b1 = GetItemQualityColor(d.qual or 1)
+                        if r1 then qr, qg, qb = r1, g1, b1 end
+                    end
+                    r.nameFs:SetText(CropText(d.name, 42))
+                    r.nameFs:SetTextColor(qr, qg, qb)
+                    local forgeLbl = fv and string.format("  |c%s[%s]|r", fv.hex, fv.name) or ""
+                    local statStr = (d.coreStats and d.coreStats > 0) and ("  |cff98c8ff" .. d.coreStats .. " ст.|r") or ""
+                    if d.isEquipped then
+                        r.subFs:SetText("|cffffd200[Надето: " .. tostring(d.slotLabel) .. "]|r  ilvl " .. (d.ilvl or 0) .. statStr .. forgeLbl)
+                    elseif d.isBank then
+                        r.subFs:SetText("|cffa78bfa[Банк вещей]|r  ilvl " .. (d.ilvl or 0) .. statStr .. forgeLbl)
+                    else
+                        r.subFs:SetText("|cff38bdf8[Сумка " .. d.bag .. ":" .. d.slot .. "]|r  ilvl " .. (d.ilvl or 0) .. statStr .. forgeLbl)
+                    end
+                    r.statusFs:SetText(d.statusTag or "")
+                    r:Show()
+                else
+                    r.itemData = nil
+                    ApplyForgeIconVisual(r.iconBox, r.forgeBadge, r.absChk, 0, nil, false)
+                    r:Hide()
+                end
+            end
+            vpPicker.pageFs:SetText(string.format("%d/%d", total > 0 and (off + 1) or 0, total))
+        end
+
+        RefreshValdrisPicker = function()
+            if not vpPicker then return end
+            for _, b in ipairs(vpPicker.filterBtns or {}) do
+                PS.PaintBtn(b, b.key == vpPicker.filterKind and "green" or "dark")
+            end
+            RefreshValdrisSortButton(vpPicker.sortBtn)
+            if vpSortMenu and vpSortMenu:IsShown() then RefreshValdrisSortMenu() end
+            local txt = vpPicker.searchBox and vpPicker.searchBox:GetText() or ""
+            local data = AP:GetValdrisPickerItems(vpPicker.filterKind, txt)
+            vpPicker.listData = data
+            local total = #data
+            if vpPicker.sf then
+                vpPicker.sf.offset = vpPicker.offset or 0
+                vpPicker.sf:SetTotal(total, true)
+            else
+                RenderValdrisRows()
+            end
+        end
+        SS.valdrisRefreshPicker = function()
+            if vpPicker and vpPicker:IsShown() then RefreshValdrisPicker() end
+        end
+        SS.valdrisRefreshBar = RefreshValdrisBar
+
+        vpPicker = pf
+        return pf
+    end
+
+    local function EnsureValdrisBar(ipf)
+        if vpBar then return vpBar end
+        local f = CreateFrame("Frame", "AP_ValdrisAutoBar", ipf)
+        f:SetSize(674, 26)
+        f:SetPoint("TOPLEFT", ipf, "TOPLEFT", 14, -45)
+        f:SetFrameStrata("HIGH")
+        f:SetFrameLevel((ipf.GetFrameLevel and ipf:GetFrameLevel() or 1) + 12)
+        PS.StyleBox(f, 0.90, true)
+        f:SetBackdropBorderColor(0.78, 0.64, 0.32, 0.24)
+
+        local pickBtn = PS.MakeBtn(f, 138, 20, "", "dark")
+        pickBtn:SetPoint("LEFT", f, "LEFT", 5, 0)
+        pickBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        local pBox = CreateFrame("Frame", nil, pickBtn)
+        pBox:SetSize(18, 18)
+        pBox:SetPoint("LEFT", pickBtn, "LEFT", 4, 0)
+        PS.StyleBox(pBox, 0.85, false)
+        pickBtn.iconBox = pBox
+        local pIc = pBox:CreateTexture(nil, "ARTWORK")
+        pIc:SetPoint("TOPLEFT", 1, -1)
+        pIc:SetPoint("BOTTOMRIGHT", -1, 1)
+        pIc:SetTexture(DEFAULT_PICK_ICON)
+        if type(DEFAULT_PICK_ICON) == "string" and DEFAULT_PICK_ICON:find("PrimeHub\\tex\\", 1, true) then
+            pIc:SetTexCoord(0, 1, 0, 1)
+        else
+            pIc:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        end
+        pickBtn.icon = pIc
+        local pOv = CreateFrame("Frame", nil, pBox)
+        pOv:SetAllPoints(pBox)
+        pOv:SetFrameLevel((pBox.GetFrameLevel and pBox:GetFrameLevel() or 1) + 3)
+        local pBadge = pOv:CreateTexture(nil, "OVERLAY")
+        pBadge:SetSize(10, 10)
+        pBadge:SetPoint("BOTTOMRIGHT", pBox, "BOTTOMRIGHT", 2, -2)
+        pBadge:Hide()
+        pickBtn.forgeBadge = pBadge
+        if pickBtn.label then
+            pickBtn.label:ClearAllPoints()
+            pickBtn.label:SetPoint("LEFT", pBox, "RIGHT", 5, 0)
+            pickBtn.label:SetPoint("RIGHT", pickBtn, "RIGHT", -5, 0)
+            pickBtn.label:SetJustifyH("LEFT")
+            if pickBtn.label.SetWordWrap then pickBtn.label:SetWordWrap(false) end
+            pickBtn.label:SetText("Выбрать вещь")
+        end
+        EnsureValdrisPicker(ipf, pickBtn)
+        pickBtn:SetScript("OnClick", function(_, mBtn)
+            if vpSortMenu then vpSortMenu:Hide() end
+            if mBtn == "RightButton" then
+                vp.lastPicked = nil
+                RefreshValdrisBar()
+                if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end
+                return
+            end
+            local pf = EnsureValdrisPicker(ipf, pickBtn)
+            if pf:IsShown() then
+                pf:Hide()
+            else
+                if RefreshValdrisPicker then RefreshValdrisPicker() end
+                pf:Show()
+            end
+        end)
+        pickBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cffffd200Выбор предмета для улучшения|r")
+            GameTooltip:AddLine("ЛКМ: открыть список вещей с иконками (включая надетые на персонаже).", 0.9, 0.9, 0.9, true)
+            GameTooltip:AddLine("ALT + ЛКМ: по любой вещи в сумке или в окне персонажа -> сразу снять в сумку и выбрать!", 0.4, 1.0, 0.4, true)
+            GameTooltip:AddLine("ПКМ: сбросить иконку выбора.", 0.7, 0.8, 0.9, true)
+            GameTooltip:Show()
+        end)
+        pickBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.pickBtn = pickBtn
+
+        local goBtn = PS.MakeBtn(f, 92, 20, "Улучшать (0)", "dark")
+        goBtn:SetPoint("LEFT", pickBtn, "RIGHT", 3, 0)
+        goBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        goBtn:SetScript("OnClick", function(_, mBtn)
+            if vpSortMenu then vpSortMenu:Hide() end
+            if vp.running then
+                AP:StopValdrisAutoUpgrade("user")
+            elseif mBtn == "RightButton" then
+                vp.skip = {}
+                vp.blockedByTier = {}
+                vp.blockedRules = {}
+                vp.absorbedMaxSession = {}
+                vp.sortMetaCache = {}
+                vp.readyInfo = {}
+                vp.bankSpaceFull = false
+                local sum = AP:GetValdrisUpgradeSummary(false)
+                AP.Chat(string.format("|cff38bdf8[Прогрессия]|r Найдено к улучшению: %d (цель<=%d, сорт=%s, Банк вещей=%s, надетые=%s).",
+                    sum.totalEligible or 0, sum.maxTier or 3, tostring(sum.sortMode or "default"), sum.includeBank and "да" or "нет", sum.includeEquipped and "да" or "нет"))
+                RefreshValdrisBar()
+            else
+                local ok, reason = AP:StartValdrisAutoUpgrade()
+                if not ok and reason ~= "done" and reason ~= "closed" and reason ~= "warming" and reason ~= "stopped" and DEFAULT_CHAT_FRAME then
+                    AP.Chat("|cffffd200[Прогрессия]|r " .. tostring(reason or "нет подходящих вещей"))
+                end
+            end
+        end)
+        goBtn:SetScript("OnEnter", function(self)
+            local sum = AP:GetValdrisUpgradeSummary(false)
+            local sDef = GetValdrisSortDef(sum.sortMode)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cffffd200Автоулучшение вещей (AttuneParser)|r")
+            GameTooltip:AddLine("ЛКМ: старт/стоп авто-повышения ковки для поглощенных несетовых вещей (сумки + Банк вещей).", 0.9, 0.9, 0.9, true)
+            GameTooltip:AddLine("ПКМ: пересканировать.", 0.4, 1.0, 0.4, true)
+            GameTooltip:AddLine("Порядок ковки: " .. sDef.menuLabel, 0.95, 0.85, 0.4, true)
+            GameTooltip:AddLine(string.format("Готово к улучшению: %d | Улучшено за сессию: %d", sum.totalEligible or 0, sum.doneCount or 0), 0.7, 0.85, 1.0, true)
+            GameTooltip:Show()
+        end)
+        goBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.goBtn = goBtn
+
+        local tierBtn = PS.MakeBtn(f, 102, 20, "Цель: Титан (3)", "dark")
+        tierBtn:SetPoint("LEFT", goBtn, "RIGHT", 3, 0)
+        tierBtn:SetScript("OnClick", function()
+            if vpSortMenu then vpSortMenu:Hide() end
+            AP:CycleValdrisMaxTier()
+        end)
+        tierBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("Потолок автоулучшения")
+            GameTooltip:AddLine("ЛКМ: переключить максимальную ступень (1 - Эпический / 2 - Легендарный / 3 - Титанический).", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        tierBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.tierBtn = tierBtn
+
+        local sortBtn = CreateValdrisSortButton(f, 132, 20, "ANCHOR_TOP")
+        sortBtn:SetPoint("LEFT", tierBtn, "RIGHT", 3, 0)
+        f.sortBtn = sortBtn
+
+        local incBkChk = CreateFrame("Button", nil, f)
+        incBkChk:SetPoint("LEFT", sortBtn, "RIGHT", 5, 0)
+        incBkChk:SetSize(54, 20)
+        local bBox = CreateFrame("Frame", nil, incBkChk)
+        bBox:SetPoint("LEFT", incBkChk, "LEFT", 0, 0)
+        bBox:SetSize(15, 15)
+        PS.StyleBox(bBox, 0.55, false)
+        local bmk = PS.MakeText(bBox, "B", 10.5, "GameFontNormalSmall")
+        bmk:SetPoint("CENTER", 0, 0)
+        local blbl = PS.MakeText(incBkChk, "R", 11)
+        blbl:SetPoint("LEFT", bBox, "RIGHT", 4, 0)
+        blbl:SetText("Банк")
+        incBkChk._box = bBox
+        incBkChk._mk = bmk
+        incBkChk:SetScript("OnClick", function()
+            AP:SetValdrisIncludeBank(not (AP:GetSetting("valdrisIncludeBank") ~= false))
+        end)
+        incBkChk:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("Брать вещи из Банка вещей")
+            GameTooltip:AddLine("Если включено, автоулучшение забирает подходящие вещи из Банка вещей, улучшает и возвращает их обратно.", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        incBkChk:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.incBkChk = incBkChk
+
+        local incEqChk = CreateFrame("Button", nil, f)
+        incEqChk:SetPoint("LEFT", incBkChk, "RIGHT", 3, 0)
+        incEqChk:SetSize(72, 20)
+        local eBox = CreateFrame("Frame", nil, incEqChk)
+        eBox:SetPoint("LEFT", incEqChk, "LEFT", 0, 0)
+        eBox:SetSize(15, 15)
+        PS.StyleBox(eBox, 0.55, false)
+        local emk = PS.MakeText(eBox, "B", 10.5, "GameFontNormalSmall")
+        emk:SetPoint("CENTER", 0, 0)
+        local elbl = PS.MakeText(incEqChk, "R", 11)
+        elbl:SetPoint("LEFT", eBox, "RIGHT", 4, 0)
+        elbl:SetText("Надетые")
+        incEqChk._box = eBox
+        incEqChk._mk = emk
+        incEqChk:SetScript("OnClick", function()
+            AP:SetValdrisIncludeEquipped(not (AP:GetSetting("valdrisIncludeEquipped") == true))
+        end)
+        incEqChk:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("Автоснятие надетых вещей для улучшения")
+            GameTooltip:AddLine("Если включено, автоулучшение снимает подходящие надетые вещи в сумку, улучшает их и надевает обратно.", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        incEqChk:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.incEqChk = incEqChk
+
+        local autoChk = CreateFrame("Button", nil, f)
+        autoChk:SetPoint("LEFT", incEqChk, "RIGHT", 3, 0)
+        autoChk:SetSize(54, 20)
+        local cBox = CreateFrame("Frame", nil, autoChk)
+        cBox:SetPoint("LEFT", autoChk, "LEFT", 0, 0)
+        cBox:SetSize(15, 15)
+        PS.StyleBox(cBox, 0.55, false)
+        local mk = PS.MakeText(cBox, "B", 10.5, "GameFontNormalSmall")
+        mk:SetPoint("CENTER", 0, 0)
+        local lbl = PS.MakeText(autoChk, "R", 11)
+        lbl:SetPoint("LEFT", cBox, "RIGHT", 4, 0)
+        lbl:SetText("Авто")
+        autoChk._box = cBox
+        autoChk._mk = mk
+        autoChk:SetScript("OnClick", function()
+            AP:SetValdrisAutoOpen(not (AP:GetSetting("valdrisAutoOpen") == true))
+        end)
+        autoChk:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("Авто-старт улучшения")
+            GameTooltip:AddLine("При включении автоматически запускает улучшение сразу при открытии окна Прогрессии.", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        autoChk:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.autoChk = autoChk
+
+        vpBar = f
+        return f
+    end
+
+    local function CanHandleValdrisAltClick(button)
+        if not IsValdrisFrameOpen() or button ~= "LeftButton" or IsItemBankOpen() then return false end
+        if not (type(IsAltKeyDown) == "function" and IsAltKeyDown()) then return false end
+        if (type(IsControlKeyDown) == "function" and IsControlKeyDown()) or (type(IsShiftKeyDown) == "function" and IsShiftKeyDown()) then
+            return false
+        end
+        if type(SpellIsTargeting) == "function" and SpellIsTargeting() then return false end
+        if type(CursorHasItem) == "function" and CursorHasItem() then return false end
+        return true
+    end
+
+    local function TryValdrisBagAltClick(self, button)
+        if not CanHandleValdrisAltClick(button) then return false end
+        if (_G.MerchantFrame and _G.MerchantFrame:IsShown())
+           or (_G.SendMailFrame and _G.SendMailFrame:IsShown())
+           or (_G.TradeFrame and _G.TradeFrame:IsShown())
+           or (_G.AuctionFrame and _G.AuctionFrame:IsShown())
+           or (_G.ResourceBankFrame and _G.ResourceBankFrame:IsShown()) then
+            return false
+        end
+        if type(self) ~= "table" or (type(self.IsCached) == "function" and self:IsCached()) then return false end
+        local parent = self.GetParent and self:GetParent()
+        local bag = (type(self.GetBag) == "function" and self:GetBag()) or (parent and parent.GetID and parent:GetID())
+        local slot = self.GetID and self:GetID()
+        if type(bag) ~= "number" or type(slot) ~= "number" or bag < 0 or bag > 4 or slot < 1 then return false end
+        local link = (type(GetContainerItemLink) == "function") and GetContainerItemLink(bag, slot)
+        if not link then return false end
+        local ok, reason = AP:PickBagItemForValdris(bag, slot)
+        if not ok and reason and DEFAULT_CHAT_FRAME then
+            AP.Chat("|cffffd200[Прогрессия]|r " .. tostring(reason))
+        end
+        return true
+    end
+
+    local function TryValdrisPaperDollAltClick(self, button)
+        if not CanHandleValdrisAltClick(button) then return false end
+        if type(self) ~= "table" then return false end
+        local fn = self.GetName and self:GetName()
+        if type(fn) == "string" and fn:find("^Inspect") then return false end
+        local p = self.GetParent and self:GetParent()
+        local pn = p and p.GetName and p:GetName()
+        if type(pn) == "string" and pn:find("^Inspect") then return false end
+        local invId = self.GetID and self:GetID()
+        if type(invId) ~= "number" or invId < 1 or invId > 18 or invId == 4 then return false end
+        local link = (type(GetInventoryItemLink) == "function") and GetInventoryItemLink("player", invId)
+        if not link then return false end
+        local ok, reason = AP:PickEquippedItemForValdris(invId)
+        if not ok and DEFAULT_CHAT_FRAME then
+            AP.Chat("|cffffd200[Прогрессия]|r " .. tostring(reason))
+        end
+        return true
+    end
+
+    local function SetupValdrisAltHooks()
+        if type(hooksecurefunc) ~= "function" then return end
+        if not vp.hookedModClick and type(_G.ContainerFrameItemButton_OnModifiedClick) == "function" then
+            vp.hookedModClick = true
+            hooksecurefunc("ContainerFrameItemButton_OnModifiedClick", function(self, button)
+                TryValdrisBagAltClick(self, button)
+            end)
+        end
+        if not vp.hookedPdMod and type(_G.PaperDollItemSlotButton_OnModifiedClick) == "function" then
+            vp.hookedPdMod = true
+            hooksecurefunc("PaperDollItemSlotButton_OnModifiedClick", function(self, button)
+                TryValdrisPaperDollAltClick(self, button)
+            end)
+        end
+        if not vp.slotHookDone then
+            local anySlot = false
+            for _, fnName in ipairs({ "ItemProgressSlot_OnClick", "ItemProgressDispSlot_OnClick" }) do
+                if type(_G[fnName]) == "function" then
+                    anySlot = true
+                    hooksecurefunc(fnName, function(_, button)
+                        if button == "RightButton" then
+                            vp.lastPicked = nil
+                            RefreshValdrisBar()
+                        end
+                    end)
+                end
+            end
+            if anySlot then vp.slotHookDone = true end
+        end
+        if not vp.tabHookDone and type(_G.ItemProgress_SetTab) == "function" then
+            vp.tabHookDone = true
+            hooksecurefunc("ItemProgress_SetTab", function()
+                if vpSortMenu then vpSortMenu:Hide() end
+                RefreshValdrisBar()
+                if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end
+            end)
+        end
+    end
+
+    function SS.tryHookValdris()
+        SetupValdrisAltHooks()
+        local ipf = rawget(_G, "ItemProgressFrame")
+        if not ipf then return false end
+        if vp.hookedFrame ~= ipf then
+            vp.hookDone = true
+            vp.hookedFrame = ipf
+            EnsureValdrisBar(ipf)
+            if vpBar and vpBar.SetParent then
+                vpBar:SetParent(ipf)
+                vpBar:ClearAllPoints()
+                vpBar:SetPoint("TOPLEFT", ipf, "TOPLEFT", 14, -45)
+                if vpBar.SetFrameLevel and ipf.GetFrameLevel then
+                    vpBar:SetFrameLevel((ipf:GetFrameLevel() or 1) + 12)
+                end
+            end
+            if type(ipf.HookScript) == "function" then
+                ipf:HookScript("OnShow", function()
+                    vp.skip = {}
+                    vp.blockedByTier = {}
+                    vp.blockedRules = {}
+                    vp.absorbedMaxSession = {}
+                    vp.sortMetaCache = {}
+                    vp.readyInfo = {}
+                    vp.doneCount = 0
+                    vp.warmRetries = 0
+                    vp.warmAttempts = {}
+                    vp.barWarmCount = 0
+                    vp.barWarmScheduled = false
+                    vp.lastError = nil
+                    vp.pendingUnequip = nil
+                    vp.pendingBankTake = nil
+                    local now = GetTime()
+                    if type(SendServerMessage) == "function" and (now - (vp.lastForgeSyncAt or 0)) >= 1.5 then
+                        vp.lastForgeSyncAt = now
+                        pcall(SendServerMessage, "ACMSG_FORGE_SYNC")
+                    end
+                    if not vp.hello and (now - (vp.lastSyncAt or 0)) >= 2.0 then
+                        vp.lastSyncAt = now
+                        SendIProgSrv("ACMSG_IPROG_SYNC", "")
+                    end
+                    RefreshValdrisBar()
+                    if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end
+                end)
+                ipf:HookScript("OnHide", function()
+                    vp.lastPicked = nil
+                    if vpPicker then vpPicker:Hide() end
+                    if vpSortMenu then vpSortMenu:Hide() end
+                    AP:StopValdrisAutoUpgrade("closed")
+                    if not AP.HasValdrisPendingOps(vp) then
+                        vp.pauseEquipUntil = 0
+                    end
+                    RefreshValdrisBar()
+                end)
+            end
+            local dispInset = ipf.DispLeftInset
+            if dispInset and type(dispInset.HookScript) == "function" and not vp.dispHooked then
+                vp.dispHooked = true
+                local function OnValdrisSubTab()
+                    if vpSortMenu then vpSortMenu:Hide() end
+                    RefreshValdrisBar()
+                    if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end
+                end
+                dispInset:HookScript("OnShow", OnValdrisSubTab)
+                dispInset:HookScript("OnHide", OnValdrisSubTab)
+            end
+        end
+        RefreshValdrisBar()
+        return true
+    end
+
+    local function RefreshValdrisLive(_, tag)
+        if type(tag) == "string" and tag:sub(1, 8) == "VALDRIS_" then return end
+        if not IsValdrisFrameOpen() then return end
+        if vp.running then
+            RefreshValdrisRunningBtn()
+            return
+        end
+        RefreshValdrisBar()
+        if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end
+    end
+    AP:RegisterCallback("FORGE_UPDATED", RefreshValdrisLive)
+    AP:RegisterCallback("ATTUNE_UPDATED", RefreshValdrisLive)
+    AP:RegisterCallback("SERVER_SYNC_UPDATED", RefreshValdrisLive)
+    AP:RegisterCallback("SETTINGS_UPDATED", function(_, k)
+        if k == "showValdrisBar" then
+            RefreshValdrisBar()
+        end
+    end)
+
+    vpDrv:SetScript("OnUpdate", function(self, elapsed)
+        if vp.running and vp.pending and GetTime() >= (vp.scheduledAt or 0) then
+            vp.pending = false
+            AP:RunValdrisStep()
+        end
+        self._acc = (self._acc or 0) + (elapsed or 0)
+        if self._acc < 0.03 then return end
+        self._acc = 0
+        if vp.pendingRelocate then
+            if ResolvePendingRelocate() and vp.running then
+                AP:ScheduleValdrisStep(0.01)
+            end
+        end
+        if vp.pendingUnequip then
+            CheckPendingUnequip()
+        end
+        if vp.pendingBankTake then
+            CheckPendingBankTake()
+        end
+        if vp.pendingBankReturn then
+            CheckPendingBankReturn()
+        end
+        if vp.deferredDo and (GetTime() - (vp.deferredDo.at or 0)) > 5.0 then
+            vp.deferredDo = nil
+        end
+        if not vp.running and not vp.pendingRelocate and not vp.deferredDo then
+            if vp.activeEquippedRestore then RestoreActiveEquippedItem() end
+            if vp.activeBankReturn and GetTime() >= ((vp.lastIbSendAt or 0) + 0.16) then ReturnActiveBankItem() end
+        end
+        if vp.running then
+            local now = GetTime()
+            if (now - (vp.lastBarUiAt or 0)) >= 0.20 then
+                RefreshValdrisRunningBtn()
+            end
+        elseif not AP.HasValdrisPendingOps(vp) then
+            if not IsValdrisFrameOpen() then vp.pauseEquipUntil = 0 end
+            self:Hide()
+        end
+    end)
+
+    SS.tryHookValdris()
+
+    AP._ValdrisResolveBagForge = ResolveBagForge
+    AP._ValdrisResolveEquipForge = ResolveEquipForge
+    AP._ValdrisDefaultIcon = DEFAULT_PICK_ICON
+    AP._ValdrisInvIdToLoc = INV_ID_TO_LOC
+end

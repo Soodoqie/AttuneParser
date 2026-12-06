@@ -2,12 +2,18 @@
 ## Title: |cff38bdf8AttuneParser|r
 ## Notes: Самодостаточный анализ поглощения, Топ инстов, Путеводитель и Аукцион (WoW Prime)
 ## Author: Sodoesqai
-## Version: 1.3.20
+## Version: 1.4.0
 ## OptionalDeps: AttuneAtlas, PrimeAuctionHouse, Blizzard_EncounterJournal, PrimeHub
 ## SavedVariables: AttuneParserDB
 
 AttuneParser_Data.lua
 AttuneParser_Data2.lua
 AttuneParser.lua
+AttuneParser_Skin.lua
 AttuneParser_UI.lua
 AttuneParser_Integrations.lua
+AttuneParser_Auction.lua
+AttuneParser_ServerSync.lua
+AttuneParser_ItemBank.lua
+AttuneParser_Valdris.lua
+AttuneParser_MorKel.lua
