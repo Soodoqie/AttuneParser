@@ -110,39 +110,65 @@ do
 
     local function IsTipLineRed(fs)
         if not fs or not fs.GetTextColor then return false end
+        if type(fs.IsShown) == "function" and not fs:IsShown() then return false end
         local txt = fs.GetText and fs:GetText()
-        if txt and ((txt:find(" со стороны ", 1, true) and txt:find("^Требуется")) or txt:find("^Requires .+ %- ")) then
+        if not txt or txt == "" then return false end
+        if (txt:find(" со стороны ", 1, true) and txt:find("^Требуется")) or txt:find("^Requires .+ %- ") then
             return false
         end
         local r, g, b = fs:GetTextColor()
         return r and r > 0.8 and (g or 1) < 0.3 and (b or 1) < 0.3
     end
 
+    local function IsEquipProficiencyError(msg)
+        if not msg or msg == "" then return false end
+        local errProf = rawget(_G, "ERR_PROFICIENCY_NEEDED")
+        local errEver = rawget(_G, "ERR_CANT_EQUIP_EVER")
+        local errSkill = rawget(_G, "ERR_CANT_EQUIP_SKILL")
+        local errTalent = rawget(_G, "ERR_CANT_EQUIP_NEED_TALENT")
+        if (errProf and msg == errProf) or (errEver and msg == errEver)
+           or (errSkill and msg == errSkill) or (errTalent and msg == errTalent) then
+            return true
+        end
+        local low = (AP.Norm and AP.Norm(msg)) or msg:lower()
+        return low:find("обращаться", 1, true) ~= nil
+            or low:find("никогда не сможете", 1, true) ~= nil
+            or low:find("недостаточно навыка", 1, true) ~= nil
+            or low:find("proficiency", 1, true) ~= nil
+            or low:find("never use that item", 1, true) ~= nil
+            or low:find("skilled enough", 1, true) ~= nil
+    end
+
     local function CanPlayerEquipTip(eid, link, bag, slot)
-        if not link and not bag then return true end
+        if not link and bag == nil then return true end
         if eid and canEquipCache[eid] ~= nil then
             return canEquipCache[eid]
         end
         local t = EnsureScanTip()
         if not t then return true end
+        local hasBagApi = (bag ~= nil and slot ~= nil and type(t.SetBagItem) == "function")
+        local hasLinkApi = (link and type(t.SetHyperlink) == "function")
+        if not hasBagApi and not hasLinkApi then
+            return true
+        end
         t:SetOwner(UIParent, "ANCHOR_NONE")
         if t.ClearLines then t:ClearLines() end
         local ok = false
-        if bag and slot and type(t.SetBagItem) == "function" then
+        if hasBagApi then
             ok = pcall(t.SetBagItem, t, bag, slot)
         end
-        if (not ok or ((t.NumLines and t:NumLines()) or 0) == 0) and link and type(t.SetHyperlink) == "function" then
+        if (not ok or ((t.NumLines and t:NumLines()) or 0) == 0) and hasLinkApi then
             if t.ClearLines then t:ClearLines() end
             ok = pcall(t.SetHyperlink, t, link)
         end
         if not ok then
             if t.Hide then t:Hide() end
-            return true
+            return nil, "warm"
         end
         local n = (t.NumLines and t:NumLines()) or 0
         if n < 2 then
             if t.Hide then t:Hide() end
-            return true
+            return nil, "warm"
         end
         local res = true
         for i = 2, n do
@@ -385,7 +411,15 @@ do
 
         q = tonumber(q) or tonumber(it.q) or 0
         if not HasBit(qualMask, q) then return nil, "quality" end
-        if it.flags == nil and not CanPlayerEquipTip(eid, fullLink or link, it.bag, it.slot) then
+        local canEq, eqWarm = CanPlayerEquipTip(eid, fullLink or link, it.bag, it.slot)
+        if eqWarm == "warm" then
+            if seenWarm.n < 5 then
+                seenWarm.n = seenWarm.n + 1
+                WarmItemCache(fullLink or link)
+            end
+            return "warm"
+        end
+        if not canEq then
             return nil, "not_usable"
         end
         if not boeAllowed and IsItemBoE(fullLink or link, it.bag, it.slot, eid) then return nil, "boe" end
@@ -793,6 +827,7 @@ do
         ibEq.lastBagSwapAt = now
         ibEq.lastBagSwapGrp = slotDef.grp
         ibEq.lastBagSwapKey = cand.key
+        ibEq.lastBagSwapEntry = cand.entry
         ibEq.lastBagSwapSlotId = slotDef.id
         ibEq.prevBagForgeEquip = (AP.forgeEquip and AP.forgeEquip[slotDef.id]) or nil
         ibEq.prevBagIBWorn = (SS.ib and SS.ib.worn and SS.ib.worn[slotDef.id]) or nil
@@ -860,6 +895,9 @@ do
         if not ignoreAutoSetting and IsAutoEquipBlockedWindowOpen() then
             return false, "window_open"
         end
+        if not ignoreAutoSetting and GetTime() < (ibEq.loginGraceUntil or 0) then
+            return false, "login_grace"
+        end
         if not ignoreAutoSetting and GetTime() < (ibEq.graceUntil or 0) then
             return false, "grace"
         end
@@ -876,8 +914,13 @@ do
             ibDrv:Hide()
             return false
         end
-        local targetAt = GetTime() + (delay or 0.15)
-        if not ibEq.pending or targetAt < (ibEq.scheduledAt or 0) or (ibEq.scheduledAt or 0) <= GetTime() then
+        local now = GetTime()
+        local targetAt = now + (delay or 0.15)
+        if (ibEq.loginGraceUntil or 0) > now then
+            local minAt = ibEq.loginGraceUntil + 0.10
+            if targetAt < minAt then targetAt = minAt end
+        end
+        if not ibEq.pending or targetAt < (ibEq.scheduledAt or 0) or (ibEq.scheduledAt or 0) <= now then
             ibEq.scheduledAt = targetAt
         end
         ibEq.pending = true
@@ -947,10 +990,12 @@ do
                     ibEq.pending = true
                     ibEq.scheduledAt = now + 0.30
                     ibDrv:Show()
-                elseif reason == "dead" or reason == "cursor" or reason == "taxi" or reason == "grace" or reason == "valdris" or reason == "window_open" then
+                elseif reason == "dead" or reason == "cursor" or reason == "taxi" or reason == "grace" or reason == "login_grace" or reason == "valdris" or reason == "window_open" then
                     ibEq.pending = true
                     if reason == "grace" then
                         ibEq.scheduledAt = (ibEq.graceUntil or now) + 0.20
+                    elseif reason == "login_grace" then
+                        ibEq.scheduledAt = (ibEq.loginGraceUntil or now) + 0.10
                     elseif reason == "valdris" then
                         local vUntil = (SS.valdris and SS.valdris.pauseEquipUntil) or 0
                         ibEq.scheduledAt = (vUntil > now) and (vUntil + 0.20) or (now + 1.2)
@@ -972,6 +1017,7 @@ do
             end
             ibEq.failUntil[ibEq.inFlightGuid] = now + 15
             ibEq.inFlightGuid = nil
+            ibEq.inFlightEntry = nil
         end
 
         local inCombat = IsPlayerInCombat()
@@ -1042,6 +1088,7 @@ do
             if sent then
                 ibEq.warmRetries = 0
                 ibEq.inFlightGuid = cand.guid
+                ibEq.inFlightEntry = cand.entry
                 ibEq.inFlightAt = now
                 ibEq.inFlightSlot = selSlot and selSlot.inv or nil
                 ibEq.inFlightSlotId = selSlot and selSlot.id or nil
@@ -1138,6 +1185,7 @@ do
             canEquipCache = {}
             ibEq.warmRetries = 0
             ibEq.graceUntil = 0
+            ibEq.loginGraceUntil = 0
             ibEq.combatWaitRegen = false
             ibEq.ibCombatBlocked = false
             ibEq.bagNonWeaponCombatBlocked = false
@@ -1231,6 +1279,7 @@ do
         end
         if guid and ibEq.inFlightGuid == guid then
             ibEq.inFlightGuid = nil
+            ibEq.inFlightEntry = nil
             ibEq.inFlightAt = 0
             ibEq.lastError = nil
             if AP:GetSetting("ibAutoEquip") == true then
@@ -1345,15 +1394,23 @@ do
             if AP.IsInCombat() and ibEq.inFlightGuid then
                 ibEq.ibCombatBlocked = true
                 ibEq.inFlightGuid = nil
+                ibEq.inFlightEntry = nil
                 if DEFAULT_CHAT_FRAME and not ibEq.combatNotified then
                     ibEq.combatNotified = true
                     AP.Chat("|cffffd200[AttuneParser]|r Банк вещей в бою отклонен (" .. tostring(text or code) .. ") - пробую надевать из сумок / до конца боя.")
                 end
             elseif ibEq.inFlightGuid then
-                if not IsIBThrottleText(text) then
+                if IsEquipProficiencyError(text) then
+                    if ibEq.inFlightEntry then
+                        canEquipCache[ibEq.inFlightEntry] = false
+                    else
+                        ibEq.failUntil[ibEq.inFlightGuid] = now + 300
+                    end
+                elseif not IsIBThrottleText(text) then
                     ibEq.failUntil[ibEq.inFlightGuid] = now + 30
                 end
                 ibEq.inFlightGuid = nil
+                ibEq.inFlightEntry = nil
             end
             ibEq.lastError = (text and text ~= "") and text or ("Код " .. tostring(code))
             if AP:GetSetting("ibAutoEquip") == true then
@@ -1372,6 +1429,7 @@ do
                     end
                 end
                 ibEq.inFlightGuid = nil
+                ibEq.inFlightEntry = nil
                 ibEq.inFlightSlotId = nil
                 ibEq.combatWaitRegen = false
                 ibEq.ibCombatBlocked = false
@@ -1440,6 +1498,7 @@ do
             if (now - (ibEq.lastSwapAt or 0)) < 2.5 then
                 if (not ibEq.inFlightSlotId) or (slotId == ibEq.inFlightSlotId) then
                     ibEq.inFlightGuid = nil
+                    ibEq.inFlightEntry = nil
                     ibEq.inFlightSlotId = nil
                 end
                 if AP:GetSetting("ibAutoEquip") == true then
@@ -1465,12 +1524,13 @@ do
             end
         elseif event == "UI_ERROR_MESSAGE" then
             local now = GetTime()
-            if (now - (ibEq.lastBagSwapAt or 0)) < 0.4 then
+            local msg = tostring(a1 or "")
+            local isProfErr = IsEquipProficiencyError(msg)
+            if (now - (ibEq.lastBagSwapAt or 0)) < 0.6 then
                 if ibEq.lastBagSwapSlotId and type(SS._ibClearRecentTier) == "function" then
                     SS._ibClearRecentTier(ibEq.lastBagSwapSlotId, ibEq.prevBagForgeEquip, ibEq.prevBagIBWorn)
                     ibEq.lastBagSwapSlotId = nil
                 end
-                local msg = tostring(a1 or "")
                 local msgLow = (AP.Norm and AP.Norm(msg)) or msg:lower()
                 if AP.IsInCombat() and (msgLow:find("бою", 1, true) or msgLow:find("боя", 1, true) or msgLow:find("combat", 1, true)) then
                     if (ibEq.lastBagSwapGrp or 0) < 4 then
@@ -1482,10 +1542,28 @@ do
                         ibEq.combatNotified = true
                         AP.Chat("|cffffd200[AttuneParser]|r Клиент/сервер не дал сменить этот слот из сумки в бою (" .. msg .. ").")
                     end
+                elseif isProfErr then
+                    if ibEq.lastBagSwapEntry then
+                        canEquipCache[ibEq.lastBagSwapEntry] = false
+                    elseif ibEq.lastBagSwapKey then
+                        ibEq.bagFailUntil[ibEq.lastBagSwapKey] = now + 300
+                    end
                 elseif ibEq.lastBagSwapKey then
                     ibEq.bagFailUntil[ibEq.lastBagSwapKey] = now + 15
                 end
                 if type(ClearCursor) == "function" then ClearCursor() end
+            elseif isProfErr and ibEq.inFlightGuid and (now - (ibEq.inFlightAt or 0)) < 1.8 then
+                if ibEq.inFlightSlotId and type(SS._ibClearRecentTier) == "function" then
+                    SS._ibClearRecentTier(ibEq.inFlightSlotId, ibEq.prevForgeEquip, ibEq.prevIBWorn)
+                end
+                if ibEq.inFlightEntry then
+                    canEquipCache[ibEq.inFlightEntry] = false
+                else
+                    ibEq.failUntil[ibEq.inFlightGuid] = now + 300
+                end
+                ibEq.inFlightGuid = nil
+                ibEq.inFlightEntry = nil
+                ibEq.inFlightSlotId = nil
             end
         elseif event == "BAG_UPDATE" then
             if AP:GetSetting("ibAutoEquip") == true then
@@ -1499,6 +1577,9 @@ do
             end
         elseif event == "PLAYER_ENTERING_WORLD" then
             if type(SS.tryHookValdris) == "function" then SS.tryHookValdris() end
+            if type(SS._ibClearCaches) == "function" then SS._ibClearCaches() end
+            ibEq.loginGraceUntil = GetTime() + 2.5
+            ibEq.warmRetries = 0
             if not SS.wh.loaded and type(AP.RequestWhereItemsSync) == "function" then
                 AP:RequestWhereItemsSync()
             end
@@ -1506,10 +1587,10 @@ do
                 if type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil then
                     SendAddonWhisp("ACMSG_IB_WORN", "")
                 end
-                AP:ScheduleItemBankAutoEquip(1.0)
+                AP:ScheduleItemBankAutoEquip(2.6)
             end
             if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
-                AP:ScheduleItemBankAutoPut(1.8)
+                AP:ScheduleItemBankAutoPut(2.8)
             end
         end
     end

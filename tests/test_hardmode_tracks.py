@@ -7278,6 +7278,160 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo = oGNS, oGIL, oGCII
         _G.GetItemInfo, _G.CustomAttuneItemStatus, _G.SendServerMessage = oGII2, oCAS2, oSSM
     end
+
+    -- 40.11: ItemBank login-race & ERR_PROFICIENCY_NEEDED fix (loginGraceUntil, cold tooltip warm, flags+red-line, UI_ERROR_MESSAGE cache)
+    do
+        local SS = AP.serverSync
+        local ibEq = SS.ibEq
+        local oGII, oGIL, oGCNS, oGCIL, oGCII = _G.GetItemInfo, _G.GetInventoryItemLink, _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo
+        local oPCI, oCHI, oECI, oCC = _G.PickupContainerItem, _G.CursorHasItem, _G.EquipCursorItem, _G.ClearCursor
+        local oCAIS, oSSM, oSAM, oPIB = _G.CustomAttuneItemStatus, _G.SendServerMessage, _G.SendAddonMessage, _G.PRIME_ItemBank
+        local prevAuto, prevBags, prevMask = AP:GetSetting("ibAutoEquip"), AP:GetSetting("ibEquipFromBags"), AP:GetSetting("ibUseAAMask")
+        local prevIbItems, prevIbFull, prevWhIbg = SS.ib.items, SS.ib.fullLoaded, SS.wh.ibg
+
+        local tip = SS._ibEnsureScanTip()
+        local oTipSH, oTipSB, oTipNL = tip.SetHyperlink, tip.SetBagItem, tip.NumLines
+        local oL2, oR2 = _G.AP_IBAutoScanTipTextLeft2, _G.AP_IBAutoScanTipTextRight2
+        local tipState = { lines = 0, redRight = false, rightTxt = "" }
+        _G.AP_IBAutoScanTipTextLeft2 = {
+            GetText = function() return "Персональный предмет" end,
+            GetTextColor = function() return 1, 1, 1 end,
+            IsShown = function() return true end,
+        }
+        _G.AP_IBAutoScanTipTextRight2 = {
+            GetText = function() return tipState.rightTxt end,
+            GetTextColor = function()
+                if tipState.redRight then return 1, 0.125, 0.125 end
+                return 1, 1, 1
+            end,
+            IsShown = function() return tipState.rightTxt ~= "" end,
+        }
+        tip.SetHyperlink = function(self) self._nl4011 = tipState.lines end
+        tip.SetBagItem = function(self) self._nl4011 = tipState.lines end
+        tip.NumLines = function(self) return self._nl4011 or 0 end
+
+        local sentEq = {}
+        _G.SendServerMessage = function(p, b)
+            if p == "ACMSG_IB_EQUIP" then sentEq[#sentEq + 1] = tostring(b or "") end
+        end
+        _G.SendAddonMessage = function(p, b, ch, tgt)
+            if p == "ACMSG_IB_EQUIP" then sentEq[#sentEq + 1] = tostring(b or "") end
+            if type(oSAM) == "function" then return oSAM(p, b, ch, tgt) end
+        end
+        _G.CustomAttuneItemStatus = function(eid)
+            if eid == 91101 or eid == 91102 or eid == 91103 then return false, false, 0, true end
+            return true, false, 100, true
+        end
+        _G.GetItemInfo = function(id)
+            local s = tostring(id or "")
+            if id == 91101 or s:find("91101") then return "Тестовое древковое", "item:91101", 4, 245, 80, "Оружие", "Древковое", 1, "INVTYPE_2HWEAPON", "" end
+            if id == 91102 or s:find("91102") then return "Тестовый шлем", "item:91102", 4, 245, 80, "Доспехи", "Латы", 1, "INVTYPE_HEAD", "" end
+            if id == 91103 or s:find("91103") then return "Сумковый топор", "item:91103", 4, 245, 80, "Оружие", "Топор", 1, "INVTYPE_WEAPON", "" end
+            return oGII and oGII(id)
+        end
+        _G.GetInventoryItemLink = function() return nil end
+        _G.GetContainerNumSlots = function() return 0 end
+        _G.GetContainerItemLink = function() return nil end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+        _G.PRIME_ItemBank = nil
+        SS.ib.items = { { guid = 911001, entry = 91102, forge = 0, suffix = 0, flags = 49, link = "item:91102:0:0:0:0:0:0:0:80" } }
+        SS.ib.fullLoaded = true
+        SS.wh.ibg = {}
+        AP:SetSetting("ibAutoEquip", true)
+        AP:SetSetting("ibEquipFromBags", true)
+        AP:SetSetting("ibUseAAMask", false)
+
+        -- 40.11a: PLAYER_ENTERING_WORLD enforces 2.5s loginGraceUntil; early BAG_UPDATE / ASMSG_WH_IBG cannot preempt it
+        _G._TIME = (_G._TIME or 100) + 50
+        local tLogin = _G._TIME
+        tipState.lines, tipState.redRight, tipState.rightTxt = 2, false, "Латы"
+        _G._FireEvent("PLAYER_ENTERING_WORLD")
+        assert((ibEq.loginGraceUntil or 0) >= tLogin + 2.4, "40.11a1: PLAYER_ENTERING_WORLD must set loginGraceUntil >= now+2.5s!")
+        local canNow, whyNow = AP:CanItemBankAutoEquipNow(false)
+        assert(canNow == false and whyNow == "login_grace", "40.11a2: CanItemBankAutoEquipNow(false) must return login_grace right after login! got=" .. tostring(whyNow))
+        _G._FireEvent("BAG_UPDATE", 0)
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WH_IBG", "911009:91101", "WHISPER", UnitName("player"))
+        assert((ibEq.scheduledAt or 0) >= ibEq.loginGraceUntil + 0.05,
+            "40.11a3: Early BAG_UPDATE/ASMSG_WH_IBG must NOT preempt loginGraceUntil! sched=" .. tostring(ibEq.scheduledAt) .. " grace=" .. tostring(ibEq.loginGraceUntil))
+        local okEarly, rEarly = AP:RunItemBankAutoEquip(false)
+        assert(okEarly == false and rEarly == "login_grace" and #sentEq == 0,
+            "40.11a4: Automatic RunItemBankAutoEquip during login_grace must NOT equip! got=" .. tostring(rEarly))
+
+        -- 40.11b: Cold tooltip (NumLines < 2) must return 'warm', NEVER optimistically equip!
+        _G._TIME = tLogin + 4.0
+        SS._ibClearCaches()
+        tipState.lines, tipState.redRight, tipState.rightTxt = 0, false, ""
+        sentEq = {}
+        local okCold, rCold = AP:RunItemBankAutoEquip(false)
+        assert(okCold == false and #sentEq == 0,
+            "40.11b: Cold unrendered tooltip (NumLines < 2) must NEVER optimistically send ACMSG_IB_EQUIP! got=" .. tostring(rCold) .. " sent=" .. tostring(#sentEq))
+
+        -- 40.11c: Red proficiency line on TextRight2 blocks even when server flags=49 passed!
+        _G._TIME = _G._TIME + 5.0
+        SS._ibClearCaches()
+        SS.ib.items = { { guid = 911002, entry = 91101, forge = 0, suffix = 0, flags = 49, link = "item:91101:0:0:0:0:0:0:0:80" } }
+        SS.wh.ibg = {}
+        tipState.lines, tipState.redRight, tipState.rightTxt = 2, true, "Древковое"
+        sentEq = {}
+        local okRed, rRed = AP:RunItemBankAutoEquip(false)
+        assert(okRed == false and #sentEq == 0,
+            "40.11c: Red TextRight2 proficiency line must block even when flags=49! got=" .. tostring(rRed))
+
+        -- 40.11d: UI_ERROR_MESSAGE 'Вы не знаете, как с этим обращаться.' caches canEquipCache[eid]=false on both IB and Bag, cleared on SKILL_LINES_CHANGED
+        _G._TIME = _G._TIME + 5.0
+        SS._ibClearCaches()
+        ibEq.failUntil = {}
+        ibEq.bagFailUntil = {}
+        ibEq.inFlightGuid, ibEq.inFlightEntry = nil, nil
+        tipState.lines, tipState.redRight, tipState.rightTxt = 2, false, "Топор"
+        local bag4011 = { [0] = { [1] = "item:91103:0:0:0:0:0:0:0:80" } }
+        local pick4011, bagSwaps4011 = nil, 0
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 16 or 0 end
+        _G.GetContainerItemLink = function(b, s) return bag4011[b] and bag4011[b][s] end
+        _G.ClearCursor = function() pick4011 = nil end
+        _G.PickupContainerItem = function(b, s) pick4011 = bag4011[b] and bag4011[b][s] end
+        _G.CursorHasItem = function() return pick4011 ~= nil end
+        _G.EquipCursorItem = function() bagSwaps4011 = bagSwaps4011 + 1; pick4011 = nil end
+        SS.ib.items = {}
+        local okBag1 = AP:RunItemBankAutoEquip(true)
+        assert(okBag1 == true and bagSwaps4011 == 1, "40.11d1: First bag equip attempt should fire")
+        _G._FireEvent("UI_ERROR_MESSAGE", "Вы не знаете, как с этим обращаться.")
+        _G._TIME = _G._TIME + 20.0 -- past old 15s cooldown!
+        local okBag2 = AP:RunItemBankAutoEquip(true)
+        assert(okBag2 == false and bagSwaps4011 == 1,
+            "40.11d2: Proficiency UI_ERROR_MESSAGE must cache canEquipCache[91103]=false (no 15s retry spam!)")
+        -- Now test IB inFlight proficiency UI_ERROR_MESSAGE
+        SS.ib.items = { { guid = 911002, entry = 91101, forge = 0, suffix = 0, flags = 49, link = "item:91101:0:0:0:0:0:0:0:80" } }
+        _G.GetContainerNumSlots = function() return 0 end
+        _G.GetContainerItemLink = function() return nil end
+        sentEq = {}
+        local okIb1 = AP:RunItemBankAutoEquip(true)
+        assert(okIb1 == true and #sentEq == 1, "40.11d3: IB equip attempt should fire")
+        _G._FireEvent("UI_ERROR_MESSAGE", "Вы не знаете, как с этим обращаться.")
+        _G._TIME = _G._TIME + 35.0 -- past old 30s cooldown!
+        local okIb2 = AP:RunItemBankAutoEquip(true)
+        assert(okIb2 == false and #sentEq == 1,
+            "40.11d4: Proficiency UI_ERROR_MESSAGE during IB inFlight must cache canEquipCache[91101]=false!")
+        -- Learning weapon skill (SKILL_LINES_CHANGED) must unlock 91101 again!
+        _G._FireEvent("SKILL_LINES_CHANGED")
+        _G._TIME = _G._TIME + 1.0
+        local okIb3 = AP:RunItemBankAutoEquip(true)
+        assert(okIb3 == true and #sentEq == 2,
+            "40.11d5: SKILL_LINES_CHANGED must clear canEquipCache & failUntil so newly trained weapon equips!")
+        ibEq.inFlightGuid, ibEq.inFlightEntry, ibEq.loginGraceUntil = nil, nil, 0
+
+        -- Cleanup 40.11
+        tip.SetHyperlink, tip.SetBagItem, tip.NumLines = oTipSH, oTipSB, oTipNL
+        _G.AP_IBAutoScanTipTextLeft2, _G.AP_IBAutoScanTipTextRight2 = oL2, oR2
+        _G.GetItemInfo, _G.GetInventoryItemLink, _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo = oGII, oGIL, oGCNS, oGCIL, oGCII
+        _G.PickupContainerItem, _G.CursorHasItem, _G.EquipCursorItem, _G.ClearCursor = oPCI, oCHI, oECI, oCC
+        _G.CustomAttuneItemStatus, _G.SendServerMessage, _G.SendAddonMessage, _G.PRIME_ItemBank = oCAIS, oSSM, oSAM, oPIB
+        SS.ib.items, SS.ib.fullLoaded, SS.wh.ibg = prevIbItems, prevIbFull, prevWhIbg
+        AP:SetSetting("ibAutoEquip", prevAuto)
+        AP:SetSetting("ibEquipFromBags", prevBags)
+        AP:SetSetting("ibUseAAMask", prevMask)
+        SS._ibClearCaches()
+    end
     ''')
 
     if include_talorian:
@@ -7484,7 +7638,7 @@ if __name__ == "__main__":
             ("37", {"itembank", "valdris", "talorian", "serverhub"}, lambda: run_suite_37_autoequip_order_combat_and_perf(include_talorian=True)),
             ("38", {"core", "ui", "auction", "itembank", "valdris", "morkel", "talorian", "serverhub"}, lambda: run_suite_38_final_audit_bugfixes(include_talorian=True)),
             ("39", {"core", "ui", "auction", "serversync", "itembank", "valdris", "morkel", "talorian", "serverhub", "analysis"}, lambda: run_suite_39_post_release_audit_tests(include_talorian=True)),
-            ("40", {"core", "ui", "skin", "integrations", "serversync", "valdris", "talorian", "analysis"}, lambda: run_suite_40_full_module_audit_tests(include_talorian=True)),
+            ("40", {"core", "ui", "skin", "integrations", "serversync", "itembank", "valdris", "talorian", "analysis"}, lambda: run_suite_40_full_module_audit_tests(include_talorian=True)),
         ]
     else:
         if not args.quiet:
@@ -7507,7 +7661,7 @@ if __name__ == "__main__":
             ("37", {"itembank", "valdris"}, lambda: run_suite_37_autoequip_order_combat_and_perf(include_talorian=False)),
             ("38", {"core", "ui", "auction", "itembank", "valdris", "morkel"}, lambda: run_suite_38_final_audit_bugfixes(include_talorian=False)),
             ("39", {"core", "ui", "auction", "serversync", "itembank", "valdris", "morkel"}, lambda: run_suite_39_post_release_audit_tests(include_talorian=False)),
-            ("40", {"core", "ui", "skin", "integrations", "serversync", "valdris"}, lambda: run_suite_40_full_module_audit_tests(include_talorian=False)),
+            ("40", {"core", "ui", "skin", "integrations", "serversync", "itembank", "valdris"}, lambda: run_suite_40_full_module_audit_tests(include_talorian=False)),
         ]
 
     if args.suites and args.suites.strip().lower() != "all":
