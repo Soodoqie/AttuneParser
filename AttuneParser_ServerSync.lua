@@ -522,6 +522,12 @@ evFrame:RegisterEvent("LEARNED_SPELL_IN_TAB")
 evFrame:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
 evFrame:RegisterEvent("UNIT_SPELLCAST_STOP")
 evFrame:RegisterEvent("UNIT_SPELLCAST_CHANNEL_STOP")
+evFrame:RegisterEvent("AUCTION_HOUSE_CLOSED")
+evFrame:RegisterEvent("MERCHANT_CLOSED")
+evFrame:RegisterEvent("MAIL_CLOSED")
+evFrame:RegisterEvent("BANKFRAME_CLOSED")
+evFrame:RegisterEvent("GUILDBANKFRAME_CLOSED")
+evFrame:RegisterEvent("TRADE_CLOSED")
 evFrame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
     if event == "ADDON_LOADED" and a1 == "AttuneParser" then
         LoadRBCacheFromDB()
@@ -1390,6 +1396,12 @@ do
                     AP:OpenUI("server")
                     return
                 end
+            elseif norm == "stats" or norm == "calc" or norm == "статы" or norm == "stats slots" or norm == "stats perks" then
+                if type(AP.ToggleStatsCalc) == "function" then
+                    local tabKey = (norm == "stats slots") and "slots" or ((norm == "stats perks") and "perks" or "summary")
+                    AP:ToggleStatsCalc(tabKey)
+                    return
+                end
             elseif norm == "rb" then
                 AP:OpenResourceBank()
                 return
@@ -1401,6 +1413,22 @@ do
                 return
             elseif norm == "aucstop" then
                 AP:StopAuctionEngine("Остановлено командой /ap aucstop")
+                return
+            elseif norm == "aucrecipes" or norm == "aucrecipes on" or norm == "aucrecipes off" then
+                local want
+                if norm == "aucrecipes on" then want = true
+                elseif norm == "aucrecipes off" then want = false
+                else want = not (AP:GetSetting("aucBuyRecipes") == true) end
+                AP:SetSetting("aucBuyRecipes", want)
+                AP.Chat("|cff38bdf8[AttuneParser Аук]|r Скан и автовыкуп неизученных рецептов: " .. (want and "|cff40ff40ВКЛ|r" or "|cffff6060ВЫКЛ|r"))
+                return
+            elseif norm == "auctitan" or norm == "auctitan on" or norm == "auctitan off" then
+                local want
+                if norm == "auctitan on" then want = true
+                elseif norm == "auctitan off" then want = false
+                else want = not (AP:GetSetting("aucBuyToTitan") == true) end
+                AP:SetSetting("aucBuyToTitan", want)
+                AP.Chat("|cff38bdf8[AttuneParser Аук]|r Автовыкуп вещей без фул Титана (для ковки у Вальдриса): " .. (want and "|cff40ff40ВКЛ|r" or "|cffff6060ВЫКЛ|r"))
                 return
             elseif norm == "ibauto" or norm == "ibauto on" or norm == "ibauto off" then
                 local want

@@ -90,6 +90,9 @@ def check_delimiters(txt, label):
 
 
 def check_string_format(txt, label):
+    for m in re.finditer(r'tonumber\(\s*select\(\s*1\s*,', txt):
+        ln = txt.count("\n", 0, m.start()) + 1
+        raise AssertionError(f"Lua 5.1 multi-return trap tonumber(select(1, ...)) at {label}:{ln} (use tonumber((fn())) or local v = fn())")
     fmt_cnt = 0
     for m in re.finditer(r'string\.format\("([^"\n]+)"', txt):
         fmt_cnt += 1

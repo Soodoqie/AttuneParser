@@ -5,7 +5,7 @@ if not AP or not AP.serverSync then return end
 local SS = AP.serverSync
 local HasBit = AP._ServerSyncHasBit
 local SendAddonWhisp = AP._SendServerWhisp
-local math_floor, math_max = math.floor, math.max
+local math_floor, math_max, math_min = math.floor, math.max, math.min
 local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
 
 ---------------------------------------------------------------------------
@@ -1356,7 +1356,11 @@ do
             return
         end
         if code == 0 and text == "take" then
-            if type(SS.onIBManualTake) == "function" then
+            local vpActive = SS.valdris and (
+                SS.valdris.running == true
+                or (SS.valdris.pendingBankTake and (now - (SS.valdris.pendingBankTake.at or 0)) < 3.5)
+            )
+            if (not vpActive) and type(SS.onIBManualTake) == "function" then
                 SS.onIBManualTake()
             end
             AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
@@ -1468,7 +1472,12 @@ do
                 AP:ScheduleItemBankAutoEquip(0.15)
             end
             if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
-                AP:ScheduleItemBankAutoPut(0.45)
+                AP:ScheduleItemBankAutoPut(0.30)
+            end
+        elseif event == "AUCTION_HOUSE_CLOSED" or event == "MERCHANT_CLOSED" or event == "MAIL_CLOSED"
+            or event == "BANKFRAME_CLOSED" or event == "GUILDBANKFRAME_CLOSED" or event == "TRADE_CLOSED" then
+            if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
+                AP:ScheduleItemBankAutoPut(0.30)
             end
         elseif event == "UNIT_SPELLCAST_STOP" or event == "UNIT_SPELLCAST_CHANNEL_STOP" then
             if a1 == "player" then
@@ -1590,7 +1599,7 @@ do
                 AP:ScheduleItemBankAutoEquip(2.6)
             end
             if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
-                AP:ScheduleItemBankAutoPut(2.8)
+                AP:ScheduleItemBankAutoPut(1.5)
             end
         end
     end
@@ -1600,7 +1609,7 @@ do
             AP:ScheduleItemBankAutoEquip(0.12)
         end
         if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
-            AP:ScheduleItemBankAutoPut(0.85)
+            AP:ScheduleItemBankAutoPut(0.30)
         end
     end)
     AP:RegisterCallback("AUTOSWAP_UPDATED", function()
@@ -1613,7 +1622,7 @@ do
             AP:ScheduleItemBankAutoEquip(0.25)
         end
         if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
-            AP:ScheduleItemBankAutoPut(0.85)
+            AP:ScheduleItemBankAutoPut(0.30)
         end
     end)
     AP:RegisterCallback("SETTINGS_UPDATED", function(_, key, val)
@@ -1655,18 +1664,32 @@ do
         return (type(f) == "table" and type(f.IsShown) == "function" and f:IsShown()) and true or false
     end
 
+    local function HookCloseResume(frame)
+        if type(frame) == "table" and not frame._apPutHideHooked and type(frame.HookScript) == "function" then
+            frame._apPutHideHooked = true
+            pcall(frame.HookScript, frame, "OnHide", function()
+                if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
+                    AP:ScheduleItemBankAutoPut(0.30)
+                end
+            end)
+        end
+    end
+
     local function IsBlockedPutWindowOpen()
         local pib = rawget(_G, "PRIME_ItemBank")
-        if type(pib) == "table" and type(pib.F) == "table" and type(pib.F.IsShown) == "function" and pib.F:IsShown() then
-            return true
+        if type(pib) == "table" and type(pib.F) == "table" and type(pib.F.IsShown) == "function" then
+            HookCloseResume(pib.F)
+            if pib.F:IsShown() then return true end
         end
         local pah = rawget(_G, "PrimeAH")
-        if type(pah) == "table" and type(pah.frame) == "table" and type(pah.frame.IsShown) == "function" and pah.frame:IsShown() then
-            return true
+        if type(pah) == "table" and type(pah.frame) == "table" and type(pah.frame.IsShown) == "function" then
+            HookCloseResume(pah.frame)
+            if pah.frame:IsShown() then return true end
         end
         local pm = rawget(_G, "PRIME_Morkel")
-        if type(pm) == "table" and type(pm.F) == "table" and type(pm.F.IsShown) == "function" and pm.F:IsShown() then
-            return true
+        if type(pm) == "table" and type(pm.F) == "table" and type(pm.F.IsShown) == "function" then
+            HookCloseResume(pm.F)
+            if pm.F:IsShown() then return true end
         end
         if IsFrameShown("MerchantFrame") or IsFrameShown("BankFrame") or IsFrameShown("TradeFrame")
            or IsFrameShown("MailFrame") or IsFrameShown("SendMailFrame") or IsFrameShown("AuctionFrame")
@@ -1749,7 +1772,7 @@ do
         return "need", false
     end
 
-    local function EvaluateIBPutPlan()
+    local function EvaluateIBPutPlan(firstOnly)
         local now = GetTime()
         local ibItems, ibLoaded = {}, false
         if SS._ibGetItems then
@@ -1765,9 +1788,6 @@ do
         local mode = AP:GetSetting("ibAutoPutMode") or "unabsorbed"
         local keepSets = (AP:GetSetting("ibPutKeepSets") ~= false)
         local eqSetSlots = keepSets and GetEquipmentSetBagSlots() or {}
-        local as = (type(AP.GetAutoSwapSummary) == "function" and AP:GetAutoSwapSummary()) or {}
-        local qualMask = tonumber(as.qualMask) or 60
-        local boeAllowed = (as.boeAllowed == true)
         local slotLocs = SS._ibSlotLocs or {}
 
         local candidates = {}
@@ -1793,52 +1813,50 @@ do
                                 local name, fullLink, q, ilvl, _, _, _, _, equipLoc
                                 if type(GetItemInfo) == "function" then
                                     name, fullLink, q, ilvl, _, _, _, _, equipLoc = GetItemInfo(link)
-                                    if not equipLoc or equipLoc == "" then
+                                    if not name then
                                         name, fullLink, q, ilvl, _, _, _, _, equipLoc = GetItemInfo(eid)
                                     end
                                 end
-                                if not equipLoc or equipLoc == "" then
+                                if not name then
                                     if seenWarm < 3 and SS._ibWarmCache then
                                         seenWarm = seenWarm + 1
                                         SS._ibWarmCache("item:" .. eid)
                                     end
                                     needsWarm = true
-                                elseif slotLocs[equipLoc] then
+                                elseif equipLoc and equipLoc ~= "" and slotLocs[equipLoc] then
                                     local sfx = AP.ExtractSuffix and AP.ExtractSuffix(link) or 0
                                     local key = eid .. ":" .. sfx
                                     local slotFailKey = key .. "@" .. bag .. ":" .. slot
                                     if (ibPut.failUntil[key] or 0) <= now and (ibPut.failUntil[slotFailKey] or 0) <= now then
-                                        -- Server rejects putting vendor-refundable or raid-tradeable items into ItemBank
-                                        local isTimedLock = (type(AP.GetItemBankLockRemaining) == "function")
-                                            and AP:GetItemBankLockRemaining(bag, slot, fullLink or link, eid)
-                                        if isTimedLock then
-                                            keptTimed = keptTimed + 1
-                                        else
-                                            q = tonumber(q) or 0
-                                            local bagForge = (AP.forgeBag and AP.forgeBag[bag] and AP.forgeBag[bag][slot]) or 0
-                                            local kind, isUpgrade = ClassifyBagItem(eid, bagForge, sfx, fullLink or link)
-                                            if kind == "done" and isUpgrade then
-                                                keptUpgrade = keptUpgrade + 1
-                                            end
+                                        q = tonumber(q) or 0
+                                        local bagForge = (AP.forgeBag and AP.forgeBag[bag] and AP.forgeBag[bag][slot]) or 0
+                                        local kind, isUpgrade = ClassifyBagItem(eid, bagForge, sfx, fullLink or link)
+                                        if kind == "done" and isUpgrade then
+                                            keptUpgrade = keptUpgrade + 1
+                                        end
 
-                                            local putOk = false
-                                            if q >= 2 then
-                                                local boeBlock = (not boeAllowed) and SS._ibIsBoE and SS._ibIsBoE(fullLink or link, bag, slot, eid)
-                                                if mode == "unabsorbed" then
-                                                    putOk = (kind == "need") and HasBit(qualMask, q) and (not boeBlock)
-                                                elseif mode == "unabsorbed_other" then
-                                                    if kind == "need" then
-                                                        putOk = HasBit(qualMask, q) and (not boeBlock)
-                                                    elseif kind == "cant" then
-                                                        putOk = (not boeBlock)
-                                                    end
-                                                elseif mode == "all_except_upgrade" then
-                                                    putOk = not (kind == "done" and isUpgrade)
-                                                end
+                                        -- Putting BoE items into ItemBank does NOT bind them, so Auto-Put transfers all
+                                        -- qualifying q>=2 gear (green/blue/epic/legendary, BoE & BoP) independent of AutoSwap BoE/qualMask.
+                                        local putOk = false
+                                        if q >= 2 then
+                                            if mode == "unabsorbed" then
+                                                putOk = (kind == "need")
+                                            elseif mode == "unabsorbed_other" then
+                                                putOk = (kind == "need") or (kind == "cant")
+                                            elseif mode == "all_except_upgrade" then
+                                                putOk = not (kind == "done" and isUpgrade)
                                             end
+                                        end
 
-                                            if putOk then
-                                                candidates[#candidates + 1] = {
+                                        if putOk then
+                                            -- Server rejects putting vendor-refundable or raid-tradeable items into ItemBank:
+                                            -- check timed lock ONLY on items that actually qualify for transfer!
+                                            local isTimedLock = (type(AP.GetItemBankLockRemaining) == "function")
+                                                and AP:GetItemBankLockRemaining(bag, slot, fullLink or link, eid)
+                                            if isTimedLock then
+                                                keptTimed = keptTimed + 1
+                                            else
+                                                local candObj = {
                                                     bag = bag,
                                                     slot = slot,
                                                     srvBag = (bag == 0) and 255 or (18 + bag),
@@ -1849,9 +1867,25 @@ do
                                                     name = name or ("#" .. eid),
                                                     link = fullLink or link,
                                                 }
-                                            else
-                                                keptDoneOrCant = keptDoneOrCant + 1
+                                                candidates[#candidates + 1] = candObj
+                                                if firstOnly then
+                                                    return {
+                                                        loaded = ibLoaded,
+                                                        isFull = false,
+                                                        itemCount = #ibItems,
+                                                        cap = cap,
+                                                        eligibleCount = 1,
+                                                        keptUpgrade = keptUpgrade,
+                                                        keptSets = keptSets,
+                                                        keptTimed = keptTimed,
+                                                        keptOther = keptDoneOrCant,
+                                                        needsWarm = needsWarm,
+                                                        cand = candObj,
+                                                    }
+                                                end
                                             end
+                                        else
+                                            keptDoneOrCant = keptDoneOrCant + 1
                                         end
                                     end
                                 end
@@ -1892,11 +1926,14 @@ do
             if AP.IsInCombat() and ibPut.combatBlocked then
                 return false, "combat"
             end
-            if IsBlockedPutWindowOpen() then
+            if IsBlockedPutWindowOpen() or (AP.aucEngine and AP.aucEngine.state ~= "IDLE") then
                 return false, "window_open"
             end
             if AP.IsValdrisBusy(false, 0) then
                 return false, "valdris"
+            end
+            if now < (ibPut.cooldownUntil or 0) then
+                return false, "cooldown"
             end
         end
         if type(UnitIsDeadOrGhost) == "function" and UnitIsDeadOrGhost("player") then
@@ -1922,8 +1959,9 @@ do
             putDrv:Hide()
             return false
         end
-        local targetAt = GetTime() + (delay or 0.5)
-        if not ibPut.pending or targetAt < (ibPut.scheduledAt or 0) or (ibPut.scheduledAt or 0) <= GetTime() then
+        local now = GetTime()
+        local targetAt = now + (delay or 0.20)
+        if not ibPut.pending or targetAt < (ibPut.scheduledAt or 0) or (ibPut.scheduledAt or 0) <= now then
             ibPut.scheduledAt = targetAt
         end
         ibPut.pending = true
@@ -1962,9 +2000,10 @@ do
         local canGo, reason = AP:CanItemBankAutoPutNow(manual == true)
         ibPut.lastReason = reason
         if not canGo then
-            if AP:GetSetting("ibAutoPut") == true and (reason == "manual_pause" or reason == "window_open" or reason == "valdris" or reason == "cursor" or reason == "dead" or reason == "casting") then
-                local d = (reason == "manual_pause") and math_max(0.5, (ibPut.manualPauseUntil or now) - now + 0.25)
-                    or ((reason == "casting") and 0.35 or 1.5)
+            if AP:GetSetting("ibAutoPut") == true and (reason == "manual_pause" or reason == "window_open" or reason == "valdris" or reason == "cursor" or reason == "dead" or reason == "casting" or reason == "cooldown") then
+                local d = (reason == "manual_pause") and math_max(0.35, (ibPut.manualPauseUntil or now) - now + 0.15)
+                    or ((reason == "cooldown") and math_max(0.35, (ibPut.cooldownUntil or now) - now + 0.10))
+                    or ((reason == "casting") and 0.30 or 0.60)
                 AP:ScheduleItemBankAutoPut(d)
             end
             return false, reason
@@ -1973,20 +2012,36 @@ do
         if ibPut.inFlightKey then
             if (now - (ibPut.inFlightAt or 0)) < 2.5 then
                 if not manual and AP:GetSetting("ibAutoPut") == true then
-                    AP:ScheduleItemBankAutoPut(0.22)
+                    AP:ScheduleItemBankAutoPut(0.25)
                 end
                 return false, "in_flight"
             end
-            ibPut.failUntil[ibPut.inFlightKey] = now + 15
+            if ibPut.inFlightBag ~= nil and ibPut.inFlightSlot ~= nil then
+                ibPut.failUntil[ibPut.inFlightKey .. "@" .. ibPut.inFlightBag .. ":" .. ibPut.inFlightSlot] = now + 10
+            else
+                ibPut.failUntil[ibPut.inFlightKey] = now + 10
+            end
             ibPut.inFlightKey = nil
+            ibPut.inFlightBag = nil
+            ibPut.inFlightSlot = nil
+            -- Server may be cooling down whispers: pause briefly instead of immediately firing another packet
+            ibPut.cooldownUntil = now + 2.0
+            if not manual and AP:GetSetting("ibAutoPut") == true then
+                AP:ScheduleItemBankAutoPut(2.1)
+            end
+            return false, "timeout"
         end
 
-        if not manual and (now - (ibPut.lastTryAt or 0)) < 0.20 then
-            AP:ScheduleItemBankAutoPut(0.22 - (now - (ibPut.lastTryAt or 0)))
+        -- Respect the server's 250ms global WHISPER addon anti-flood limit across all modules
+        local minGap = tonumber(ibPut.minInterval) or 0.26
+        if minGap < 0.26 then minGap = 0.26 end
+        local lastWhisp = math_max(ibPut.lastTryAt or 0, AP._lastAddonWhispAt or 0)
+        if not manual and (now - lastWhisp) < minGap then
+            AP:ScheduleItemBankAutoPut(math_max(0.05, minGap - (now - lastWhisp) + 0.02))
             return false, "rate_limit"
         end
 
-        local plan = EvaluateIBPutPlan()
+        local plan = EvaluateIBPutPlan(true)
         if plan.isFull then
             ibPut.fullUntil = now + 15
             return false, "Банк предметов заполнен (" .. tostring(plan.itemCount) .. "/" .. tostring(plan.cap) .. ")"
@@ -1994,7 +2049,7 @@ do
         if not plan.cand then
             if plan.needsWarm and (ibPut.warmRetries or 0) < 3 and AP:GetSetting("ibAutoPut") == true then
                 ibPut.warmRetries = (ibPut.warmRetries or 0) + 1
-                AP:ScheduleItemBankAutoPut(1.2)
+                AP:ScheduleItemBankAutoPut(0.60)
             end
             if manual then
                 local extraT = ((plan.keptTimed or 0) > 0) and string.format(", возврат/обмен: %d", plan.keptTimed) or ""
@@ -2023,7 +2078,7 @@ do
         ibPut.countSession = (ibPut.countSession or 0) + 1
 
         if AP:GetSetting("ibAutoPut") == true then
-            AP:ScheduleItemBankAutoPut(0.30)
+            AP:ScheduleItemBankAutoPut(math_max(0.32, (tonumber(ibPut.minInterval) or 0.26) + 0.06))
         end
         AP:Fire("SERVER_SYNC_UPDATED", "IB_AUTO_PUT")
         return true, "put", cand
@@ -2036,8 +2091,10 @@ do
             ibPut.warmRetries = 0
             ibPut.manualPauseUntil = 0
             ibPut.fullUntil = 0
+            ibPut.cooldownUntil = 0
             ibPut.lastError = nil
-            AP:ScheduleItemBankAutoPut(0.25)
+            ibPut.minInterval = 0.26
+            AP:ScheduleItemBankAutoPut(0.20)
         else
             ibPut.pending = false
             putDrv:Hide()
@@ -2057,7 +2114,7 @@ do
         end
         AP:SetSetting("ibAutoPutMode", nxt)
         if AP:GetSetting("ibAutoPut") == true then
-            AP:ScheduleItemBankAutoPut(0.25)
+            AP:ScheduleItemBankAutoPut(0.10)
         end
         AP:Fire("SERVER_SYNC_UPDATED", "IB_PUT_MODE")
         return nxt, PUT_MODE_SHORT[nxt], PUT_MODE_LONG[nxt]
@@ -2065,7 +2122,7 @@ do
 
     putDrv:SetScript("OnUpdate", function(self, elapsed)
         self._acc = (self._acc or 0) + (elapsed or 0)
-        if self._acc < 0.08 then return end
+        if self._acc < 0.03 then return end
         self._acc = 0
         if not ibPut.pending then
             self:Hide()
@@ -2082,7 +2139,7 @@ do
     end)
 
     function SS.onIBManualTake()
-        ibPut.manualPauseUntil = GetTime() + 45.0
+        ibPut.manualPauseUntil = GetTime() + 15.0
     end
 
     function SS.onIBPutRes(code, text)
@@ -2101,11 +2158,14 @@ do
                 lowTxt:find("част", 1, true) or lowTxt:find("подожд", 1, true)
                 or lowTxt:find("throttl", 1, true) or lowTxt:find("busy", 1, true)
             )
-            if isThrErr and (ibPut.thrRetries or 0) < 2 then
+            if isThrErr and (ibPut.thrRetries or 0) < 4 then
                 ibPut.thrRetries = (ibPut.thrRetries or 0) + 1
+                ibPut.minInterval = math_min(0.60, math_max((ibPut.minInterval or 0.26) + 0.10, 0.38))
                 ibPut.lastTryAt = now
+                local waitThr = (ibPut.thrRetries == 1) and 0.65 or ((ibPut.thrRetries == 2) and 1.25 or 2.20)
+                ibPut.cooldownUntil = now + waitThr
                 if AP:GetSetting("ibAutoPut") == true then
-                    AP:ScheduleItemBankAutoPut(0.26)
+                    AP:ScheduleItemBankAutoPut(waitThr + 0.05)
                 end
                 AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
                 return
@@ -2143,7 +2203,7 @@ do
                    and lowTxt ~= "" and (lowTxt:find("бою", 1, true) or lowTxt:find("боя", 1, true) or lowTxt:find("combat", 1, true)) then
                 ibPut.combatBlocked = true
             elseif AP:GetSetting("ibAutoPut") == true then
-                AP:ScheduleItemBankAutoPut(0.55)
+                AP:ScheduleItemBankAutoPut(0.18)
             end
         else
             ibPut.thrRetries = 0
@@ -2157,14 +2217,17 @@ do
             ibPut.inFlightEid = nil
             ibPut.lastError = nil
             if AP:GetSetting("ibAutoPut") == true then
-                AP:ScheduleItemBankAutoPut(0.08)
+                local minGap = math_max(0.26, tonumber(ibPut.minInterval) or 0.26)
+                local rem = math_max(0.05, minGap - (now - (ibPut.lastTryAt or 0)) + 0.01)
+                AP:ScheduleItemBankAutoPut(rem)
             end
         end
         AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
     end
 
     function SS.onIBBagUpdate()
-        if ibPut.inFlightKey and ibPut.inFlightBag and ibPut.inFlightSlot and type(GetContainerItemLink) == "function" then
+        local clearedInFlight = false
+        if ibPut.inFlightKey and ibPut.inFlightBag ~= nil and ibPut.inFlightSlot ~= nil and type(GetContainerItemLink) == "function" then
             local curLk = GetContainerItemLink(ibPut.inFlightBag, ibPut.inFlightSlot)
             if not curLk then
                 if ibPut.failStrikes then ibPut.failStrikes[ibPut.inFlightKey] = nil end
@@ -2173,16 +2236,22 @@ do
                 ibPut.inFlightSlot = nil
                 ibPut.inFlightLink = nil
                 ibPut.inFlightEid = nil
+                clearedInFlight = true
             end
         end
         if AP:GetSetting("ibAutoPut") == true then
-            AP:ScheduleItemBankAutoPut(1.6)
+            local delay = 0.30
+            if clearedInFlight then
+                local minGap = math_max(0.26, tonumber(ibPut.minInterval) or 0.26)
+                delay = math_max(0.08, minGap - (GetTime() - (ibPut.lastTryAt or 0)) + 0.02)
+            end
+            AP:ScheduleItemBankAutoPut(delay)
         end
     end
 
     AP:RegisterCallback("SETTINGS_UPDATED", function(_, key, val)
         if key == "ibAutoPut" and val == true then
-            AP:ScheduleItemBankAutoPut(0.25)
+            AP:ScheduleItemBankAutoPut(0.10)
         end
     end)
 end

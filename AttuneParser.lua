@@ -9,7 +9,7 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.4.1"
+AP.VERSION = "1.5.0"
 AP.GITHUB_URL = "https://github.com/Soodoqie/AttuneParser"
 AP.Data = AP.Data or {}
 
@@ -120,6 +120,7 @@ function AP.SendServerWhisp(prefix, body)
     if type(SendAddonMessage) ~= "function" then return false end
     local me = type(UnitName) == "function" and UnitName("player")
     if not me or me == "" then return false end
+    if type(GetTime) == "function" then AP._lastAddonWhispAt = GetTime() end
     return pcall(SendAddonMessage, prefix, body or "", "WHISPER", me)
 end
 
@@ -354,6 +355,7 @@ do
     local zoneCache = {}
     local statusCache = {}
     local absorbCache = {}
+    local clsScanCache = {}
     local heavyQuestCache = {}
     local itemMetaCache = {}
     local sourceCache = {}
@@ -367,6 +369,7 @@ do
             for k in pairs(itemMetaCache) do itemMetaCache[k] = nil end
             AP._mem.itemMetaCache = itemMetaCache
             absorbCache = {}
+            clsScanCache = {}
             heavyQuestCache = {}
             for k in pairs(sourceCache) do sourceCache[k] = nil end
             AP._mem.sourceCache = sourceCache
@@ -411,6 +414,7 @@ do
         setZoneCache = function(k, v) zoneCache[k] = v end,
         statusCache = function() return statusCache end,
         absorbCache = function() return absorbCache end,
+        clsScanCache = function() return clsScanCache end,
         heavyQuestCache = function() return heavyQuestCache end,
         itemMetaCache = itemMetaCache,
         sourceCache = sourceCache,
@@ -484,6 +488,8 @@ do
             aucReserveGold = 500,
             aucBuyNew = true,
             aucBuyForge = true,
+            aucBuyToTitan = false,
+            aucBuyRecipes = false,
             aucSkipOwned = true,
             aucSortBy = "gps",
             ibAutoEquip = false,
@@ -1317,8 +1323,33 @@ do
         WARLOCK     = { [7]=1,[10]=1,[15]=1,[19]=1 },
         DEMONHUNTER = { [0]=1,[7]=1,[13]=1,[15]=1 },
     }
-    local RELIC_CLASS = { [7] = "PALADIN", [8] = "DRUID", [9] = "SHAMAN", [11] = "DEATHKNIGHT" }
+    local RELIC_CLASS = { [7] = "PALADIN", [8] = "DRUID", [9] = "SHAMAN", [10] = "DEATHKNIGHT", [11] = "DEATHKNIGHT" }
     local SHIELD_CLASS = { WARRIOR = true, PALADIN = true, SHAMAN = true }
+    local LIVE_RELIC_SUB = {
+        ["Манускрипты"] = "PALADIN", ["Манускрипт"] = "PALADIN", ["Librams"] = "PALADIN", ["Libram"] = "PALADIN",
+        ["Идолы"] = "DRUID", ["Идол"] = "DRUID", ["Idols"] = "DRUID", ["Idol"] = "DRUID",
+        ["Тотемы"] = "SHAMAN", ["Тотем"] = "SHAMAN", ["Totems"] = "SHAMAN", ["Totem"] = "SHAMAN",
+        ["Печати"] = "DEATHKNIGHT", ["Печать"] = "DEATHKNIGHT", ["Sigils"] = "DEATHKNIGHT", ["Sigil"] = "DEATHKNIGHT",
+    }
+    local LIVE_ARMOR_SUB = {
+        ["Ткань"] = 1, ["Тканевые"] = 1, ["Cloth"] = 1,
+        ["Кожа"] = 2, ["Кожаные"] = 2, ["Leather"] = 2,
+        ["Кольчуга"] = 3, ["Кольчужные"] = 3, ["Mail"] = 3,
+        ["Латы"] = 4, ["Латные"] = 4, ["Plate"] = 4,
+    }
+    local CLASS_NAME_FALLBACK = {
+        ["Воин"] = "WARRIOR", ["Warrior"] = "WARRIOR",
+        ["Паладин"] = "PALADIN", ["Paladin"] = "PALADIN",
+        ["Охотник"] = "HUNTER", ["Охотница"] = "HUNTER", ["Hunter"] = "HUNTER",
+        ["Разбойник"] = "ROGUE", ["Разбойница"] = "ROGUE", ["Rogue"] = "ROGUE",
+        ["Жрец"] = "PRIEST", ["Жрица"] = "PRIEST", ["Priest"] = "PRIEST",
+        ["Рыцарь смерти"] = "DEATHKNIGHT", ["Death Knight"] = "DEATHKNIGHT",
+        ["Шаман"] = "SHAMAN", ["Шаманка"] = "SHAMAN", ["Shaman"] = "SHAMAN",
+        ["Маг"] = "MAGE", ["Mage"] = "MAGE",
+        ["Чернокнижник"] = "WARLOCK", ["Чернокнижница"] = "WARLOCK", ["Warlock"] = "WARLOCK",
+        ["Друид"] = "DRUID", ["Druid"] = "DRUID",
+        ["Охотник на демонов"] = "DEMONHUNTER", ["Demon Hunter"] = "DEMONHUNTER",
+    }
 
     local scanTip = CreateFrame("GameTooltip", "AttuneParserScanTip", UIParent, "GameTooltipTemplate")
     local classNameMap = nil
@@ -1326,9 +1357,52 @@ do
     local function GetClassNameMap()
         if classNameMap then return classNameMap end
         classNameMap = {}
+        for nm, tok in pairs(CLASS_NAME_FALLBACK) do classNameMap[nm] = tok end
         for tok, nm in pairs(LOCALIZED_CLASS_NAMES_MALE or {}) do classNameMap[nm] = tok end
         for tok, nm in pairs(LOCALIZED_CLASS_NAMES_FEMALE or {}) do classNameMap[nm] = tok end
         return classNameMap
+    end
+
+    local function StripColorsTrim(txt)
+        if type(txt) ~= "string" then return "" end
+        return txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("^%s+", ""):gsub("%s+$", "")
+    end
+
+    local function ParseClassRestrictionLine(cleanTxt, clsPrefix, cmap)
+        if not cleanTxt or cleanTxt == "" then return nil, false end
+        local list = nil
+        if clsPrefix and clsPrefix ~= "" and cleanTxt:sub(1, #clsPrefix) == clsPrefix then
+            list = cleanTxt:sub(#clsPrefix + 1)
+        elseif cleanTxt:sub(1, 14) == "Классы: " then
+            list = cleanTxt:sub(15)
+        elseif cleanTxt:sub(1, 9) == "Classes: " then
+            list = cleanTxt:sub(10)
+        end
+        if list then
+            local mask = 0
+            local allKnown = true
+            local bits = CLASS_BIT
+            for cnm in list:gmatch("[^,]+") do
+                local cnmTrim = cnm:gsub("^%s+", ""):gsub("%s+$", "")
+                local tok = cmap[cnmTrim]
+                if tok and bits[tok] then
+                    mask = mask + bits[tok]
+                else
+                    allKnown = false
+                end
+            end
+            if allKnown and mask > 0 then
+                return mask, false
+            end
+        end
+        local wrongClsStr = rawget(_G, "ITEM_WRONG_CLASS")
+        if (type(wrongClsStr) == "string" and wrongClsStr ~= "" and cleanTxt == wrongClsStr)
+            or cleanTxt == "Предмет предназначен для другого класса"
+            or cleanTxt == "You are not the right class"
+        then
+            return nil, true
+        end
+        return nil, false
     end
 
     -- Delegate to shared AP.HasBitMask (safe against flag == 0 and missing bit lib)
@@ -1401,8 +1475,20 @@ do
             rec.fac = ifac[eid]
         end
 
+        -- Overlay persisted class bitmask if offline record lacked allowCls
+        local savedMask = AttuneParserDB and AttuneParserDB.itemClassMask and AttuneParserDB.itemClassMask[eid]
+        if savedMask and savedMask > 0 and (not rec.allowCls or rec.allowCls <= 0) then
+            rec.allowCls = savedMask
+        end
+
         -- Overlay SavedVariables runtime-learned data if offline record lacked WDB stats
         local sv = AttuneParserDB and AttuneParserDB.itemStats and AttuneParserDB.itemStats[eid]
+        if sv then
+            if (not rec.allowCls or rec.allowCls <= 0) then
+                if sv.allowCls and sv.allowCls > 0 then rec.allowCls = sv.allowCls end
+                if sv.clsMask and sv.clsMask > 0 then rec.allowCls = sv.clsMask end
+            end
+        end
         if sv and not rec.statsKnown then
             rec.statsKnown = true
             if sv.name and sv.name ~= "" then rec.name = sv.name end
@@ -1419,8 +1505,6 @@ do
             if sv.rand then rec.hasRandomSuffix = true end
             if sv.noAtt then rec.noAttune = true end
             if sv.resOnly then rec.resOnly = true end
-            if sv.allowCls and sv.allowCls > 0 then rec.allowCls = sv.allowCls end
-            if sv.clsMask and sv.clsMask > 0 then rec.allowCls = sv.clsMask end
             if sv.stats then
                 local stTbl, cSum = {}, 0
                 for sid, val in pairs(sv.stats) do
@@ -1551,8 +1635,9 @@ do
 
     function AP.ExtractLiveStatsAndMeta(eid, link)
         local targetLink = link or ("item:" .. eid)
-        local nm, _, q, ilvl, reqLvl, _, _, _, eqLoc = GetItemInfo(targetLink)
+        local nm, giLink, q, ilvl, reqLvl, _, _, _, eqLoc = GetItemInfo(targetLink)
         if not nm then return nil end
+        local statLink = giLink or targetLink
 
         local stTbl = {}
         local coreSum = 0
@@ -1562,7 +1647,7 @@ do
         local hasRes = false
 
         if type(GetItemStats) == "function" then
-            local ok, rawStats = pcall(GetItemStats, targetLink)
+            local ok, rawStats = pcall(GetItemStats, statLink)
             if ok and type(rawStats) == "table" then
                 for k, v in pairs(rawStats) do
                     if type(v) == "number" and v ~= 0 then
@@ -1594,48 +1679,37 @@ do
             excluded = true
         end
         if type(_G.ATC_NoAttune) == "function" then
-            local okn, na = pcall(_G.ATC_NoAttune, targetLink, eid)
+            local okn, na = pcall(_G.ATC_NoAttune, statLink, eid)
             if okn and na then excluded = true end
         end
 
         -- Scan tooltip for class restriction, random-enchant flag, and fallback stat lines (e.g. negative random suffixes)
         local allowCls = -1
+        local clsScanned = false
         local isRand = false
         local needTipStats = (coreSum <= 0)
         if not AP.IsInCombat() then
             scanTip:SetOwner(UIParent, "ANCHOR_NONE")
             scanTip:ClearLines()
-            local okt = pcall(function() scanTip:SetHyperlink(targetLink) end)
+            local okt = pcall(function() scanTip:SetHyperlink(statLink) end)
             if okt then
+                local nLines = scanTip:NumLines() or 0
+                if nLines >= 2 then clsScanned = true end
                 local fmt = ITEM_CLASSES_ALLOWED or "Классы: %s"
                 local clsPrefix = fmt:match("^(.-)%%s") or "Классы: "
                 local cmap = GetClassNameMap()
-                local bits = CLASS_BIT
                 local rndTxt = ITEM_RANDOM_ENCHANT or "Случайное усиление"
-                for i = 2, (scanTip:NumLines() or 0) do
+                for i = 2, nLines do
                     local fs = _G["AttuneParserScanTipTextLeft" .. i]
                     local txt = fs and fs:GetText()
                     if txt then
-                        if txt:sub(1, #clsPrefix) == clsPrefix then
-                            local list = txt:sub(#clsPrefix + 1)
-                            local mask = 0
-                            local allKnown = true
-                            for cnm in list:gmatch("[^,]+") do
-                                local cnmTrim = cnm:gsub("^%s+", ""):gsub("%s+$", "")
-                                local tok = cmap[cnmTrim]
-                                if tok and bits[tok] then
-                                    mask = mask + bits[tok]
-                                else
-                                    allKnown = false
-                                end
-                            end
-                            if allKnown and mask > 0 then
-                                allowCls = mask
-                            end
-                        elseif (txt:find(rndTxt, 1, true) or txt:find("<Случайные", 1, true) or txt:find("Random enchantment", 1, true)) and not link then
+                        local clean = StripColorsTrim(txt)
+                        local parsedMask = ParseClassRestrictionLine(clean, clsPrefix, cmap)
+                        if parsedMask and parsedMask > 0 then
+                            allowCls = parsedMask
+                        elseif (clean:find(rndTxt, 1, true) or clean:find("<Случайные", 1, true) or clean:find("Random enchantment", 1, true)) and not link then
                             isRand = true
                         elseif needTipStats then
-                            local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
                             local low = AP.Norm and AP.Norm(clean) or clean:lower()
                             -- Skip temporary Use/Proc effects so proc trinkets are never saved as permanent base stats
                             local isTempEffect = low:find("^использование ") or low:find("^use ")
@@ -1671,6 +1745,11 @@ do
             scanTip:Hide()
         end
 
+        if allowCls > 0 and AttuneParserDB then
+            AttuneParserDB.itemClassMask = AttuneParserDB.itemClassMask or {}
+            AttuneParserDB.itemClassMask[eid] = allowCls
+        end
+
         local resOnly = (not hasAnyMod) and hasRes
         return {
             name = nm,
@@ -1687,6 +1766,7 @@ do
             resOnly = resOnly,
             rand = isRand,
             allowCls = allowCls,
+            clsScanned = clsScanned or nil,
         }
     end
 
@@ -1756,6 +1836,52 @@ do
         return rec.stats, rec.coreSum, rec.armor, rec.hp
     end
 
+    local function ScanCachedItemClassMask(eid, tipLink)
+        local cCache = AP._mem and AP._mem.clsScanCache and AP._mem.clsScanCache() or nil
+        if cCache and cCache[eid] ~= nil then
+            return cCache[eid]
+        end
+        if AP.IsInCombat() or not scanTip or type(scanTip.SetHyperlink) ~= "function" then
+            return nil
+        end
+        scanTip:SetOwner(UIParent, "ANCHOR_NONE")
+        scanTip:ClearLines()
+        local okt = pcall(function() scanTip:SetHyperlink(tipLink or ("item:" .. eid)) end)
+        local res = 0
+        if okt then
+            local nLines = scanTip:NumLines() or 0
+            local fmt = ITEM_CLASSES_ALLOWED or "Классы: %s"
+            local clsPrefix = fmt:match("^(.-)%%s") or "Классы: "
+            local cmap = GetClassNameMap()
+            for i = 2, nLines do
+                local fs = _G["AttuneParserScanTipTextLeft" .. i]
+                local txt = fs and fs:GetText()
+                if txt then
+                    local clean = StripColorsTrim(txt)
+                    local mask, wrongCls = ParseClassRestrictionLine(clean, clsPrefix, cmap)
+                    if mask and mask > 0 then
+                        res = mask
+                        break
+                    elseif wrongCls then
+                        res = -2
+                    end
+                end
+            end
+            if nLines < 2 then res = nil end
+        else
+            res = nil
+        end
+        scanTip:Hide()
+        if res ~= nil then
+            if cCache then cCache[eid] = res end
+            if res > 0 and AttuneParserDB then
+                AttuneParserDB.itemClassMask = AttuneParserDB.itemClassMask or {}
+                AttuneParserDB.itemClassMask[eid] = res
+            end
+        end
+        return res
+    end
+
     local absorbChecksRunning = false
     function AP:CanHeroAbsorb(itemId, link, metaHint)
         local eid = AP.ExtractItemId(itemId)
@@ -1770,10 +1896,10 @@ do
 
         local rec = AP.ParseItemRecord(eid)
         local usable, accOk, reason = true, true, nil
-        local giNm, _, giQ, giIlvl, _, _, _, _, giEq
+        local giNm, giLink, giQ, giIlvl, _, giType, giSubType, _, giEq
         if type(GetItemInfo) == "function" then
-            if link then giNm, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(link) end
-            if not giNm then giNm, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(eid) end
+            if link then giNm, giLink, giQ, giIlvl, _, giType, giSubType, _, giEq = GetItemInfo(link) end
+            if not giNm then giNm, giLink, giQ, giIlvl, _, giType, giSubType, _, giEq = GetItemInfo(eid) end
         end
         local isCached = (giNm ~= nil)
 
@@ -1812,14 +1938,27 @@ do
 
         if usable then
             local _, playerClass = UnitClass("player")
+            local hasSrvStatus = (type(_G.CustomAttuneItemStatus) == "function")
             -- Call server CustomAttuneItemStatus ONLY when item is cached in GetItemInfo:
             -- CustomAttuneItemStatus calls IsAttunable("item:"..id) which falsely returns attun=false on uncached items!
-            if isCached and (link or (rec.allowCls == -1 and (not rec.statsKnown or (rec.cls == 0 and rec.inv == 0)))) and type(_G.CustomAttuneItemStatus) == "function" then
+            if isCached and (link or rec.allowCls == -1) and hasSrvStatus then
                 local sfx = link and AP.ExtractSuffix(link) or 0
                 local oks, _, cant, _, attun = pcall(_G.CustomAttuneItemStatus, eid, 0, sfx)
                 if oks and attun == false then
                     usable, accOk, reason = false, false, "no_attune"
                 elseif oks and cant == true then
+                    usable, accOk, reason = false, true, "class"
+                end
+            end
+
+            -- Fallback tooltip class scan for cached items with unknown allowCls (-1) when server check unavailable or stub record
+            if usable and isCached and (not rec.allowCls or rec.allowCls <= 0)
+                and (not hasSrvStatus or not rec.statsKnown or (rec.cls == 4 and BODY_INVID[rec.inv]))
+            then
+                local scanned = ScanCachedItemClassMask(eid, giLink or link)
+                if scanned and scanned > 0 then
+                    rec.allowCls = scanned
+                elseif scanned == -2 then
                     usable, accOk, reason = false, true, "class"
                 end
             end
@@ -1830,25 +1969,27 @@ do
                 end
             end
 
-            if usable and rec.inv == 14 then
+            local effInv = (rec.inv and rec.inv > 0) and rec.inv or (giEq and EQLOC_TO_INVID[giEq]) or 0
+            if usable and effInv == 14 then
                 if not SHIELD_CLASS[playerClass] then
                     usable, accOk, reason = false, true, "shield"
                 end
-            elseif usable and rec.inv == 28 then
-                local rc = RELIC_CLASS[rec.sub]
+            elseif usable and effInv == 28 then
+                local rc = RELIC_CLASS[rec.sub] or (giSubType and LIVE_RELIC_SUB[giSubType])
                 if rc and rc ~= playerClass then
                     usable, accOk, reason = false, true, "relic"
                 end
-            elseif usable and rec.cls == 4 and BODY_INVID[rec.inv] and rec.sub >= 1 and rec.sub <= 4 then
+            elseif usable and BODY_INVID[effInv] and ((rec.cls == 4 and rec.sub >= 1 and rec.sub <= 4) or (isCached and (rec.cls == 0 or rec.sub == 0) and giSubType and LIVE_ARMOR_SUB[giSubType])) then
+                local armSub = (rec.cls == 4 and rec.sub >= 1 and rec.sub <= 4) and rec.sub or LIVE_ARMOR_SUB[giSubType]
                 local needSub = CLASS_ARMOR_SUB[playerClass]
-                if needSub and rec.sub ~= needSub then
+                if needSub and armSub and armSub ~= needSub then
                     usable, accOk, reason = false, true, "armor"
                 end
             elseif usable and rec.cls == 2 and rec.sub ~= 20 then
                 local wepSet = CLASS_WEP_SUB[playerClass]
                 if wepSet and not wepSet[rec.sub] then
                     usable, accOk, reason = false, true, "weapon"
-                elseif rec.inv == 22 then
+                elseif effInv == 22 then
                     local dw = (playerClass == "WARRIOR" or playerClass == "ROGUE" or playerClass == "HUNTER" or playerClass == "DEATHKNIGHT" or playerClass == "DEMONHUNTER")
                     if not dw and type(_G.CanDualWield) == "function" then
                         local okD, resD = pcall(_G.CanDualWield)
@@ -1869,8 +2010,11 @@ do
             end
         end
 
-        if aCache and (isCached or rec.statsKnown or not usable) then
+        if aCache and (isCached or (rec.statsKnown and rec.allowCls and rec.allowCls > 0) or not usable) then
             aCache[eid] = { usable, accOk, reason }
+        elseif (not useCache) and (not metaHint) and (not usable) and isCached then
+            local ac = AP._mem.absorbCache and AP._mem.absorbCache() or nil
+            if ac then ac[eid] = { usable, accOk, reason } end
         end
         return usable, accOk, reason
     end
@@ -3457,6 +3601,332 @@ do
         return false, nil
     end
 
+    -- Recipe / Profession helpers for safe unlearned-recipe auction scanning & auto-buy
+    do
+        local RECIPE_SUB_INFO = {
+            [1]  = { name = "Кожевничество",   short = "Кож." },
+            [2]  = { name = "Портняжное дело", short = "Портн." },
+            [3]  = { name = "Инженерное дело", short = "Инж." },
+            [4]  = { name = "Кузнечное дело",  short = "Кузн." },
+            [5]  = { name = "Кулинария",       short = "Кулин." },
+            [6]  = { name = "Алхимия",         short = "Алхим." },
+            [7]  = { name = "Первая помощь",   short = "П.пом." },
+            [8]  = { name = "Наложение чар",   short = "Чар." },
+            [9]  = { name = "Рыбная ловля",    short = "Рыб." },
+            [10] = { name = "Ювелирное дело",  short = "Ювел." },
+            [11] = { name = "Начертание",      short = "Начерт." },
+        }
+        local PROF_NAME_TO_SUB = {
+            ["кожевничество"] = 1, ["leatherworking"] = 1,
+            ["портняжное дело"] = 2, ["tailoring"] = 2,
+            ["инженерное дело"] = 3, ["engineering"] = 3,
+            ["кузнечное дело"] = 4, ["blacksmithing"] = 4,
+            ["кулинария"] = 5, ["cooking"] = 5,
+            ["алхимия"] = 6, ["alchemy"] = 6,
+            ["первая помощь"] = 7, ["first aid"] = 7,
+            ["наложение чар"] = 8, ["enchanting"] = 8,
+            ["рыбная ловля"] = 9, ["fishing"] = 9,
+            ["ювелирное дело"] = 10, ["jewelcrafting"] = 10,
+            ["начертание"] = 11, ["inscription"] = 11,
+        }
+        local recipeScanCache = {}
+        local recipeTip
+
+        local function EnsureRecipeScanTip()
+            if not recipeTip and type(CreateFrame) == "function" then
+                recipeTip = CreateFrame("GameTooltip", "AP_RecipeScanTip", UIParent, "GameTooltipTemplate")
+                if recipeTip and recipeTip.SetOwner then
+                    recipeTip:SetOwner(UIParent, "ANCHOR_NONE")
+                end
+            end
+            return recipeTip
+        end
+
+        function AP:InvalidateRecipeKnownCache()
+            recipeScanCache = {}
+        end
+
+        function AP:GetPlayerProfessions()
+            local bySub = {}
+            local list = {}
+            local subOrder = {}
+            if type(GetNumSkillLines) == "function" and type(GetSkillLineInfo) == "function" then
+                local n = tonumber((GetNumSkillLines())) or 0
+                for i = 1, n do
+                    local skName, isHdr, _, skRank, _, skMod, skMax = GetSkillLineInfo(i)
+                    if not isHdr and type(skName) == "string" and skName ~= "" then
+                        local norm = AP.Norm and AP.Norm(skName) or skName:lower()
+                        local sub = PROF_NAME_TO_SUB[norm]
+                        if sub and not bySub[sub] then
+                            local meta = RECIPE_SUB_INFO[sub]
+                            local baseRank = tonumber(skRank) or 0
+                            local effRank = baseRank + (tonumber(skMod) or 0)
+                            local rec = {
+                                sub = sub,
+                                name = meta and meta.name or skName,
+                                short = meta and meta.short or skName,
+                                rank = effRank,
+                                baseRank = baseRank,
+                                maxRank = tonumber(skMax) or 0,
+                            }
+                            bySub[sub] = rec
+                            list[#list + 1] = rec
+                            subOrder[#subOrder + 1] = sub
+                        end
+                    end
+                end
+            end
+            table.sort(subOrder)
+            return { bySub = bySub, list = list, subs = subOrder, count = #list }
+        end
+
+        local function ScanRecipeTooltip(eid, link)
+            eid = tonumber(eid)
+            if not eid or eid <= 0 then return nil end
+            if recipeScanCache[eid] ~= nil then
+                return recipeScanCache[eid]
+            end
+            local tip = EnsureRecipeScanTip()
+            if not tip or type(tip.SetHyperlink) ~= "function" then return nil end
+            tip:SetOwner(UIParent, "ANCHOR_NONE")
+            if tip.ClearLines then tip:ClearLines() end
+            local ok = pcall(tip.SetHyperlink, tip, link or ("item:" .. eid))
+            if not ok then
+                if tip.Hide then tip:Hide() end
+                return nil
+            end
+            local n = (tip.NumLines and tip:NumLines()) or 0
+            if n < 2 then
+                if tip.Hide then tip:Hide() end
+                return nil
+            end
+            local knownPhrase = type(_G.ITEM_SPELL_KNOWN) == "string" and _G.ITEM_SPELL_KNOWN ~= "" and AP.Norm(_G.ITEM_SPELL_KNOWN) or nil
+            local res = {
+                known = false,
+                teaches = false,
+                bop = false,
+                reqProfSub = nil,
+                reqProfName = nil,
+                reqSkill = 0,
+                reqCharLevel = 0,
+                redSkillReq = false,
+                redLevelReq = false,
+                redOtherReq = false,
+                hasLines = true,
+            }
+            local inCraftedPreview = false
+            for i = 1, n do
+                local fl = rawget(_G, "AP_RecipeScanTipTextLeft" .. i)
+                local txt = fl and fl.GetText and fl:GetText()
+                if txt and txt ~= "" then
+                    local norm = AP.Norm and AP.Norm(txt) or txt:lower()
+                    local isRed = false
+                    if fl.GetTextColor then
+                        local cr, cg, cb = fl:GetTextColor()
+                        if cr and cg and cb and cr >= 0.80 and cg <= 0.35 and cb <= 0.35 then
+                            isRed = true
+                        end
+                    end
+                    -- Check "Already known" across all lines (Blizzard may place it before or after preview)
+                    if (knownPhrase and norm == knownPhrase) or norm == "уже известно" or norm == "already known" then
+                        res.known = true
+                    end
+                    if not inCraftedPreview then
+                        local isTeachLine = norm:find("обучает", 1, true) or norm:find("teaches", 1, true)
+                           or norm:find("^использование", 1, false) or norm:find("^use ", 1, false)
+                        if isTeachLine then
+                            res.teaches = true
+                            inCraftedPreview = true
+                        else
+                            if norm:find("персональным при получении", 1, true) or norm:find("binds when picked up", 1, true) then
+                                res.bop = true
+                            end
+                            -- Parse "Требуется: Кузнечное дело (300)" / "Requires Blacksmithing (300)" / "Требуется уровень: 75"
+                            local reqProfMatched = false
+                            if norm:find("требуется", 1, true) or norm:find("requires", 1, true) then
+                                for pKey, pSub in pairs(PROF_NAME_TO_SUB) do
+                                    if norm:find(pKey, 1, true) then
+                                        res.reqProfSub = pSub
+                                        res.reqProfName = RECIPE_SUB_INFO[pSub] and RECIPE_SUB_INFO[pSub].name or pKey
+                                        local num = tonumber(txt:match("%((%d+)%)")) or tonumber(norm:match("(%d+)")) or 0
+                                        res.reqSkill = num
+                                        reqProfMatched = true
+                                        if isRed then
+                                            if num > 0 then
+                                                res.redSkillReq = true
+                                            else
+                                                -- Red profession line with NO skill number (e.g. "Требуется: Гоблинское инженерное дело")
+                                                res.redOtherReq = true
+                                            end
+                                        end
+                                        break
+                                    end
+                                end
+                                if not reqProfMatched then
+                                    if norm:find("уровень", 1, true) or norm:find("level", 1, true) then
+                                        local clvl = tonumber(norm:match("(%d+)")) or 0
+                                        if clvl > 0 then res.reqCharLevel = clvl end
+                                        if isRed then res.redLevelReq = true end
+                                    elseif isRed then
+                                        -- Red requirement (reputation, specialization, faction, class, race)
+                                        res.redOtherReq = true
+                                    end
+                                end
+                            elseif isRed and (norm:find("^классы", 1, false) or norm:find("^расы", 1, false) or norm:find("^classes", 1, false) or norm:find("^races", 1, false)) then
+                                res.redOtherReq = true
+                            end
+                        end
+                    end
+                end
+            end
+            if tip.Hide then tip:Hide() end
+            recipeScanCache[eid] = res
+            return res
+        end
+
+        function AP:InspectRecipeTooltip(eid, link)
+            return ScanRecipeTooltip(eid, link)
+        end
+
+        function AP:IsRecipeItem(eid, link, extra)
+            if type(extra) == "table" then
+                if tonumber(extra.class) == 9 then return true end
+                if type(extra.primeRow) == "table" and tonumber(extra.primeRow.class) == 9 then return true end
+            end
+            eid = AP.ExtractItemId(eid)
+            if not eid then return false end
+            if type(GetItemInfo) == "function" then
+                local _, _, _, _, _, iType = GetItemInfo(link or eid)
+                if not iType then _, _, _, _, _, iType = GetItemInfo(eid) end
+                if type(iType) == "string" and iType ~= "" then
+                    local norm = AP.Norm and AP.Norm(iType) or iType:lower()
+                    if norm == "рецепты" or norm == "рецепт" or norm == "recipe" or norm == "recipes" then
+                        return true
+                    end
+                end
+            end
+            return false
+        end
+
+        function AP:IsRecipeKnownCached(eid, link)
+            local info = ScanRecipeTooltip(eid, link)
+            return info and info.known == true or false
+        end
+
+        function AP:BuildAuctionRecipeCandidate(eid, buyout, count, own, nameHint, qualityHint, extra)
+            eid = AP.ExtractItemId(eid)
+            if not eid then return nil end
+            buyout = tonumber(buyout) or 0
+            count = tonumber(count) or 1
+            extra = type(extra) == "table" and extra or nil
+            local link = (extra and extra.link) or ("item:" .. eid)
+
+            local gn, gl, gq, gil, giReq, gType, gSubType
+            if type(GetItemInfo) == "function" then
+                gn, gl, gq, gil, giReq, gType, gSubType = GetItemInfo(link)
+                if not gn then gn, gl, gq, gil, giReq, gType, gSubType = GetItemInfo(eid) end
+            end
+
+            -- If recipe item metadata isn't cached yet, keep placeholder with uncachedMeta=true (NEVER auto-buy until tooltip confirms unlearned!)
+            if not gn then
+                local owned0, ownedWhere0 = AP:GetItemOwnedWhere(eid, 0, extra and extra.ownedIndex)
+                return {
+                    itemId = eid,
+                    name = (nameHint and nameHint ~= "") and nameHint or ("Рецепт #" .. eid),
+                    quality = tonumber(qualityHint) or 1,
+                    ilvl = (extra and tonumber(extra.ilvl)) or 0,
+                    link = link,
+                    randProp = 0,
+                    sfx = 0,
+                    buyout = buyout,
+                    minBid = (extra and extra.minBid) or 0,
+                    count = count,
+                    own = own and true or false,
+                    commodity = (extra and extra.commodity) and true or false,
+                    primeRow = extra and extra.primeRow or nil,
+                    primeLot = extra and extra.primeLot or nil,
+                    auctionIndex = extra and extra.auctionIndex or nil,
+                    isRecipe = true,
+                    isNew = true,
+                    isCompleted = false,
+                    lotTier = 0,
+                    lotTierName = "Рецепт (кэш)",
+                    needsForgeCheck = false,
+                    gainNowPct = 0,
+                    gainNowStats = 0,
+                    goldPerStat = nil,
+                    coreStatsSum = 0,
+                    isBlacklisted = AP:IsItemBlacklisted(eid, nil),
+                    isOwned = owned0,
+                    ownedWhere = ownedWhere0,
+                    dedupKey = "recipe:" .. tostring(eid),
+                    uncachedMeta = true,
+                }
+            end
+
+            local tipInfo = ScanRecipeTooltip(eid, gl or link)
+            if not tipInfo then return nil end
+            if tipInfo.known or tipInfo.bop or tipInfo.redOtherReq or tipInfo.redSkillReq or tipInfo.redLevelReq then return nil end
+            if not tipInfo.teaches and not tipInfo.reqProfSub then return nil end
+
+            local profSub = tipInfo.reqProfSub
+            if not profSub and type(gSubType) == "string" and gSubType ~= "" then
+                local subNorm = AP.Norm and AP.Norm(gSubType) or gSubType:lower()
+                profSub = PROF_NAME_TO_SUB[subNorm]
+            end
+            local profs = AP:GetPlayerProfessions()
+            local myProf = profSub and profs.bySub[profSub] or nil
+            if not myProf then return nil end
+
+            local reqSkill = tonumber(tipInfo.reqSkill) or 0
+            local skillLow = reqSkill > 0 and reqSkill > (myProf.rank or 0)
+            local myLvl = (type(UnitLevel) == "function") and (tonumber((UnitLevel("player"))) or 80) or 80
+            local reqLvl = math.max(tonumber(tipInfo.reqCharLevel) or 0, tonumber(giReq) or 0)
+            local levelLow = reqLvl > 0 and reqLvl > myLvl
+            if skillLow or levelLow then return nil end
+            local owned, ownedWhere = AP:GetItemOwnedWhere(eid, 0, extra and extra.ownedIndex)
+            local tierLbl = myProf.short .. (reqSkill > 0 and (" " .. reqSkill) or "")
+            return {
+                itemId = eid,
+                name = gn or nameHint or ("Рецепт #" .. eid),
+                quality = (gq and gq > 0) and gq or (tonumber(qualityHint) or 1),
+                ilvl = tonumber(gil) or 0,
+                link = gl or link,
+                randProp = 0,
+                sfx = 0,
+                buyout = buyout,
+                minBid = (extra and extra.minBid) or 0,
+                count = count,
+                own = own and true or false,
+                commodity = (extra and extra.commodity) and true or false,
+                primeRow = extra and extra.primeRow or nil,
+                primeLot = extra and extra.primeLot or nil,
+                auctionIndex = extra and extra.auctionIndex or nil,
+                isRecipe = true,
+                isNew = true,
+                isCompleted = false,
+                lotTier = 0,
+                lotTierName = tierLbl,
+                needsForgeCheck = false,
+                gainNowPct = 0,
+                gainNowStats = 0,
+                goldPerStat = nil,
+                coreStatsSum = 0,
+                recipeProfSub = profSub,
+                recipeProfName = myProf.name,
+                recipeProfShort = myProf.short,
+                recipeReqSkill = reqSkill,
+                recipeMySkill = myProf.rank or 0,
+                recipeSkillLow = skillLow,
+                isBlacklisted = AP:IsItemBlacklisted(eid, nil),
+                isOwned = owned,
+                ownedWhere = ownedWhere,
+                dedupKey = "recipe:" .. tostring(eid),
+                uncachedMeta = false,
+            }
+        end
+    end
+
     function AP:BuildAuctionCandidate(eid, randProp, buyout, count, own, nameHint, qualityHint, extra)
         eid = AP.ExtractItemId(eid)
         if not eid then return nil end
@@ -3464,6 +3934,9 @@ do
         buyout = tonumber(buyout) or 0
         count = tonumber(count) or 1
         extra = type(extra) == "table" and extra or nil
+        if (AP:GetSetting("aucBuyRecipes") == true or (extra and extra.allowRecipes)) and AP:IsRecipeItem(eid, extra and extra.link, extra) then
+            return AP:BuildAuctionRecipeCandidate(eid, buyout, count, own, nameHint, qualityHint, extra)
+        end
         local rec0 = AP.ParseItemRecord(eid)
         local ilvlHint = (extra and tonumber(extra.ilvl)) or (extra and extra.primeRow and tonumber(extra.primeRow.ilvl)) or (rec0 and rec0.ilvl) or 0
         local qHintNum = tonumber(qualityHint)
@@ -3543,11 +4016,11 @@ do
             info.needsForgeCheck = false
             info.gainNowPct = math.max(0, lotPct - (info.curPct or 0))
             info.gainNowStats = math.floor((info.coreStatsSum or 0) * (info.gainNowPct / 100) + 0.5)
-        elseif srvTier ~= nil then
+        elseif srvTier ~= nil and AP:GetSetting("aucBuyToTitan") ~= true then
             -- Server explicitly confirmed lot tier is <= player's absorbed tier: no upgrade
             return nil
         else
-            info.lotTier = info.isNew and 0 or nil
+            info.lotTier = info.isNew and 0 or srvTier
             info.lotTierName = info.isNew and (AP.TIER_NAMES[0] or "Обычный") or ("Ковка (" .. (info.doneTierName or "") .. ")")
             info.needsForgeCheck = not info.isNew
             info.gainNowPct = info.isNew and (info.newBasePct or AP.TIER_PCT[0] or 20) or 0
@@ -3580,20 +4053,68 @@ do
         if opts.skipOwned ~= false and it.ownedWhere then
             return false, "owned", "Уже есть (" .. tostring(it.ownedWhere) .. ")"
         end
-        if it.needsForgeCheck or it.lotTier == nil then
-            return false, "unverified_forge", "Тир ковки не подтвержден сервером"
-        end
-        if it.isNew then
-            if opts.buyNew == false then return false, "filter_new", "Выкуп новых отключен" end
+        local isTitanDupMode = (not it.isRecipe) and (not it.isNew) and (not it.isCompleted) and ((it.doneTier or -1) < 3)
+            and (opts.buyToTitan == true or opts.allowDuplicateForge == true)
+        if it.isRecipe then
+            if opts.buyRecipes == false then return false, "filter_recipe", "Выкуп рецептов отключен" end
+            if it.recipeSkillLow then
+                return false, "skill_low", string.format("Не хватает навыка (%d/%d)", it.recipeMySkill or 0, it.recipeReqSkill or 0)
+            end
+            if it.recipeLevelLow then
+                return false, "level_low", string.format("Не хватает уровня (%d)", it.recipeReqLevel or 0)
+            end
+            local tipCheck = (type(AP.InspectRecipeTooltip) == "function") and AP:InspectRecipeTooltip(it.itemId, it.link) or nil
+            if tipCheck then
+                if tipCheck.known then return false, "known_recipe", "Рецепт уже изучен" end
+                if tipCheck.redSkillReq or tipCheck.redOtherReq then
+                    return false, "skill_low", "Нельзя изучить (не хватает навыка/требований)"
+                end
+                if tipCheck.redLevelReq then
+                    return false, "level_low", "Не хватает уровня для изучения"
+                end
+            elseif type(AP.IsRecipeKnownCached) == "function" and AP:IsRecipeKnownCached(it.itemId, it.link) then
+                return false, "known_recipe", "Рецепт уже изучен"
+            end
+            if it.recipeProfSub and (it.recipeReqSkill or 0) > 0 and type(AP.GetPlayerProfessions) == "function" then
+                local profs = AP:GetPlayerProfessions()
+                local mp = profs and profs.bySub and profs.bySub[it.recipeProfSub]
+                if not mp or (mp.rank or 0) < (it.recipeReqSkill or 0) then
+                    return false, "skill_low", string.format("Не хватает навыка (%d/%d)", (mp and mp.rank) or 0, it.recipeReqSkill or 0)
+                end
+            end
+            local reqCharLvl = tonumber(it.recipeReqLevel) or (tipCheck and tonumber(tipCheck.reqCharLevel)) or 0
+            if reqCharLvl > 0 and type(UnitLevel) == "function" then
+                local myLvl = tonumber((UnitLevel("player"))) or 80
+                if myLvl < reqCharLvl then
+                    return false, "level_low", string.format("Не хватает уровня (%d/%d)", myLvl, reqCharLvl)
+                end
+            end
+        elseif isTitanDupMode then
+            -- Non-Full-Titan item bought as a copy to forge up to Titan (90%) at Valdris
+            local rem = tonumber(it.remainStats) or 0
+            if rem <= 0 and (tonumber(it.gainNowStats) or 0) <= 0 and (tonumber(it.curPct) or 0) >= 90 then
+                return false, "done", "Уже поглощено (90%)"
+            end
         else
-            if opts.buyForge == false then return false, "filter_forge", "Выкуп ковки отключен" end
-            if (it.lotTier or -1) <= (it.doneTier or -1) then
-                return false, "no_upgrade", "Не повышает тир ковки"
+            if it.needsForgeCheck or it.lotTier == nil then
+                return false, "unverified_forge", "Тир ковки не подтвержден сервером"
+            end
+            if it.isNew then
+                if opts.buyNew == false then return false, "filter_new", "Выкуп новых отключен" end
+            else
+                if opts.buyForge == false then return false, "filter_forge", "Выкуп ковки отключен" end
+                if (it.lotTier or -1) <= (it.doneTier or -1) then
+                    return false, "no_upgrade", "Не повышает тир ковки"
+                end
+            end
+            local gainCheck = tonumber(it.gainNowStats) or 0
+            if gainCheck <= 0 and (tonumber(it.gainNowPct) or 0) <= 0 then
+                return false, "no_gain", "Нет прироста поглощения"
             end
         end
         local gain = tonumber(it.gainNowStats) or 0
-        if gain <= 0 and (tonumber(it.gainNowPct) or 0) <= 0 then
-            return false, "no_gain", "Нет прироста поглощения"
+        if isTitanDupMode and gain <= 0 then
+            gain = tonumber(it.remainStats) or 0
         end
         local bo = tonumber(it.buyout) or 0
         if bo <= 0 then
@@ -3604,7 +4125,7 @@ do
             return false, "over_max_price", string.format("Дороже лимита (%d зол.)", math.floor(maxP / 10000))
         end
         local maxGps = tonumber(opts.maxPerStatCopper) or 0
-        if maxGps > 0 then
+        if (not it.isRecipe) and maxGps > 0 then
             if gain <= 0 then
                 return false, "zero_stats", "0 базовых стат (активен лимит з./стат)"
             end
@@ -3636,7 +4157,8 @@ do
             if boughtMap and boughtMap[dkey] then return 0 end -- [Купл.] -> самый конец списка
             if it.isOwned or it.ownedWhere then return 1 end -- [Есть] -> конец списка
             if (skippedMap and skippedMap[dkey]) or it.own or it.isBlacklisted or it.commodity then return 2 end -- [Проп.] / [Свой] / [ЧС]
-            if it.needsForgeCheck or it.uncachedMeta or (it.buyout or 0) <= 0 then return 3 end -- [Пров.] / кэш / только ставка
+            if it.uncachedMeta or (it.buyout or 0) <= 0 then return 3 end -- кэш / только ставка
+            if it.needsForgeCheck and AP:GetSetting("aucBuyToTitan") ~= true then return 3 end -- [Пров.]
             return 4 -- Нет у игрока и готово к выкупу -> верх списка
         end
         table.sort(out, function(a, b)
@@ -4052,7 +4574,7 @@ do
         end
         local hasX2 = (#x2Sources > 0) or sdX2
         local x2Mult = hasX2 and 2 or 1
-        local perkPts = (type(sd) == "table" and type(sd.stats) == "table") and tonumber(sd.stats[19]) or nil
+        local perkPts = (type(sd) == "table") and (tonumber(sd.stat19) or (type(sd.stats) == "table" and tonumber(sd.stats[19]))) or nil
         local perkPct = perkPts and (perkPts * 0.5) or 0
         local dlvl = (type(sd) == "table" and tonumber(sd.dlvl)) or 0
         if dlvl < 0 then dlvl = 0 end
@@ -4331,12 +4853,22 @@ do
         local zones = AP.Data and AP.Data.Zones or {}
         if not items then return end
         local svStats = AttuneParserDB and AttuneParserDB.itemStats or {}
+        local instItemSet = {}
+        local zi = AP.Data and AP.Data.ZoneItems or {}
+        for zid, list in pairs(zi) do
+            local zm = zones[zid]
+            if zm and zm.exp and zm.exp > 0 and type(list) == "table" then
+                for _, eid in ipairs(list) do instItemSet[eid] = true end
+            end
+        end
         for eid in pairs(items) do
-            if not svStats[eid] or svStats[eid].eqLoc == nil then
+            local sv = svStats[eid]
+            local needRefresh = (not sv) or (sv.eqLoc == nil) or ((sv.coreSum or 0) <= 0 and sv.clsScanned ~= true)
+            if needRefresh then
                 local rec = AP.ParseItemRecord(eid)
                 local zMeta = (rec.primaryZone and rec.primaryZone > 0) and zones[rec.primaryZone] or nil
-                local isInst = zMeta and zMeta.exp and zMeta.exp > 0
-                if isInst and (not rec.statsKnown or not rec.invKnown) and not rec.noAttune then
+                local isInst = instItemSet[eid] or (zMeta and zMeta.exp and zMeta.exp > 0)
+                if isInst and (not rec.statsKnown or not rec.invKnown or (sv and (sv.coreSum or 0) <= 0 and sv.clsScanned ~= true)) and not rec.noAttune then
                     table.insert(warmQueue, eid)
                 end
             end
@@ -4455,6 +4987,10 @@ do
                 local ext = AP.ExtractLiveStatsAndMeta(eid, nil)
                 if ext then
                     AttuneParserDB.itemStats[eid] = ext
+                    if ext.allowCls and ext.allowCls > 0 then
+                        AttuneParserDB.itemClassMask = AttuneParserDB.itemClassMask or {}
+                        AttuneParserDB.itemClassMask[eid] = ext.allowCls
+                    end
                     AP._mem.itemMetaCache[eid] = nil
                     if AP._mem.absorbCache then AP._mem.absorbCache()[eid] = nil end
                     warmAnyChanged = true
@@ -4501,9 +5037,121 @@ do
         AttuneParserDB = AttuneParserDB or {}
         AttuneParserDB.itemStats = AttuneParserDB.itemStats or {}
         AttuneParserDB.itemStats[eid] = ext
+        if ext.allowCls and ext.allowCls > 0 then
+            AttuneParserDB.itemClassMask = AttuneParserDB.itemClassMask or {}
+            AttuneParserDB.itemClassMask[eid] = ext.allowCls
+        end
         AP._mem.itemMetaCache[eid] = nil
         if AP._mem.absorbCache then AP._mem.absorbCache()[eid] = nil end
         AP:InvalidateItemStatus(eid)
+        return true
+    end
+
+    local zoneStubTouched = {}
+    local zoneStubChecked = {}
+    local zoneStubRunning = {}
+
+    function AP:WarmZoneUncachedStubs(zoneId, onDone, waveNum)
+        if not zoneId then return false end
+        local topId = (AP.Data and AP.Data.TopMap and AP.Data.TopMap[zoneId]) or zoneId
+        waveNum = waveNum or 1
+        if waveNum > 3 then
+            zoneStubChecked[topId] = true
+            zoneStubRunning[topId] = nil
+            return false
+        end
+        if waveNum == 1 and (zoneStubChecked[topId] or zoneStubRunning[topId]) then
+            return false
+        end
+        if AP.IsInCombat() or AP:IsStoreCacheBusy() then
+            return false
+        end
+        local inInst = (type(IsInInstance) == "function") and select(1, IsInInstance()) or false
+
+        local pool = {}
+        local staticList = AP.Data and AP.Data.ZoneItems and AP.Data.ZoneItems[topId]
+        if staticList then
+            for _, eid in ipairs(staticList) do pool[eid] = true end
+        end
+        local srvItems = AP.serverZoneItems and AP.serverZoneItems[topId]
+        if srvItems then
+            for eid in pairs(srvItems) do pool[eid] = true end
+        end
+
+        local svStats = AttuneParserDB and AttuneParserDB.itemStats or {}
+        local cachedFixed = 0
+        local toTouch = {}
+        for eid in pairs(pool) do
+            local rec = AP.ParseItemRecord(eid)
+            if rec and (not rec.noAttune) and (not rec.allowCls or rec.allowCls <= 0) then
+                local usable = AP:CanHeroAbsorb(eid)
+                if usable then
+                    local gNm = (type(GetItemInfo) == "function") and GetItemInfo(eid) or nil
+                    if gNm then
+                        local sv = svStats[eid]
+                        if (not rec.statsKnown or (sv and sv.clsScanned ~= true)) and cachedFixed < 40 then
+                            if AP:WarmItemStatsFromCache(eid) then
+                                cachedFixed = cachedFixed + 1
+                            end
+                        end
+                    elseif (not inInst) and (not zoneStubTouched[eid]) and #toTouch < 20 then
+                        toTouch[#toTouch + 1] = eid
+                    end
+                end
+            end
+        end
+
+        if cachedFixed > 0 then
+            AP:InvalidateZoneCache(topId)
+            if type(onDone) == "function" then
+                AP.After(0.05, onDone, "ap_zstub_cb_" .. tostring(topId))
+            end
+        end
+
+        if #toTouch == 0 then
+            if not inInst then zoneStubChecked[topId] = true end
+            zoneStubRunning[topId] = nil
+            return cachedFixed > 0
+        end
+
+        zoneStubRunning[topId] = true
+        local tip = _G.AttuneParserScanTip
+        if tip and type(tip.SetHyperlink) == "function" then
+            for _, eid in ipairs(toTouch) do
+                zoneStubTouched[eid] = true
+                tip:SetOwner(UIParent, "ANCHOR_NONE")
+                tip:ClearLines()
+                pcall(function() tip:SetHyperlink("item:" .. eid) end)
+                tip:Hide()
+            end
+        else
+            for _, eid in ipairs(toTouch) do zoneStubTouched[eid] = true end
+        end
+
+        AP.After(0.75, function()
+            zoneStubRunning[topId] = nil
+            if AP.IsInCombat() then return end
+            local changed = false
+            for _, eid in ipairs(toTouch) do
+                if type(GetItemInfo) == "function" and GetItemInfo(eid) then
+                    if AP:WarmItemStatsFromCache(eid) then
+                        changed = true
+                    else
+                        if AP._mem.absorbCache then AP._mem.absorbCache()[eid] = nil end
+                        changed = true
+                    end
+                end
+            end
+            if changed then
+                AP:InvalidateZoneCache(topId)
+                if type(onDone) == "function" then pcall(onDone) end
+            end
+            if #toTouch >= 20 and waveNum < 3 then
+                AP:WarmZoneUncachedStubs(topId, onDone, waveNum + 1)
+            else
+                zoneStubChecked[topId] = true
+            end
+        end, "ap_zstub_wave_" .. tostring(topId))
         return true
     end
 
@@ -5451,6 +6099,7 @@ do
         if event == "ADDON_LOADED" and a1 == "AttuneParser" then
             AttuneParserDB = AttuneParserDB or {}
             AttuneParserDB.itemStats = AttuneParserDB.itemStats or {}
+            AttuneParserDB.itemClassMask = AttuneParserDB.itemClassMask or {}
             AttuneParserDB.seenSuffixes = AttuneParserDB.seenSuffixes or {}
             AttuneParserDB.lastKnownTier = AttuneParserDB.lastKnownTier or {}
             AP:EnsureSettings()
@@ -5730,7 +6379,7 @@ do
             AP:RequestServerSync(true)
             AP.Print("Запрошена синхронизация с сервером.")
         else
-            AP.Print("Команды: /ap (окно) | /ap bags (сумки) | /ap sets (сеты T9/T10) | /ap server (события) | /ap info | /ap gift | /ap sync | /ap ej (путеводитель) | /ap auc (аукцион)")
+            AP.Print("Команды: /ap (окно) | /ap stats (расчёт статов) | /ap bags (сумки) | /ap sets (сеты T9/T10) | /ap server (события) | /ap info | /ap gift | /ap sync | /ap ej (путеводитель) | /ap auc (аукцион)")
         end
     end
 end

@@ -408,7 +408,7 @@ do
                     untilAt = (refundSec > 0) and (now + refundSec) or 0,
                     refundUntil = (refundSec > 0) and (now + refundSec) or 0,
                     tradeUntil = (tradeSec > 0) and (now + tradeSec) or 0,
-                    checkAt = now + ((maxSec > 0) and math.min(maxSec, 15) or 3),
+                    checkAt = now + ((maxSec > 0) and math.min(maxSec, 15) or 20),
                 }
                 vp.refundBlocked[locKey] = newRec
                 if refundSec <= 0 and eid and vp.refundBlockedByEntry then

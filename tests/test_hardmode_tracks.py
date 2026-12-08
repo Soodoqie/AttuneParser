@@ -7579,6 +7579,1229 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo = oGNS, oGIL, oGCII
         _G.GetItemInfo, _G.CustomAttuneItemStatus, _G.SendServerMessage = oGII2, oCAS2, oSSM
     end
+
+    -- 40.13: AttuneParser_Stats (SlotEnchant, Perks, Guild, Paragon stat19, 4-bucket multiplication, Combat Sim & UI)
+    do
+        assert(type(AP.CollectHeroStatsBreakdown) == "function" and type(AP.OpenStatsCalc) == "function" and type(AP.ToggleStatsCalc) == "function",
+            "40.13a0: AttuneParser_Stats must export CollectHeroStatsBreakdown, OpenStatsCalc, ToggleStatsCalc!")
+        local SC = AP.statsCalc
+        assert(type(SC) == "table" and type(SC.ParseRussianEffectModifiers) == "function",
+            "40.13a1: AP.statsCalc must export parser helpers!")
+
+        -- 40.13a: Russian effect modifier parser (multi-clause, stacks, procs, crit vs crit-dmg)
+        local m1 = SC.ParseRussianEffectModifiers("Увеличивает силу на 5% и выносливость на 3%.")
+        assert(math.abs(m1.strPct - 5) < 0.01 and math.abs(m1.staPct - 3) < 0.01,
+            "40.13a2: Two % in one clause must bind to their own stats! str=" .. tostring(m1.strPct) .. " sta=" .. tostring(m1.staPct))
+        local procDesc = "С вероятностью 15% при попадании увеличивает наносимый урон на 4%, суммируется до 5 раз."
+        assert(SC.IsProcDescription(procDesc) == true, "40.13a3: Proc description must be detected as proc!")
+        local m2 = SC.ParseRussianEffectModifiers(procDesc)
+        assert(math.abs(m2.dmgPct - 20) < 0.01,
+            "40.13a4: Proc must strip 15% trigger chance and scale 4% x 5 stacks = 20%! got=" .. tostring(m2.dmgPct))
+        local m3 = SC.ParseRussianEffectModifiers("Повышает силу на 6%. При критическом ударе повышает скорость атаки на 2%. Суммируется до 5 раз.")
+        assert(math.abs(m3.strPct - 6) < 0.01 and math.abs(m3.hastePct - 10) < 0.01,
+            "40.13a5: Standalone stack sentence must scale ONLY the preceding clause! str=" .. tostring(m3.strPct) .. " haste=" .. tostring(m3.hastePct))
+        local m4 = SC.ParseRussianEffectModifiers("Увеличивает урон от критических ударов на 15%.")
+        assert(math.abs(m4.critDmgPct - 15) < 0.01 and m4.critPct == 0,
+            "40.13a6: Critical damage must map to critDmgPct, not critPct!")
+        local m5 = SC.ParseRussianEffectModifiers("Повышает вероятность нанесения критического удара на 5%.")
+        assert(math.abs(m5.critPct - 5) < 0.01 and m5.critDmgPct == 0,
+            "40.13a7: Critical strike chance must map to critPct, not critDmgPct!")
+
+        -- Save globals for live collector tests
+        local oSE, oSD, oPP, oPSp, oPSC, oPSB, oSF = _G.Custom_SlotEnchant, _G.serverData, _G.PearkProgress, _G.PearkSpells, _G.PearkSubcategoryActiveCounts, _G.PearkSubcategoryBonuses, _G.PRIME_SetForge
+        local oUS, oUAP, oUA, oUHM, oUC, oUB, oIG, oGL, oGXP, oGNP, oGP, oGSI, oGIIL, oGE = _G.UnitStat, _G.UnitAttackPower, _G.UnitArmor, _G.UnitHealthMax, _G.UnitClass, _G.UnitBuff, _G.IsInGuild, _G.GetGuildLevel, _G.GetGuildXP, _G.GetGuildNumPerks, _G.GetGuildPerks, _G.GetSpellInfo, _G.GetInventoryItemLink, _G.GetExpertise
+
+        -- 40.13b + 40.13c: Mock SlotEnchant (including empty Neck slot!), Paragon (flat stat19=50), Perks & Guild
+        _G.Custom_SlotEnchant = {
+            SUM_ORDER = { "S1", "S7", "H2", "H4", "RUN" },
+            SUM_LABEL = { S1 = "Сила", S7 = "Сила атаки", H2 = "Крит. урон", H4 = "Вампиризм", RUN = "Скорость бега" },
+            SLOT_NAME = { [1] = "Шея", [6] = "Ноги" },
+            MyMap = { [1] = 1401, [6] = 1406 },
+            MyLevel = { [1] = 1, [6] = 5 },
+            Info = {
+                [1401] = { id = 1401, name = "Натиск", icon = "Interface\\Icons\\INV_Jewelry_Necklace_01", desc = "АП +2%" },
+                [1406] = { id = 1406, name = "Накладки из ледяной чешуи", icon = "Interface\\Icons\\INV_Misc_ArmorKit_31", desc = "Сила +3.44%" },
+            },
+            EffectsLine = function(inf, lvl) return (inf and inf.desc or "") .. " (ур." .. tostring(lvl) .. ")" end,
+            SummaryTotals = function() return { S1 = 3.44, S7 = 13.92, H2 = 24.96, H4 = 2.24, RUN = 13 } end,
+        }
+        _G.serverData = {
+            level = 455, lvlBonus = 1000, lvlPct = 250, lvlStep = 100, lvlNext = 500, lvlMaxLvl = 1000, lvlBonusMax = 2500,
+            resBonus = 1000, resSchools = 5, stat19 = 50, stat21 = 105, dlvl = 0, dlvlBonus = 0, mapXP = 100, availablePoints = 0,
+        }
+        -- Verify Paragon XP Breakdown picks up flat serverData.stat19 = 50 -> +25%
+        local pxFix = AP:GetParagonXPBreakdown()
+        assert(pxFix.paragonPerkPts == 50 and math.abs((pxFix.paragonPerkPct or 0) - 25.0) < 0.01,
+            "40.13b0: GetParagonXPBreakdown must read flat serverData.stat19 (50 -> +25%)! got pts=" .. tostring(pxFix.paragonPerkPts))
+
+        -- Mock tooltip scanner via spell IDs for perks & guild perks
+        local mockSpells = {
+            [700101] = { "Стальная воля", "Увеличивает силу на 8%." },
+            [700102] = { "Ярость берсерка", "При попадании увеличивает силу на 12% в течение 10 сек." },
+            [700596] = { "Мастерство подкатегории", "Увеличивает наносимый урон на 5%." },
+            [940020] = { "Гильдейский бонус: Могущество", "Увеличивает все характеристики на 5%." },
+            [940016] = { "Гильдейский бонус: Кровь и отвага Уровень 5", "Увеличивает наносимый урон на 10%." },
+        }
+        _G.GetSpellInfo = function(sid)
+            local rec = mockSpells[tonumber(sid)]
+            if rec then return rec[1] end
+            return oGSI and oGSI(sid) or nil
+        end
+        _G.PearkProgress = {
+            [11] = { active = true, currentRank = 3, maxRank = 5 },
+            [12] = { active = true, currentRank = 1, maxRank = 5 },
+            [13] = { active = false, currentRank = 5, maxRank = 5 },
+        }
+        _G.PearkSpells = {
+            { setID = 11, rank = 3, spellID = 700101 },
+            { setID = 12, rank = 1, spellID = 700102 },
+        }
+        _G.PearkSubcategoryActiveCounts = { [10] = 2 }
+        -- Live server format: flat array of { subcategoryID, requiredActiveCount, spellID, spellMode }
+        _G.PearkSubcategoryBonuses = { { subcategoryID = 10, requiredActiveCount = 1, spellID = 700596, spellMode = 0 } }
+        _G.PRIME_SetForge = { activeTree = 2, branches = { [2] = { v2 = 4, v4 = 7 } } }
+        _G.IsInGuild = function() return true end
+        _G.GetGuildLevel = nil
+        _G.GetGuildXP = function() return 25, 1000, 5000 end
+        _G.GetGuildNumPerks = function() return 2 end
+        _G.GetGuildPerks = function(i)
+            if i == 1 then return 940020, 15 end
+            if i == 2 then return 940016, 25 end
+        end
+        _G.GetExpertise = function() return 26, 26 end
+        _G.UnitClass = function() return "Паладин", "PALADIN" end
+        _G.UnitStat = function(_, idx)
+            if idx == 1 then return 90260, 90260, 89954, 0 end
+            if idx == 3 then return 100000, 100000, 99700, 0 end
+            return 10000, 10000, 9800, 0
+        end
+        _G.UnitAttackPower = function() return 235597, 40369, 0 end
+        _G.UnitArmor = function() return 20000, 20000 end
+        _G.UnitHealthMax = function() return 1461179 end
+        _G.GetInventoryItemLink = function(_, invId)
+            if invId == 2 then return nil end -- Neck empty, yet slot enchant 1401 must still be shown!
+            if invId == 7 then return "|cffa335ee|Hitem:50694:0:0:0:0:0:0:0:80|h[Ножные латы теста]|h|r" end
+            return nil
+        end
+
+        -- Hook AP_StatsCalcScanTip SetHyperlink for deterministic spell descriptions
+        local origCreateFrame = _G.CreateFrame
+        local function WireTipMock(tip)
+            if not tip or tip._ap4013Wired then return end
+            tip._ap4013Wired = true
+            local lines = {}
+            tip.ClearLines = function() lines = {} end
+            tip.NumLines = function() return #lines end
+            tip.SetHyperlink = function(_, link)
+                lines = {}
+                local sid = tonumber(tostring(link or ""):match("spell:(%d+)"))
+                local rec = sid and mockSpells[sid]
+                if rec then
+                    lines[1] = rec[1]
+                    lines[2] = rec[2]
+                end
+                for i = 1, 4 do
+                    local fn = "AP_StatsCalcScanTipTextLeft" .. i
+                    _G[fn] = _G[fn] or {}
+                    local txt = lines[i]
+                    _G[fn].GetText = function() return txt end
+                end
+            end
+        end
+        _G.CreateFrame = function(ft, name, par, tmpl)
+            local f = origCreateFrame(ft, name, par, tmpl)
+            if name == "AP_StatsCalcScanTip" then WireTipMock(f) end
+            return f
+        end
+        if _G.AP_StatsCalcScanTip then WireTipMock(_G.AP_StatsCalcScanTip) end
+
+        -- Case 1: No active buffs, Legend diff (3) + Kings + Procs
+        _G.UnitBuff = function() return nil end
+        local d1 = AP:CollectHeroStatsBreakdown({ diff = 3, kings = true, motw = false, mightInt = false, procs = true })
+        _G.CreateFrame = origCreateFrame
+
+        assert(d1.slotEnchants.available and d1.slotEnchants.enchantedCount == 2 and d1.slotEnchants.maxedCount == 1 and d1.slotEnchants.upgradableCount == 1,
+            "40.13b1: SlotEnchant counts must be 2 enchanted, 1 maxed, 1 upgradable!")
+        local foundEmptyNeck = false
+        for _, sl in ipairs(d1.slotEnchants.slots) do
+            if sl.slot0 == 1 and sl.enchName == "Натиск" and sl.eqName == nil then foundEmptyNeck = true end
+        end
+        assert(foundEmptyNeck, "40.13b2: Empty Neck slot must still report active slot enchant 'Натиск'!")
+
+        assert(d1.live.exp == 26 and d1.guild.guildLevel == 25,
+            "40.13c0: Multi-return GetExpertise(26,26) and GetGuildXP(25,...) must parse cleanly! exp=" .. tostring(d1.live.exp) .. " gLvl=" .. tostring(d1.guild.guildLevel))
+        -- 4 independent buckets for Strength: Slot (+3.44%) * Perk (+8%) * Guild (+5%) * Paragon (+10%)
+        local expKnownStr = 1.0344 * 1.08 * 1.05 * 1.10
+        assert(math.abs(d1.primary.str.mKnown - expKnownStr) < 0.0005,
+            string.format("40.13c1: Strength 4-bucket multiplier mismatch! exp=%.5f got=%.5f", expKnownStr, d1.primary.str.mKnown))
+        assert(math.abs(d1.primary.str.prPct - 12.0) < 0.01,
+            "40.13c2: Proc perk (+12% Str) must be tracked separately in prPct! got=" .. tostring(d1.primary.str.prPct))
+        assert(d1.sim.addKings == true and d1.primary.str.sim > d1.primary.str.live,
+            "40.13d1: Kings + Procs must project higher Strength in combat!")
+        -- Legend diff (3): dmg -60% (x0.40), armor -45% (x0.55) after Kings +10% Agi (+1000*2 = +2000 armor -> 22000 * 0.55 = 12100)
+        local expDmg = 1.05 * 1.10 * 0.40
+        assert(math.abs(d1.sim.dmgMultTotal - expDmg) < 0.001,
+            string.format("40.13d2: Legend dmg multiplier mismatch! exp=%.4f got=%.4f", expDmg, d1.sim.dmgMultTotal))
+        assert(d1.sim.armor == 12100, "40.13d3: Legend -45% armor on (20000 + 2000 Kings Agi) must be 12100! got=" .. tostring(d1.sim.armor))
+        local d1NoBuff = AP:CollectHeroStatsBreakdown({ diff = 3, kings = false, motw = false, mightInt = false, procs = false })
+        assert(d1NoBuff.sim.armor == 11000, "40.13d3b: Legend -45% armor without Kings must be 11000! got=" .. tostring(d1NoBuff.sim.armor))
+        assert(math.abs(d1.sim.critDmgMult - (2.0 * 1.2496 * 1.21)) < 0.001,
+            "40.13d4: Crit damage multiplier must apply +24.96% slot enchant * +21% Paragon stat21! got=" .. tostring(d1.sim.critDmgMult))
+
+        -- Case 2: Kings ALREADY active via UnitBuff -> must NOT double-count!
+        _G.UnitBuff = function(_, idx)
+            if idx == 1 then return "Благословение королей", nil, nil, 0, nil, nil, nil, nil, nil, nil, 20217 end
+            return nil
+        end
+        local d2 = AP:CollectHeroStatsBreakdown({ diff = 0, kings = true, procs = false })
+        assert(d2.buffs.hasKings == true and d2.sim.addKings == false and d2.primary.str.sim == d2.primary.str.live,
+            "40.13d5: Active Kings buff must not be double-counted when kings=true!")
+
+        -- 40.13e: UI smoke test (c4 button, AP_StatsCalcFrame, tabs, filters, sim buttons, /ap stats toggle)
+        AP:OpenUI("summary")
+        local sumTab = AttuneParserFrame and AttuneParserFrame.tabPanels and AttuneParserFrame.tabPanels.summary
+        assert(sumTab and sumTab._c4 and sumTab._c4._statsCalcBtn, "40.13e1: Summary c4 card must have _statsCalcBtn!")
+        sumTab._c4._statsCalcBtn._scripts.OnClick(sumTab._c4._statsCalcBtn)
+        local scf = _G.AP_StatsCalcFrame
+        assert(scf and scf:IsShown(), "40.13e2: Clicking c4 Расчёт button must open AP_StatsCalcFrame!")
+        scf.tabSlotBtn._scripts.OnClick(scf.tabSlotBtn)
+        assert(scf.pSlots:IsShown() and not scf.pSummary:IsShown(), "40.13e3: Switching to Slot Enchants tab must show pSlots!")
+        scf.tabPerkBtn._scripts.OnClick(scf.tabPerkBtn)
+        assert(scf.pPerks:IsShown() and #(scf.perkData or {}) >= 4, "40.13e4: Switching to Perks tab must populate perkData!")
+        for _, fb in ipairs(scf.perkFilterBtns) do fb._scripts.OnClick(fb) end
+        scf.tabSumBtn._scripts.OnClick(scf.tabSumBtn)
+        scf.diffBtns[4]._scripts.OnClick(scf.diffBtns[4])
+        scf.chkKings._scripts.OnClick(scf.chkKings)
+        scf.chkProcs._scripts.OnClick(scf.chkProcs)
+        assert(scf.pSummary:IsShown(), "40.13e5: Summary tab controls must refresh cleanly without error!")
+        SlashCmdList["ATTUNEPARSER"]("stats")
+        assert(not scf:IsShown(), "40.13e6: /ap stats while open on summary tab must toggle AP_StatsCalcFrame closed!")
+        SlashCmdList["ATTUNEPARSER"]("stats slots")
+        assert(scf:IsShown() and scf.pSlots:IsShown(), "40.13e7: /ap stats slots must open directly to Slot Enchants tab!")
+        scf:Hide()
+
+        -- Restore all mocked globals
+        _G.Custom_SlotEnchant, _G.serverData, _G.PearkProgress, _G.PearkSpells, _G.PearkSubcategoryActiveCounts, _G.PearkSubcategoryBonuses, _G.PRIME_SetForge = oSE, oSD, oPP, oPSp, oPSC, oPSB, oSF
+        _G.UnitStat, _G.UnitAttackPower, _G.UnitArmor, _G.UnitHealthMax, _G.UnitClass, _G.UnitBuff, _G.IsInGuild, _G.GetGuildLevel, _G.GetGuildXP, _G.GetGuildNumPerks, _G.GetGuildPerks, _G.GetSpellInfo, _G.GetInventoryItemLink, _G.GetExpertise = oUS, oUAP, oUA, oUHM, oUC, oUB, oIG, oGL, oGXP, oGNP, oGP, oGSI, oGIIL, oGE
+
+        -- 40.13f: Meta-gem ("Стремительный алмаз небесного сияния"), Set Conversion ("Мудрость Белого целителя" 10% Int->SP),
+        --         Socket bonus, Trinket proc & On-Use, Talents (Следующий ранг truncation + single-spell guard + talent proc)
+        do
+            -- Parser unit checks (decimals, conversions, flat stats, meta run speed)
+            local md, _, _ = SC.ParseRussianEffectModifiers("Увеличивает силу на 3,44% и крит. урон на 24.96%.")
+            assert(math.abs(md.strPct - 3.44) < 0.005 and math.abs(md.critDmgPct - 24.96) < 0.005,
+                string.format("40.13f1: Decimal percentages must be preserved! str=%.3f critDmg=%.3f", md.strPct, md.critDmgPct))
+            local mc, _, ccv = SC.ParseRussianEffectModifiers("Увеличивает силу заклинаний на 10% от интеллекта.")
+            assert(mc.spPct == 0 and mc.intPct == 0 and #ccv == 1 and ccv[1].src == "int" and ccv[1].dst == "sp" and math.abs(ccv[1].pct - 10) < 0.01,
+                "40.13f2: '10% от интеллекта' must parse ONLY as int->sp conversion, not direct spPct/intPct!")
+            local mgM = SC.ParseRussianEffectModifiers("+42 к силе атаки и небольшое увеличение скорости бега")
+            local mgF = SC.ParseRussianFlatStats("+42 к силе атаки и небольшое увеличение скорости бега")
+            assert(mgM.runPct == 0 and mgF.ap == 42,
+                "40.13f3: Swift Skyflare Diamond must parse +42 AP and NOT add fake server run speed! ap=" .. tostring(mgF.ap) .. " run=" .. tostring(mgM.runPct))
+
+            local oGIIL2, oGIG, oGNTT, oGNT, oGTI, oGATG = _G.GetInventoryItemLink, _G.GetItemGem, _G.GetNumTalentTabs, _G.GetNumTalents, _G.GetTalentInfo, _G.GetActiveTalentGroup
+            local oUS2, oUAP2, oUB2, oUC2, oGSD2, oSE2 = _G.UnitStat, _G.UnitAttackPower, _G.UnitBuff, _G.UnitClass, _G.GetSpellBonusDamage, _G.Custom_SlotEnchant
+            _G.Custom_SlotEnchant = nil
+            _G.UnitClass = function() return "Жрец", "PRIEST" end
+            _G.UnitBuff = function() return nil end
+            _G.UnitStat = function(_, idx)
+                if idx == 4 then return 10000, 10000, 9800, 0 end -- 10000 Intellect
+                return 2000, 2000, 1800, 0
+            end
+            _G.UnitAttackPower = function() return 5000, 0, 0 end
+            _G.GetSpellBonusDamage = function() return 4000 end
+            _G.GetInventoryItemLink = function(_, sl)
+                if sl == 1 then return "|cffa335ee|Hitem:24264:0:0:0:0:0:0:0:80|h[Капюшон Белого целителя]|h|r" end
+                if sl == 7 then return "|cffa335ee|Hitem:24261:0:0:0:0:0:0:0:80|h[Штаны Белого целителя]|h|r" end
+                if sl == 13 then return "|cffa335ee|Hitem:47464:0:0:0:0:0:0:0:80|h[Выбор смерти]|h|r" end
+                return nil
+            end
+            _G.GetItemGem = function(lk, g)
+                if lk and lk:find("24264", 1, true) and g == 1 then
+                    return "Стремительный алмаз небесного сияния", "|cff0070dd|Hitem:41339:0:0:0:0:0:0:0:80|h[Стремительный алмаз небесного сияния]|h|r"
+                end
+                return nil
+            end
+            _G.GetActiveTalentGroup = function() return 1 end
+            _G.GetNumTalentTabs = function() return 1 end
+            _G.GetNumTalents = function() return 3 end
+            _G.GetTalentInfo = function(_, idx)
+                if idx == 1 then return "Божественная сила", "", 1, 1, 2, 3 end
+                if idx == 2 then return "Улучшенный Экзорцизм", "", 2, 1, 3, 3 end
+                if idx == 3 then return "Отмщение", "", 3, 1, 3, 3 end
+            end
+
+            local metaIsGrey = false
+            local tip = _G.AP_StatsCalcScanTip
+            local curLines = {}
+            local function SetTipRows(rows)
+                curLines = rows
+                for i = 1, 16 do
+                    local fn = "AP_StatsCalcScanTipTextLeft" .. i
+                    _G[fn] = _G[fn] or {}
+                    local row = rows[i]
+                    _G[fn].GetText = function() return row and row[1] or nil end
+                    _G[fn].GetTextColor = function()
+                        if not row then return 1, 1, 1 end
+                        return row[2] or 1, row[3] or 1, row[4] or 1
+                    end
+                end
+            end
+            local prevNumL, prevSetInv, prevSetHyp, prevSetTal = tip.NumLines, tip.SetInventoryItem, tip.SetHyperlink, tip.SetTalent
+            tip.NumLines = function() return #curLines end
+            tip.SetInventoryItem = function(_, _, sl)
+                if sl == 1 then
+                    local mr = metaIsGrey and 0.5 or 1.0
+                    SetTipRows({
+                        { "Капюшон Белого целителя", 0.64, 0.21, 0.93 },
+                        { "Требуется хотя бы 2 камня желтого цвета", mr, mr, mr },
+                        { "При соответствии цвета: +8 к силе", 0.0, 1.0, 0.0 },
+                        { "Мудрость Белого целителя (2/2)", 1.0, 0.82, 0.0 },
+                        { "Комплект (2 предмета): Увеличивает силу заклинаний на 10% от интеллекта.", 0.0, 1.0, 0.0 },
+                    })
+                elseif sl == 7 then
+                    SetTipRows({
+                        { "Штаны Белого целителя", 0.64, 0.21, 0.93 },
+                        { "Мудрость Белого целителя (2/2)", 1.0, 0.82, 0.0 },
+                        { "Комплект (2 предмета): Увеличивает силу заклинаний на 10% от интеллекта.", 0.0, 1.0, 0.0 },
+                    })
+                elseif sl == 13 then
+                    SetTipRows({
+                        { "Выбор смерти", 0.64, 0.21, 0.93 },
+                        { "Если на персонаже: При нанесении урона с вероятностью 30% повышает силу на 450 на 15 сек.", 0.0, 1.0, 0.0 },
+                        { "Использование: Повышает силу атаки на 1000 на 20 сек.", 0.0, 1.0, 0.0 },
+                    })
+                else
+                    SetTipRows({})
+                end
+            end
+            tip.SetHyperlink = function(_, link)
+                if tostring(link or ""):find("41339", 1, true) then
+                    SetTipRows({
+                        { "Стремительный алмаз небесного сияния", 0.0, 0.44, 0.87 },
+                        { "+42 к силе атаки и небольшое увеличение скорости бега", 1, 1, 1 },
+                        { "Требуется хотя бы 2 камня желтого цвета", 1, 1, 1 },
+                        { "\"Подходит только в гнездо для особого самоцвета.\"", 1, 0.82, 0 },
+                    })
+                else
+                    SetTipRows({})
+                end
+            end
+            tip.SetTalent = function(_, _, idx)
+                if idx == 1 then
+                    SetTipRows({
+                        { "Божественная сила", 1, 1, 1 },
+                        { "Ранг 2/3", 1, 1, 1 },
+                        { "Увеличивает силу на 10%.", 1, 0.82, 0 },
+                        { "Следующий ранг:", 1, 1, 1 },
+                        { "Увеличивает силу на 15%.", 1, 0.82, 0 },
+                    })
+                elseif idx == 2 then
+                    SetTipRows({
+                        { "Улучшенный Экзорцизм", 1, 1, 1 },
+                        { "Увеличивает урон от способности «Экзорцизм» на 15%.", 1, 0.82, 0 },
+                    })
+                elseif idx == 3 then
+                    SetTipRows({
+                        { "Отмщение", 1, 1, 1 },
+                        { "При критическом ударе увеличивает наносимый урон на 3%, суммируется до 3 раз.", 1, 0.82, 0 },
+                    })
+                else
+                    SetTipRows({})
+                end
+            end
+
+            -- Active Meta + Set (deduped across 2 slots) + Talents + Trinket proc/use
+            local dF = AP:CollectHeroStatsBreakdown({ diff = 0, kings = true, procs = true })
+            assert(dF.gear.metaGem and dF.gear.metaGem.active == true and dF.gear.metaGem.metaRunNotApplied == true and dF.gear.gemFlat.ap == 42 and dF.gear.gemFlat.str == 8 and dF.sim.runTotal == 0,
+                "40.13f4: Active meta-gem (+42 AP, run not applied by server) and socket bonus (+8 Str) must be counted accurately! ap=" .. tostring(dF.gear.gemFlat.ap) .. " str=" .. tostring(dF.gear.gemFlat.str) .. " run=" .. tostring(dF.sim.runTotal))
+            assert(#dF.gear.sets == 1 and #dF.conversions == 1 and dF.conversions[1].curVal == 1000,
+                "40.13f5: Set bonus on 2 slots must deduplicate to 1 conversion (10% of 10000 Int = +1000 SP)! sets=" .. tostring(#dF.gear.sets) .. " cv=" .. tostring(dF.conversions[1] and dF.conversions[1].curVal))
+            -- Kings (+10% Int = +1000 Int) -> White Remedy 10% Int->SP conversion adds +100 SP to 4000 SP => 4100 SP!
+            assert(dF.sim.sp == 4100, "40.13f6: White Remedy 10% Int->SP must project +100 SP from +1000 Kings Int! got=" .. tostring(dF.sim.sp))
+            -- Talent 1 must read ONLY 10% Str (NOT +15% from Следующий ранг); Talent 2 single-spell must NOT add 15% global dmg; Talent 3 proc = +9% dmg!
+            assert(math.abs(dF.talents.passiveMods.strPct - 10) < 0.01 and dF.talents.passiveMods.dmgPct == 0 and math.abs(dF.talents.procMods.dmgPct - 9) < 0.01,
+                string.format("40.13f7: Talents mismatch! str=%.1f dmg=%.1f procDmg=%.1f", dF.talents.passiveMods.strPct, dF.talents.passiveMods.dmgPct, dF.talents.procMods.dmgPct))
+            assert(#dF.gear.procs == 2 and dF.gear.procFlat.str == 450 and dF.gear.procFlat.ap == 1000,
+                "40.13f8: Trinket proc (+450 Str) and On-Use (+1000 AP) must both be detected!")
+            assert(math.abs(dF.sim.dmgMultTotal - 1.09) < 0.005,
+                "40.13f9: Talent proc (+9% dmg) must apply to sim.dmgMultTotal when procs=true! got=" .. tostring(dF.sim.dmgMultTotal))
+
+            -- Inactive Meta-Gem (grey requirement line) must NOT add +42 AP or +8% run speed!
+            metaIsGrey = true
+            _G._FireEvent("SOCKET_INFO_SUCCESS")
+            local dInactive = AP:CollectHeroStatsBreakdown({ diff = 0, kings = false, procs = false })
+            assert(dInactive.gear.metaGem and dInactive.gear.metaGem.active == false and dInactive.gear.gemFlat.ap == 0 and dInactive.sim.runTotal == 0,
+                "40.13f10: Inactive meta-gem (grey req line) must NOT add AP or run speed!")
+
+            -- Restore 40.13f mocks
+            tip.NumLines, tip.SetInventoryItem, tip.SetHyperlink, tip.SetTalent = prevNumL, prevSetInv, prevSetHyp, prevSetTal
+            _G.GetInventoryItemLink, _G.GetItemGem, _G.GetNumTalentTabs, _G.GetNumTalents, _G.GetTalentInfo, _G.GetActiveTalentGroup = oGIIL2, oGIG, oGNTT, oGNT, oGTI, oGATG
+            _G.UnitStat, _G.UnitAttackPower, _G.UnitBuff, _G.UnitClass, _G.GetSpellBonusDamage, _G.Custom_SlotEnchant = oUS2, oUAP2, oUB2, oUC2, oGSD2, oSE2
+            _G._FireEvent("PLAYER_EQUIPMENT_CHANGED")
+            _G._FireEvent("PLAYER_TALENT_UPDATE")
+        end
+
+        -- 40.13g: Paragon Red.8 full stats integration (level +10% stats/SP/heal, stat21 Crit Damage +21%, stat1..5 flat, stat22..26 +10% avoid, pending exclusion)
+        do
+            local oSDg, oPSTg, oSEg, oPKg = _G.serverData, _G.ParagonStats, _G.Custom_SlotEnchant, _G.PearkProgress
+            _G.Custom_SlotEnchant = nil
+            _G.PearkProgress = nil
+            _G.ParagonStats = nil
+            _G.serverData = {
+                level = 455,
+                lvlBonus = 1000,
+                lvlStep = 100,
+                lvlPct = 250,
+                lvlNext = 500,
+                lvlBonusMax = 2500,
+                resBonus = 1000,
+                resSchools = 5,
+                availablePoints = 0,
+                stat1 = 10, -- +100 flat Str
+                stat5 = 5,  -- +50 flat SP
+                stat19 = 50, -- +25% Paragon XP
+                stat20 = 50, -- +50 silver gold drop
+                stat21 = 110, -- 105 committed + 5 pending = +21% Crit Damage!
+                stat21Pending = 5,
+                stat22 = 50, stat23 = 50, stat24 = 50, stat25 = 50, stat26 = 50,
+            }
+            local dPg = AP:CollectHeroStatsBreakdown({ diff = 0 })
+            assert(math.abs((dPg.paragon.lvlBonusPct or 0) - 10.0) < 0.01,
+                "40.13g1: Paragon level 455 lvlBonus must be +10%! got=" .. tostring(dPg.paragon.lvlBonusPct))
+            assert(math.abs((dPg.paragon.mods.critDmgPct or 0) - 21.0) < 0.01 and math.abs((dPg.sim.critDmgPara or 0) - 21.0) < 0.01,
+                "40.13g2: Paragon stat21 (105 committed, 5 pending) must yield +21% crit damage! got=" .. tostring(dPg.paragon.mods.critDmgPct))
+            assert(math.abs(dPg.sim.critDmgMult - (2.0 * 1.21)) < 0.005,
+                "40.13g3: sim.critDmgMult must include Paragon +21% crit damage (2.0 * 1.21 = 2.42)! got=" .. tostring(dPg.sim.critDmgMult))
+            assert(math.abs(dPg.sim.healMultTotal - 1.10) < 0.005 and math.abs((dPg.sim.paraSpPct or 0) - 10.0) < 0.01,
+                "40.13g4: Paragon level bonus (+10%) must apply to healMultTotal and paraSpPct! heal=" .. tostring(dPg.sim.healMultTotal))
+            assert(dPg.paragon.flat.str == 100 and dPg.primary.str.paraFlat == 100 and dPg.paragon.flat.sp == 50,
+                "40.13g5: Paragon flat stat1(10)=+100 Str and stat5(5)=+50 SP must enter para.flat & CalcChain! str=" .. tostring(dPg.primary.str.paraFlat))
+            assert(math.abs((dPg.sim.paraAvoidPct or 0) - 10.0) < 0.01 and dPg.paragon.resSchools == 5 and dPg.paragon.resists[22] == 250,
+                "40.13g6: Paragon resistance bonus (+10% avoid, 5 schools, +250 Arcane res) must be detected!")
+            assert(math.abs((dPg.paragon.xpBonusPct or 0) - 25.0) < 0.01 and math.abs((dPg.paragon.goldBonusSilver or 0) - 50.0) < 0.01,
+                "40.13g7: Paragon XP (+25%) and Gold (+50 silver) must be parsed accurately!")
+            -- Verify UI refresh renders cleanly with Paragon Red.8 stats & Tab 3 entries
+            AP:OpenStatsCalc("summary")
+            AP:OpenStatsCalc("perks")
+            _G.AP_StatsCalcFrame:Hide()
+            _G.serverData, _G.ParagonStats, _G.Custom_SlotEnchant, _G.PearkProgress = oSDg, oPSTg, oSEg, oPKg
+        end
+
+        -- 40.13h: Custom_SlotSockets (ASMSG_SSOCK_MAP + ASMSG_SSOCK_META) capture, meta activation, CalcChain & critDmgMult integration
+        do
+            local oSDh, oSEh, oPKh, oGIIh, oGILh, oGIGh = _G.serverData, _G.Custom_SlotEnchant, _G.PearkProgress, _G.GetItemInfo, _G.GetInventoryItemLink, _G.GetItemGem
+            _G.serverData = { level = 0, lvlBonus = 0 }
+            _G.Custom_SlotEnchant = nil
+            _G.PearkProgress = nil
+            _G.GetInventoryItemLink = function() return nil end
+            _G.GetItemGem = function() return nil end
+
+            local ssGemsInfo = {
+                [41285] = { "Хаотический алмаз небесного сияния", "|cff0070dd|Hitem:41285:0:0:0:0:0:0:0:80|h[Хаотический алмаз небесного сияния]|h|r" },
+                [41339] = { "Стремительный алмаз небесного сияния", "|cff0070dd|Hitem:41339:0:0:0:0:0:0:0:80|h[Стремительный алмаз небесного сияния]|h|r" },
+                [40111] = { "Рельефный багровый рубин", "|cff0070dd|Hitem:40111:0:0:0:0:0:0:0:80|h[Рельефный багровый рубин]|h|r" },
+                [40113] = { "Рунический багровый рубин", "|cff0070dd|Hitem:40113:0:0:0:0:0:0:0:80|h[Рунический багровый рубин]|h|r" },
+            }
+            _G.GetItemInfo = function(q)
+                local id = tonumber(q) or AP.ExtractItemId(q)
+                local m = id and ssGemsInfo[id]
+                if m then return m[1], m[2], 3, 80, 0, "Самоцветы", "Красный" end
+                return oGIIh and oGIIh(q) or nil
+            end
+
+            local tip = _G.AP_StatsCalcScanTip
+            local curLines = {}
+            local function SetSSRows(rows)
+                curLines = rows
+                for i = 1, 12 do
+                    local fn = "AP_StatsCalcScanTipTextLeft" .. i
+                    _G[fn] = _G[fn] or {}
+                    local row = rows[i]
+                    _G[fn].GetText = function() return row and row[1] or nil end
+                    _G[fn].GetTextColor = function()
+                        if not row then return 1, 1, 1 end
+                        return row[2] or 1, row[3] or 1, row[4] or 1
+                    end
+                end
+            end
+            local prevNumL, prevSetInv, prevSetHyp = tip.NumLines, tip.SetInventoryItem, tip.SetHyperlink
+            tip.NumLines = function() return #curLines end
+            tip.SetHyperlink = function(_, link)
+                local s = tostring(link or "")
+                if s:find("41285", 1, true) then
+                    SetSSRows({
+                        { "Хаотический алмаз небесного сияния", 0.0, 0.44, 0.87 },
+                        { "+21 к рейтингу критического удара и +3% к критическому урону", 1, 1, 1 },
+                        { "Требуется хотя бы 2 синих камня", 1, 1, 1 },
+                        { "\"Подходит только в гнездо для особого самоцвета.\"", 1, 0.82, 0 },
+                    })
+                elseif s:find("41339", 1, true) then
+                    SetSSRows({
+                        { "Стремительный алмаз небесного сияния", 0.0, 0.44, 0.87 },
+                        { "+42 к силе атаки и небольшое увеличение скорости бега", 1, 1, 1 },
+                        { "Требуется хотя бы 2 желтых камня", 1, 1, 1 },
+                        { "\"Подходит только в гнездо для особого самоцвета.\"", 1, 0.82, 0 },
+                    })
+                elseif s:find("40111", 1, true) then
+                    SetSSRows({
+                        { "Рельефный багровый рубин", 0.0, 0.44, 0.87 },
+                        { "+20 к силе", 1, 1, 1 },
+                    })
+                elseif s:find("40113", 1, true) then
+                    SetSSRows({
+                        { "Рунический багровый рубин", 0.0, 0.44, 0.87 },
+                        { "+23 к силе заклинаний", 1, 1, 1 },
+                    })
+                else
+                    SetSSRows({})
+                end
+            end
+
+            -- 1. Active head meta + Chest +20 Str + Trinket1 +23 SP via CHAT_MSG_ADDON
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_SSOCK_MAP", "0:0:41285;4:0:40111;12:0:40113", "WHISPER", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_SSOCK_META", "2:1:2:1", "WHISPER", UnitName("player"))
+            -- Spoofed message from another player must be ignored
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_SSOCK_MAP", "", "WHISPER", "EvilSpoofer")
+
+            local dSS1 = AP:CollectHeroStatsBreakdown({ diff = 0 })
+            assert(dSS1.slotSockets and dSS1.slotSockets.loaded == true and dSS1.slotSockets.gemCount == 3,
+                "40.13h1: SlotSockets must capture 3 gems and ignore spoofed whisper! cnt=" .. tostring(dSS1.slotSockets and dSS1.slotSockets.gemCount))
+            assert(dSS1.slotSockets.metaGem and dSS1.slotSockets.metaGem.active == true and dSS1.slotSockets.metaState.b == 2,
+                "40.13h2: Head slot meta gem must be active when ASMSG_SSOCK_META met=1!")
+            assert(dSS1.slotSockets.flat.str == 20 and dSS1.slotSockets.flat.sp == 23 and dSS1.slotSockets.flat.crit == 21,
+                "40.13h3: SlotSockets flat stats must sum +20 Str, +23 SP, +21 Crit! str=" .. tostring(dSS1.slotSockets.flat.str) .. " sp=" .. tostring(dSS1.slotSockets.flat.sp))
+            assert(dSS1.primary.str.slotGemFlat == 20 and math.abs((dSS1.slotSockets.mods.critDmgPct or 0) - 3.0) < 0.01,
+                "40.13h4: SlotSockets +20 Str must enter CalcChain.slotGemFlat and +3% critDmgPct!")
+            assert(math.abs((dSS1.sim.critDmgGear or 0) - 3.0) < 0.01 and math.abs(dSS1.sim.critDmgMult - (2.0 * 1.03)) < 0.005,
+                "40.13h5: SlotSockets head meta +3% critDmg must enter sim.critDmgMult (2.06)! got=" .. tostring(dSS1.sim.critDmgMult))
+            assert(dSS1.slotSockets.bySlot[12] and dSS1.slotSockets.bySlot[12][1] and dSS1.slotSockets.bySlot[12][1].slotName == "Аксессуар 1",
+                "40.13h6: Slot 12 must map to Аксессуар 1!")
+
+            -- 2. Inactive meta (ASMSG_SSOCK_META met=0): meta stats dropped, normal slot gems stay active
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_SSOCK_META", "1:0:0:0", "WHISPER", UnitName("player"))
+            local dSS2 = AP:CollectHeroStatsBreakdown({ diff = 0 })
+            assert(dSS2.slotSockets.metaGem and dSS2.slotSockets.metaGem.active == false,
+                "40.13h7: Head slot meta gem must be inactive when ASMSG_SSOCK_META met=0!")
+            assert((dSS2.slotSockets.mods.critDmgPct or 0) == 0 and (dSS2.slotSockets.flat.crit or 0) == 0 and dSS2.slotSockets.flat.str == 20,
+                "40.13h8: Inactive head meta must not add crit/critDmg, while +20 Str chest gem stays active!")
+
+            -- 3. Meta with minor run speed in slot 0 must NOT inflate sim.runTotal (server does not apply it)
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_SSOCK_MAP", "0:0:41339;4:0:40111", "WHISPER", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_SSOCK_META", "1:2:0:1", "WHISPER", UnitName("player"))
+            local dSS3 = AP:CollectHeroStatsBreakdown({ diff = 0 })
+            assert(dSS3.slotSockets.metaGem and dSS3.slotSockets.metaGem.metaRunNotApplied == true and dSS3.slotSockets.flat.ap == 42 and (dSS3.sim.runTotal or 0) == 0,
+                "40.13h9: Slot meta minor run speed must set metaRunNotApplied=true and NOT inflate sim.runTotal! run=" .. tostring(dSS3.sim.runTotal))
+
+            -- 4. Equipped helm meta requirement uses server ASMSG_SSOCK_META R/Y/B counts even when native hidden tooltip is grey
+            _G.GetInventoryItemLink = function(_, sl)
+                if sl == 1 then return "|cffa335ee|Hitem:24264:0:0:0:0:0:0:0:80|h[Капюшон Белого целителя]|h|r" end
+                return nil
+            end
+            _G.GetItemGem = function(lk, g)
+                if g == 1 and tostring(lk or ""):find("24264", 1, true) then
+                    return "Стремительный алмаз небесного сияния", "|cff0070dd|Hitem:41339:0:0:0:0:0:0:0:80|h[Стремительный алмаз небесного сияния]|h|r"
+                end
+                return nil
+            end
+            tip.SetInventoryItem = function(_, _, sl)
+                if sl == 1 then
+                    SetSSRows({
+                        { "Капюшон Белого целителя", 0.64, 0.21, 0.93 },
+                        { "Требуется хотя бы 2 желтых камня", 0.5, 0.5, 0.5 },
+                    })
+                else
+                    SetSSRows({})
+                end
+            end
+            -- Server says 2 yellow gems -> equipped meta IS active despite grey native tooltip line
+            local dSS4a = AP:CollectHeroStatsBreakdown({ diff = 0 })
+            assert(dSS4a.gear.metaGem and dSS4a.gear.metaGem.active == true,
+                "40.13h10: Equipped helm meta must stay active when server ASMSG_SSOCK_META reports y=2 >= 2!")
+            -- Server says 1 yellow gem -> equipped meta IS inactive
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_SSOCK_META", "1:1:0:0", "WHISPER", UnitName("player"))
+            local dSS4b = AP:CollectHeroStatsBreakdown({ diff = 0 })
+            assert(dSS4b.gear.metaGem and dSS4b.gear.metaGem.active == false,
+                "40.13h11: Equipped helm meta must turn inactive when server ASMSG_SSOCK_META reports y=1 < 2!")
+
+            -- 5. UI renders cleanly across all 3 tabs and empty ASMSG_SSOCK_MAP clears cleanly
+            AP:OpenStatsCalc("summary")
+            AP:OpenStatsCalc("slots")
+            AP:OpenStatsCalc("perks")
+            _G.AP_StatsCalcFrame:Hide()
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_SSOCK_MAP", "", "WHISPER", UnitName("player"))
+            local dSS5 = AP:CollectHeroStatsBreakdown({ diff = 0 })
+            assert(dSS5.slotSockets.gemCount == 0 and dSS5.slotSockets.metaGem == nil,
+                "40.13h12: Empty ASMSG_SSOCK_MAP must clear all slot socket gems!")
+
+            -- Reset SlotSockets state cleanly so later suites see default clean state
+            AP.statsCalc.slotSockets.loaded = false
+            AP.statsCalc.slotSockets.map = {}
+            AP.statsCalc.slotSockets.rawMap = ""
+            AP.statsCalc.slotSockets.meta = { has = false, r = 0, y = 0, b = 0, met = false }
+            AP.statsCalc.slotSockets.rawMeta = ""
+            tip.NumLines, tip.SetInventoryItem, tip.SetHyperlink = prevNumL, prevSetInv, prevSetHyp
+            _G.serverData, _G.Custom_SlotEnchant, _G.PearkProgress, _G.GetItemInfo, _G.GetInventoryItemLink, _G.GetItemGem = oSDh, oSEh, oPKh, oGIIh, oGILh, oGIGh
+        end
+
+        -- 40.14: Unlearned Recipe Auction Scanning & Safe Auto-Buy (PrimeAH + Classic safety guards + UI + /ap aucrecipes)
+        do
+            local oGNSL, oGSLI, oGIIr, oGMon, oSAMr, oPFA = _G.GetNumSkillLines, _G.GetSkillLineInfo, _G.GetItemInfo, _G.GetMoney, _G.SendAddonMessage, _G.PrimeAuctionHouseFrame
+            local oPAH = _G.PrimeAH
+            local prevRecSet, prevNewSet, prevForgeSet = AP:GetSetting("aucBuyRecipes"), AP:GetSetting("aucBuyNew"), AP:GetSetting("aucBuyForge")
+            local prevMaxP, prevGps, prevRes = AP:GetSetting("aucMaxPriceGold"), AP:GetSetting("aucMaxPerStatGold"), AP:GetSetting("aucReserveGold")
+
+            -- Player has Tailoring (350) and Alchemy (450); Blacksmithing tested dynamically (starts nil, then 291, then 300)
+            local bsSkill = nil
+            local curHeroLvl = 80
+            local oULr = _G.UnitLevel
+            _G.UnitLevel = function() return curHeroLvl end
+            _G.GetNumSkillLines = function() return bsSkill and 4 or 3 end
+            _G.GetSkillLineInfo = function(i)
+                if i == 1 then return "Профессии", 1 end
+                if i == 2 then return "Портняжное дело", nil, nil, 350, 0, 0, 450 end
+                if i == 3 then return "Алхимия", nil, nil, 450, 0, 0, 450 end
+                if i == 4 and bsSkill then return "Кузнечное дело", nil, nil, bsSkill, 0, 0, 375 end
+            end
+            local profs = AP:GetPlayerProfessions()
+            assert(profs.count == 2 and profs.bySub[2] and profs.bySub[2].rank == 350 and profs.bySub[6] and profs.bySub[6].rank == 450,
+                "40.14a: GetPlayerProfessions must detect Tailoring(350) and Alchemy(450)! count=" .. tostring(profs.count))
+
+            -- Mock recipe items (24309 Tailoring 375 too high, 12830 Blacksmithing 300 Heartseeker, 40001 Alchemy 400 ok, 40002 known, 40003 BS 400, 40004 uncached, 40005 expensive, 40006 req char lvl 75)
+            local recMeta = {
+                [12830] = { "Чертеж: пронзатель сердец", "|cff0070dd|Hitem:12830:0:0:0:0:0:0:0:80|h[Чертеж: пронзатель сердец]|h|r", 3, 63, 0, "Рецепты", "Кузнечное дело" },
+                [24309] = { "Выкройка: штаны Белого целителя", "|cffa335ee|Hitem:24309:0:0:0:0:0:0:0:80|h[Выкройка: штаны Белого целителя]|h|r", 4, 70, 0, "Рецепты", "Портняжное дело" },
+                [40001] = { "Рецепт: настой теста", "|cff0070dd|Hitem:40001:0:0:0:0:0:0:0:80|h[Рецепт: настой теста]|h|r", 3, 80, 0, "Рецепты", "Алхимия" },
+                [40002] = { "Рецепт: уже известный эликсир", "|cff1eff00|Hitem:40002:0:0:0:0:0:0:0:80|h[Рецепт: уже известный эликсир]|h|r", 2, 70, 0, "Рецепты", "Алхимия" },
+                [40003] = { "Чертеж: латы кузнеца", "|cff0070dd|Hitem:40003:0:0:0:0:0:0:0:80|h[Чертеж: латы кузнеца]|h|r", 3, 80, 0, "Рецепты", "Кузнечное дело" },
+                [40005] = { "Рецепт: дорогой настой", "|cffa335ee|Hitem:40005:0:0:0:0:0:0:0:80|h[Рецепт: дорогой настой]|h|r", 4, 80, 0, "Рецепты", "Алхимия" },
+                [40006] = { "Рецепт: эликсир 75 уровня", "|cff0070dd|Hitem:40006:0:0:0:0:0:0:0:80|h[Рецепт: эликсир 75 уровня]|h|r", 3, 75, 75, "Рецепты", "Алхимия" },
+            }
+            local rec40001Known = false
+            _G.GetItemInfo = function(q)
+                local id = AP.ExtractItemId(q)
+                if id == 40004 then return nil end
+                local m = id and recMeta[id]
+                if m then return m[1], m[2], m[3], m[4], m[5], m[6], m[7], 1, "", "Interface\\Icons\\INV_Scroll_03" end
+                return oGIIr and oGIIr(q) or nil
+            end
+
+            -- Hook AP_RecipeScanTip tooltips
+            local origCF = _G.CreateFrame
+            local rLines = {}
+            local function SetRecLines(rows)
+                rLines = rows
+                for i = 1, 14 do
+                    local fn = "AP_RecipeScanTipTextLeft" .. i
+                    _G[fn] = _G[fn] or {}
+                    local row = rows[i]
+                    _G[fn].GetText = function() return row and row[1] or nil end
+                    _G[fn].GetTextColor = function()
+                        if not row then return 1, 1, 1 end
+                        return row[2] or 1, row[3] or 1, row[4] or 1
+                    end
+                end
+            end
+            local function WireRecTip(rt)
+                if not rt or rt._ap4014Wired then return end
+                rt._ap4014Wired = true
+                rt.NumLines = function() return #rLines end
+                rt.SetHyperlink = function(_, lnk)
+                    local id = AP.ExtractItemId(lnk)
+                    if id == 12830 then
+                        local lowBS = (not bsSkill) or (bsSkill < 300)
+                        SetRecLines({
+                            { "Чертеж: пронзатель сердец", 0.0, 0.44, 0.87 },
+                            { "Требуется: Кузнечное дело (300)", lowBS and 1.0 or 1.0, lowBS and 0.12 or 1.0, lowBS and 0.12 or 1.0 },
+                            { "Использование: Обучает изготовлению пронзателя сердец.", 0.0, 1.0, 0.0 },
+                            { "Пронзатель сердец", 0.0, 0.44, 0.87 },
+                            { "Становится персональным при получении", 1.0, 1.0, 1.0 },
+                            { "Требуется уровень: 58", 1.0, 1.0, 1.0 },
+                        })
+                    elseif id == 24309 then
+                        SetRecLines({
+                            { "Выкройка: штаны Белого целителя", 0.64, 0.21, 0.93 },
+                            { "Требуется: Портняжное дело (375)", 1.0, 0.12, 0.12 },
+                            { "Использование: Обучает пошиву штанов Белого целителя.", 0.0, 1.0, 0.0 },
+                        })
+                    elseif id == 40001 then
+                        local rows = {
+                            { "Рецепт: настой теста", 0.0, 0.44, 0.87 },
+                            { "Требуется: Алхимия (400)", 1.0, 1.0, 1.0 },
+                            { "Использование: Обучает приготовлению настоя теста.", 0.0, 1.0, 0.0 },
+                        }
+                        if rec40001Known then rows[#rows + 1] = { "Уже известно", 1.0, 0.12, 0.12 } end
+                        SetRecLines(rows)
+                    elseif id == 40002 then
+                        SetRecLines({
+                            { "Рецепт: уже известный эликсир", 0.12, 1.0, 0.0 },
+                            { "Требуется: Алхимия (300)", 1.0, 1.0, 1.0 },
+                            { "Уже известно", 1.0, 0.12, 0.12 },
+                            { "Использование: Обучает приготовлению.", 0.0, 1.0, 0.0 },
+                        })
+                    elseif id == 40003 then
+                        SetRecLines({
+                            { "Чертеж: латы кузнеца", 0.0, 0.44, 0.87 },
+                            { "Требуется: Кузнечное дело (400)", 1.0, 0.12, 0.12 },
+                            { "Использование: Обучает ковке лат.", 0.0, 1.0, 0.0 },
+                        })
+                    elseif id == 40005 then
+                        SetRecLines({
+                            { "Рецепт: дорогой настой", 0.64, 0.21, 0.93 },
+                            { "Требуется: Алхимия (450)", 1.0, 1.0, 1.0 },
+                            { "Использование: Обучает приготовлению дорогого настоя.", 0.0, 1.0, 0.0 },
+                        })
+                    elseif id == 40006 then
+                        local lowLvl = curHeroLvl < 75
+                        SetRecLines({
+                            { "Рецепт: эликсир 75 уровня", 0.0, 0.44, 0.87 },
+                            { "Требуется: Алхимия (350)", 1.0, 1.0, 1.0 },
+                            { "Требуется уровень: 75", 1.0, lowLvl and 0.12 or 1.0, lowLvl and 0.12 or 1.0 },
+                            { "Использование: Обучает приготовлению эликсира.", 0.0, 1.0, 0.0 },
+                        })
+                    else
+                        SetRecLines({})
+                    end
+                end
+            end
+            _G.CreateFrame = function(ft, nm, par, tmpl)
+                local f = origCF(ft, nm, par, tmpl)
+                if nm == "AP_RecipeScanTip" then WireRecTip(f) end
+                return f
+            end
+            if _G.AP_RecipeScanTip then WireRecTip(_G.AP_RecipeScanTip) end
+            AP:InvalidateRecipeKnownCache()
+
+            -- 40.14b: Toggle OFF -> recipes ignored; toggle ON -> ONLY learnable unlearned recipes for player's profs & skill/level included!
+            AP:SetSetting("aucBuyRecipes", false)
+            assert(AP:BuildAuctionCandidate(40001, 0, 500000, 1, false, "Настой", 3, { class = 9 }) == nil,
+                "40.14b1: With aucBuyRecipes=false, recipe must NOT be returned!")
+            AP:SetSetting("aucBuyRecipes", true)
+            assert(AP:BuildAuctionCandidate(24309, 0, 500000, 1, false, "Выкройка", 4, { class = 9 }) == nil,
+                "40.14b2: Unlearnable recipe (Tailoring 375 > player 350) MUST be excluded!")
+            -- Exact user repro: Blacksmithing 291/375 cannot learn Heartseeker (300); at 300/375 it IS learnable (even if crafted preview says BoP!)
+            bsSkill = 291
+            AP:InvalidateRecipeKnownCache()
+            assert(AP:BuildAuctionCandidate(12830, 0, 200000, 1, false, "Чертеж: пронзатель сердец", 3, { class = 9 }) == nil,
+                "40.14b2b: Blacksmithing 300 recipe must NOT be offered/bought at skill 291!")
+            bsSkill = 300
+            AP:InvalidateRecipeKnownCache()
+            local cHeart = AP:BuildAuctionCandidate(12830, 0, 200000, 1, false, "Чертеж: пронзатель сердец", 3, { class = 9 })
+            assert(cHeart and cHeart.isRecipe and cHeart.recipeProfSub == 4 and cHeart.recipeReqSkill == 300 and cHeart.recipeSkillLow == false,
+                "40.14b2c: At skill 300, Heartseeker recipe MUST be learnable even when crafted item preview is BoP!")
+            bsSkill = nil
+            AP:InvalidateRecipeKnownCache()
+            -- Character level guard: recipe req lvl 75 at hero lvl 60 -> excluded; at lvl 80 -> included
+            curHeroLvl = 60
+            AP:InvalidateRecipeKnownCache()
+            assert(AP:BuildAuctionCandidate(40006, 0, 100000, 1, false, "Эликсир 75", 3, { class = 9 }) == nil,
+                "40.14b2d: Recipe requiring char level 75 must be excluded for level 60 player!")
+            curHeroLvl = 80
+            AP:InvalidateRecipeKnownCache()
+            local cAlch = AP:BuildAuctionCandidate(40001, 0, 300000, 1, false, "Настой", 3, { class = 9 })
+            assert(cAlch and cAlch.isRecipe and cAlch.recipeProfSub == 6 and cAlch.recipeSkillLow == false,
+                "40.14b3: Unlearned Alchemy 400 recipe must be included with recipeSkillLow=false!")
+            assert(AP:BuildAuctionCandidate(40002, 0, 100000, 1, false, "Известный", 2, { class = 9 }) == nil,
+                "40.14b4: Already known recipe ('Уже известно') must be excluded!")
+            assert(AP:BuildAuctionCandidate(40003, 0, 100000, 1, false, "Кузнец", 3, { class = 9 }) == nil,
+                "40.14b5: Recipe for profession player does NOT have (Blacksmithing) must be excluded!")
+            local cUnc = AP:BuildAuctionCandidate(40004, 0, 100000, 1, false, "Некэш рец.", 2, { class = 9 })
+            assert(cUnc and cUnc.isRecipe and cUnc.uncachedMeta == true,
+                "40.14b6: Uncached recipe must be flagged uncachedMeta=true!")
+
+            -- 40.14c: EvaluateAuctionAutoBuy safety checks (ignores maxPerStatCopper, enforces maxPrice/reserve/uncached/known/skill_low/level_low)
+            local evOpts = {
+                maxPriceCopper = 100 * 10000, -- 100g max
+                maxPerStatCopper = 5 * 10000, -- 5g/stat active for gear -> must NOT block recipes!
+                reserveCopper = 500 * 10000,  -- 500g reserve
+                buyNew = false, buyForge = false, buyRecipes = true, skipOwned = true,
+                money = 2000 * 10000,
+            }
+            local okAl, codeAl = AP:EvaluateAuctionAutoBuy(cAlch, evOpts)
+            assert(okAl == true and codeAl == "ok", "40.14c1: Cheap unlearned recipe must pass even with maxPerStatCopper set! got=" .. tostring(codeAl))
+            local okUnc, codeUnc = AP:EvaluateAuctionAutoBuy(cUnc, evOpts)
+            assert(okUnc == false and codeUnc == "uncached", "40.14c2: Uncached recipe must NEVER be auto-bought! got=" .. tostring(codeUnc))
+            local cExp = AP:BuildAuctionCandidate(40005, 0, 300 * 10000, 1, false, "Дорогой", 4, { class = 9 })
+            local okExp, codeExp = AP:EvaluateAuctionAutoBuy(cExp, evOpts)
+            assert(okExp == false and codeExp == "over_max_price", "40.14c3: Recipe over maxPriceGold must be blocked! got=" .. tostring(codeExp))
+            -- Direct defense-in-depth: stale candidate with low skill or low char level MUST be blocked by EvaluateAuctionAutoBuy!
+            local okSkLow, codeSkLow = AP:EvaluateAuctionAutoBuy({ itemId = 12830, isRecipe = true, buyout = 50000, recipeProfSub = 4, recipeReqSkill = 300, recipeMySkill = 291, recipeSkillLow = true }, evOpts)
+            assert(okSkLow == false and codeSkLow == "skill_low", "40.14c3b: EvaluateAuctionAutoBuy must block recipeSkillLow! got=" .. tostring(codeSkLow))
+            local okLvLow, codeLvLow = AP:EvaluateAuctionAutoBuy({ itemId = 40006, isRecipe = true, buyout = 50000, recipeProfSub = 6, recipeReqSkill = 350, recipeReqLevel = 75, recipeLevelLow = true }, evOpts)
+            assert(okLvLow == false and codeLvLow == "level_low", "40.14c3c: EvaluateAuctionAutoBuy must block recipeLevelLow! got=" .. tostring(codeLvLow))
+            -- If recipe becomes known mid-session, EvaluateAuctionAutoBuy must block it immediately!
+            rec40001Known = true
+            AP:InvalidateRecipeKnownCache()
+            local okKn, codeKn = AP:EvaluateAuctionAutoBuy(cAlch, evOpts)
+            assert(okKn == false and codeKn == "known_recipe", "40.14c4: Newly learned recipe must immediately return known_recipe! got=" .. tostring(codeKn))
+            rec40001Known = false
+            AP:InvalidateRecipeKnownCache()
+
+            -- 40.14d: End-to-end PrimeAH Recipe-only scan + 2-step verified auto-buy + /ap aucrecipes
+            local sentAH = {}
+            _G.SendAddonMessage = function(p, m)
+                if type(p) == "string" and p:find("^ACMSG_AH_") then sentAH[#sentAH + 1] = { p = p, m = m } end
+            end
+            _G.GetMoney = function() return 2000 * 10000 end
+            _G.PrimeAuctionHouseFrame = CreateFrame("Frame", "PrimeAuctionHouseFrame_4014")
+            _G.PrimeAuctionHouseFrame:Show()
+            _G.PrimeAH = { frame = _G.PrimeAuctionHouseFrame, serverOk = true, panels = {} }
+            AP:SetSetting("aucBuyNew", false)
+            AP:SetSetting("aucBuyForge", false)
+            AP:SetSetting("aucBuyRecipes", true)
+            AP:SetSetting("aucMaxPriceGold", 100)
+            AP:SetSetting("aucMaxPerStatGold", 5)
+            AP:SetSetting("aucReserveGold", 500)
+            AP:ResetAuctionSession()
+
+            assert(AP:StartAuctionScan() == true, "40.14d1: Recipe-only StartAuctionScan must start cleanly!")
+            _G._TIME = _G._TIME + 1.0
+            for _, fr in ipairs(_G._FRAMES or {}) do
+                if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.5) end
+            end
+            assert(#sentAH == 1 and sentAH[1].p == "ACMSG_AH_SEARCH" and sentAH[1].m:find("126\t0\t9:", 1, true),
+                "40.14d2: Recipe-only scan must send 1 search pass with qmask=126 and class 9 prof filter! got=" .. tostring(sentAH[1] and sentAH[1].m))
+            local seqS = AP.aucEngine.curSeq
+            -- Server returns 1 unlearned Alchemy recipe (30g), 1 already-known recipe (10g), 1 expensive recipe (300g)
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seqS .. "\t40001\t0\t300000\t1\t0\t3\t0\t80\t9\t0\tРецепт: настой теста", "WHISPER", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seqS .. "\t40002\t0\t100000\t1\t0\t2\t0\t70\t9\t0\tРецепт: уже известный эликсир", "WHISPER", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SR", seqS .. "\t40005\t0\t3000000\t1\t0\t4\t0\t80\t9\t0\tРецепт: дорогой настой", "WHISPER", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_SE", seqS .. "\t3\t3\tok", "WHISPER", UnitName("player"))
+            local eligR, _, _, recCnt = AP:GetAuctionAutoBuyPreview()
+            assert(#eligR == 1 and recCnt == 1 and eligR[1].itemId == 40001,
+                "40.14d3: Auto-buy preview must select ONLY 40001 (30g unlearned)! got=" .. tostring(#eligR))
+
+            sentAH = {}
+            assert(AP:StartAuctionAutoBuy() == true, "40.14d4: StartAuctionAutoBuy for recipe must start!")
+            _G._TIME = _G._TIME + 1.0
+            for _, fr in ipairs(_G._FRAMES or {}) do
+                if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.5) end
+            end
+            assert(#sentAH == 1 and sentAH[1].p == "ACMSG_AH_ITEMS", "40.14d5: Must fetch live lots via ACMSG_AH_ITEMS before buying recipe!")
+            local seqI = AP.aucEngine.curSeq
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IT", seqI .. "\t77001\t1\t300000\t300000\t300000\t4\t0\t0\t0\t0", "WHISPER", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IE", seqI .. "\t1\tok", "WHISPER", UnitName("player"))
+            _G._TIME = _G._TIME + 1.0
+            for _, fr in ipairs(_G._FRAMES or {}) do
+                if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.5) end
+            end
+            assert(#sentAH == 2 and sentAH[2].p == "ACMSG_AH_BID" and sentAH[2].m == "77001\t300000",
+                "40.14d6: Must send ACMSG_AH_BID for verified 30g recipe lot 77001! got=" .. tostring(sentAH[2] and sentAH[2].m))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_R", "BID\t1\tok", "WHISPER", UnitName("player"))
+            assert(AP.aucEngine.boughtCount == 1 and AP.aucEngine.sessionBought["recipe:40001"] == true,
+                "40.14d7: Purchased recipe must increment boughtCount and record recipe:40001 in sessionBought!")
+
+            -- Slash command /ap aucrecipes toggle
+            SlashCmdList["ATTUNEPARSER"]("aucrecipes off")
+            assert(AP:GetSetting("aucBuyRecipes") == false, "40.14d8: /ap aucrecipes off must disable aucBuyRecipes!")
+            SlashCmdList["ATTUNEPARSER"]("aucrecipes on")
+            assert(AP:GetSetting("aucBuyRecipes") == true, "40.14d9: /ap aucrecipes on must enable aucBuyRecipes!")
+
+            -- Cleanup 40.14
+            _G.CreateFrame = origCF
+            AP:StopAuctionEngine("cleanup", true)
+            AP:ResetAuctionSession()
+            _G.PrimeAuctionHouseFrame:Hide()
+            _G.PrimeAuctionHouseFrame, _G.PrimeAH = oPFA, oPAH
+            _G.UnitLevel = oULr
+            _G.GetNumSkillLines, _G.GetSkillLineInfo, _G.GetItemInfo, _G.GetMoney, _G.SendAddonMessage = oGNSL, oGSLI, oGIIr, oGMon, oSAMr
+            AP:SetSetting("aucBuyRecipes", prevRecSet)
+            AP:SetSetting("aucBuyNew", prevNewSet)
+            AP:SetSetting("aucBuyForge", prevForgeSet)
+            AP:SetSetting("aucMaxPriceGold", prevMaxP)
+            AP:SetSetting("aucMaxPerStatGold", prevGps)
+            AP:SetSetting("aucReserveGold", prevRes)
+            AP:InvalidateRecipeKnownCache()
+        end
+
+        -- 40.15: Non-Full-Titan duplicate buying (hover '-' -> 'Дубль' button + 'До Титана' opt-in auto-buy + /ap auctitan)
+        do
+            local prevTitan = AP:GetSetting("aucBuyToTitan")
+            local prevMaxP, prevRes = AP:GetSetting("aucMaxPriceGold"), AP:GetSetting("aucReserveGold")
+            local oPFA2, oPAH2, oSAM2, oGM2 = _G.PrimeAuctionHouseFrame, _G.PrimeAH, _G.SendAddonMessage, _G.GetMoney
+
+            -- Non-Full-Titan [Пров.] item (doneTier=0 Ordinary 20%, remainStats=92 up to Titan 90%, buyout=199g)
+            local nonTitanIt = {
+                itemId = 37111, name = "Набедренники озверения", quality = 3, ilvl = 130,
+                link = "item:37111:0:0:0:0:0:0:0", randProp = 0, sfx = 0, dedupKey = "37111",
+                isNew = false, isCompleted = false, doneTier = 0, doneTierName = "Обычный", curPct = 20,
+                lotTier = nil, lotTierName = "Ковка (Обычный)", needsForgeCheck = true,
+                gainNowPct = 0, gainNowStats = 0, remainStats = 92, coreStatsSum = 132,
+                buyout = 199 * 10000, own = false, commodity = false, isBlacklisted = false, ownedWhere = nil,
+            }
+            local fullTitanIt = {
+                itemId = 37112, name = "Фул Титан вещь", quality = 4, ilvl = 200,
+                dedupKey = "37112", isNew = false, isCompleted = true, doneTier = 3, curPct = 90,
+                needsForgeCheck = true, gainNowPct = 0, gainNowStats = 0, remainStats = 0, buyout = 10 * 10000,
+            }
+
+            -- 40.15a: Default aucBuyToTitan=false keeps unverified_forge protection in batch Auto-Buy
+            local optsOff = { maxPriceCopper = 250 * 10000, reserveCopper = 500 * 10000, buyNew = true, buyForge = true, buyToTitan = false, skipOwned = true, money = 2000 * 10000 }
+            local okOff, codeOff = AP:EvaluateAuctionAutoBuy(nonTitanIt, optsOff)
+            assert(okOff == false and codeOff == "unverified_forge", "40.15a1: Default aucBuyToTitan=false must keep unverified_forge block! got=" .. tostring(codeOff))
+
+            -- 40.15b: With aucBuyToTitan=true, non-Full-Titan item passes, Full Titan & over-price still blocked
+            local optsOn = { maxPriceCopper = 250 * 10000, reserveCopper = 500 * 10000, buyNew = true, buyForge = true, buyToTitan = true, skipOwned = true, money = 2000 * 10000 }
+            local okOn, codeOn = AP:EvaluateAuctionAutoBuy(nonTitanIt, optsOn)
+            assert(okOn == true and codeOn == "ok", "40.15b1: aucBuyToTitan=true must allow buying non-Full-Titan item! got=" .. tostring(codeOn))
+            local okFull, codeFull = AP:EvaluateAuctionAutoBuy(fullTitanIt, optsOn)
+            assert(okFull == false and codeFull == "done", "40.15b2: Full Titan item (isCompleted=true) must NEVER be bought even with aucBuyToTitan=true!")
+            local optsCheapCap = { maxPriceCopper = 100 * 10000, reserveCopper = 500 * 10000, buyToTitan = true, money = 2000 * 10000 }
+            local okCap, codeCap = AP:EvaluateAuctionAutoBuy(nonTitanIt, optsCheapCap)
+            assert(okCap == false and codeCap == "over_max_price", "40.15b3: aucBuyToTitan must strictly obey maxPriceGold!")
+
+            -- 40.15c: UI hover on '-' button turns it into 'Дубль', clicking buys 1 verified copy (with price-spike check!)
+            _G.PrimeAuctionHouseFrame = CreateFrame("Frame", "PrimeAuctionHouseFrame_4015")
+            _G.PrimeAuctionHouseFrame:Show()
+            _G.PrimeAH = { frame = _G.PrimeAuctionHouseFrame, serverOk = true, panels = {} }
+            _G.GetMoney = function() return 2000 * 10000 end
+            local sent4015 = {}
+            _G.SendAddonMessage = function(p, m)
+                if type(p) == "string" and p:find("^ACMSG_AH_") then sent4015[#sent4015 + 1] = { p = p, m = m } end
+            end
+            AP:SetSetting("aucBuyToTitan", false)
+            AP:SetSetting("aucFrameOpen", true)
+            AP:ResetAuctionSession()
+            AP.aucEngine.hasScan = true
+            AP.aucEngine.scanResults = { nonTitanIt }
+            local origGetActive = AP.GetActiveAuctionCandidates
+            AP.GetActiveAuctionCandidates = function() return { nonTitanIt } end
+            AP:RefreshAuctionHelper()
+            AP.GetActiveAuctionCandidates = origGetActive
+            local af = _G.AP_AuctionFrame
+            assert(af and af.chkTitan and af.rows and af.rows[1] and af.rows[1].buyBtn, "40.15c1: AP_AuctionFrame must render chkTitan and row 1 buyBtn!")
+            local r1 = af.rows[1]
+            assert(r1._isDupDash == true and (r1.buyBtn._enabled ~= false) and r1.buyBtn.label:GetText():find("-", 1, true),
+                "40.15c2: Unverified non-Full-Titan row must show enabled '-' dup-dash button!")
+            r1.buyBtn._scripts.OnEnter(r1.buyBtn)
+            assert(r1.buyBtn.label:GetText():find("Дубль", 1, true),
+                "40.15c3: Hovering '-' button must reveal 'Дубль'! got=" .. tostring(r1.buyBtn.label:GetText()))
+            r1.buyBtn._scripts.OnLeave(r1.buyBtn)
+            assert(r1.buyBtn.label:GetText():find("-", 1, true), "40.15c4: Leaving '-' button must restore '-'!")
+
+            -- Click 'Дубль' -> sends ACMSG_AH_ITEMS -> live lot at 199g passes -> sends ACMSG_AH_BID -> completes!
+            r1.buyBtn._scripts.OnClick(r1.buyBtn)
+            _G._TIME = _G._TIME + 1.0
+            for _, fr in ipairs(_G._FRAMES or {}) do
+                if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.5) end
+            end
+            assert(#sent4015 == 1 and sent4015[1].p == "ACMSG_AH_ITEMS", "40.15c5: Clicking '-' / 'Дубль' must fetch live lots via ACMSG_AH_ITEMS!")
+            local sq = AP.aucEngine.curSeq
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IT", sq .. "\t88001\t1\t1990000\t1990000\t1990000\t4\t0\t0\t0\t0", "WHISPER", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IE", sq .. "\t1\tok", "WHISPER", UnitName("player"))
+            _G._TIME = _G._TIME + 1.0
+            for _, fr in ipairs(_G._FRAMES or {}) do
+                if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.5) end
+            end
+            assert(#sent4015 == 2 and sent4015[2].p == "ACMSG_AH_BID" and sent4015[2].m == "88001\t1990000",
+                "40.15c6: Verified duplicate buy must send ACMSG_AH_BID for 88001 at 199g!")
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_R", "BID\t1\tok", "WHISPER", UnitName("player"))
+            assert(AP.aucEngine.boughtCount == 1, "40.15c7: Duplicate buy must succeed and increment boughtCount!")
+
+            -- Slash command /ap auctitan
+            SlashCmdList["ATTUNEPARSER"]("auctitan on")
+            assert(AP:GetSetting("aucBuyToTitan") == true, "40.15d1: /ap auctitan on must enable aucBuyToTitan!")
+            SlashCmdList["ATTUNEPARSER"]("auctitan off")
+            assert(AP:GetSetting("aucBuyToTitan") == false, "40.15d2: /ap auctitan off must disable aucBuyToTitan!")
+
+            -- Cleanup 40.15
+            AP:StopAuctionEngine("cleanup", true)
+            AP:ResetAuctionSession()
+            AP.aucEngine.hasScan = false
+            AP.aucEngine.scanResults = nil
+            _G.PrimeAuctionHouseFrame:Hide()
+            _G.PrimeAuctionHouseFrame, _G.PrimeAH, _G.SendAddonMessage, _G.GetMoney = oPFA2, oPAH2, oSAM2, oGM2
+            AP:SetSetting("aucBuyToTitan", prevTitan)
+            AP:SetSetting("aucMaxPriceGold", prevMaxP)
+            AP:SetSetting("aucReserveGold", prevRes)
+        end
+
+        -- 40.16: DK Sigil RELIC_CLASS[10] + allowCls=-1 stub filtering (server status, color-stripped tooltip, stale aCache & Explorer)
+        do
+            local oUC, oGII, oCAIS = _G.UnitClass, _G.GetItemInfo, _G.CustomAttuneItemStatus
+            local oTip = _G.AttuneParserScanTip
+            local oSetHL = oTip and oTip.SetHyperlink
+            local oNumL = oTip and oTip.NumLines
+            local oClearL = oTip and oTip.ClearLines
+            local curCls = "DRUID"
+            _G.UnitClass = function() return curCls, curCls end
+            AP:InvalidateCaches(false)
+
+            -- 40.16a: DK Sigils (50459 Печать повешенного, 50462 Печать костяного грифона, sub=10, inv=28, allowCls=32767)
+            for _, testCls in ipairs({ "DRUID", "PALADIN", "WARRIOR", "MAGE", "SHAMAN", "PRIEST" }) do
+                curCls = testCls
+                AP:InvalidateCaches(false)
+                local u1, a1, r1 = AP:CanHeroAbsorb(50459)
+                local u2, a2, r2 = AP:CanHeroAbsorb(50462)
+                assert(u1 == false and a1 == true and r1 == "relic",
+                    "40.16a1: DK Sigil 50459 must be rejected as relic for " .. testCls .. "! got=" .. tostring(u1) .. "," .. tostring(r1))
+                assert(u2 == false and a2 == true and r2 == "relic",
+                    "40.16a2: DK Sigil 50462 must be rejected as relic for " .. testCls .. "! got=" .. tostring(u2) .. "," .. tostring(r2))
+            end
+            curCls = "DEATHKNIGHT"
+            AP:InvalidateCaches(false)
+            local uDK1 = AP:CanHeroAbsorb(50459)
+            local uDK2 = AP:CanHeroAbsorb(50462)
+            assert(uDK1 == true and uDK2 == true, "40.16a3: DK Sigils 50459/50462 must remain usable for DEATHKNIGHT!")
+
+            -- 40.16b: Warrior T10 stub (51219, allowCls=-1, cls=4, sub=4, inv=5) WITH pre-existing poisoned 0-stat SV entry
+            curCls = "PALADIN"
+            AttuneParserDB = AttuneParserDB or {}
+            AttuneParserDB.itemStats = AttuneParserDB.itemStats or {}
+            AttuneParserDB.itemClassMask = AttuneParserDB.itemClassMask or {}
+            local prevSV51219 = AttuneParserDB.itemStats[51219]
+            local prevCM51219 = AttuneParserDB.itemClassMask[51219]
+            AttuneParserDB.itemStats[51219] = { name = "Освященная кираса имирьярского повелителя", q = 4, ilvl = 264, inv = 5, eqLoc = "INVTYPE_CHEST", coreSum = 0, stats = {}, allowCls = -1 }
+            AttuneParserDB.itemClassMask[51219] = nil
+            AP:InvalidateCaches(false)
+
+            -- Case 1: Uncached (GetItemInfo returns nil) -> must NOT freeze stale usable=true in absorbCache!
+            local mockCached = false
+            _G.GetItemInfo = function(arg)
+                local id = AP.ExtractItemId(arg)
+                if id == 51219 and mockCached then
+                    return "Освященная кираса имирьярского повелителя", "|cffa335ee|Hitem:51219:0:0:0:0:0:0:0:80|h[Освященная кираса имирьярского повелителя]|h|r", 4, 264, 80, "Доспехи", "Латы", 1, "INVTYPE_CHEST", "Interface\\Icons\\INV_Chest_Plate_26"
+                end
+                if id == 51219 then return nil end
+                return oGII(arg)
+            end
+            _G.CustomAttuneItemStatus = function(eid)
+                if eid == 51219 then return 0, true, 0, true end
+                return oCAIS and oCAIS(eid) or 0, false, 0, true
+            end
+            local uUnc = AP:CanHeroAbsorb(51219)
+            assert(uUnc == true, "40.16b1: Uncached stub 51219 returns optimistic true before WDB load")
+            assert(AP._mem.absorbCache()[51219] == nil,
+                "40.16b2: Uncached allowCls=-1 stub MUST NOT freeze usable=true in absorbCache!")
+
+            -- Case 2: Now cached -> CanHeroAbsorb(51219) WITH link=nil MUST invoke CustomAttuneItemStatus and reject Paladin!
+            mockCached = true
+            local uPalSrv, accPalSrv, rsnPalSrv = AP:CanHeroAbsorb(51219)
+            assert(uPalSrv == false and accPalSrv == true and rsnPalSrv == "class",
+                "40.16b3: Cached stub 51219 with statsKnown=true & allowCls=-1 must still check CustomAttuneItemStatus! got=" .. tostring(uPalSrv) .. "," .. tostring(rsnPalSrv))
+
+            -- Case 3: Standalone/offline (CustomAttuneItemStatus == nil) -> color-coded tooltip '|cffff2020Классы: Воин|r' parses allowCls=1 & persists itemClassMask!
+            _G.CustomAttuneItemStatus = nil
+            AttuneParserDB.itemClassMask[51219] = nil
+            AP:InvalidateCaches(false)
+            local fakeLines = {
+                "Освященная кираса имирьярского повелителя",
+                "Становится персональным при получении",
+                "|cffff2020Классы: Воин|r",
+                "Уровень предмета: 264",
+            }
+            if oTip then
+                oTip.ClearLines = function(self) self._fakeN = 0 end
+                oTip.SetHyperlink = function(self, lk)
+                    if tostring(lk or ""):find("51219", 1, true) then
+                        self._fakeN = #fakeLines
+                        for idx, line in ipairs(fakeLines) do
+                            local fn = "AttuneParserScanTipTextLeft" .. idx
+                            if not _G[fn] then _G[fn] = self:CreateFontString(fn, "OVERLAY", "GameFontNormal") end
+                            _G[fn]:SetText(line)
+                        end
+                    else
+                        self._fakeN = 0
+                    end
+                end
+                oTip.NumLines = function(self) return self._fakeN or 0 end
+            end
+            local uPalTip, accPalTip, rsnPalTip = AP:CanHeroAbsorb(51219)
+            assert(uPalTip == false and accPalTip == true and rsnPalTip == "class",
+                "40.16b4: Color-coded tooltip '|cffff2020Классы: Воин|r' must reject PALADIN offline! got=" .. tostring(uPalTip) .. "," .. tostring(rsnPalTip))
+            assert(AttuneParserDB.itemClassMask[51219] == 1,
+                "40.16b5: Parsed Warrior class mask (1) must persist in AttuneParserDB.itemClassMask[51219]! got=" .. tostring(AttuneParserDB.itemClassMask[51219]))
+
+            -- Case 4: Next login (GetItemInfo == nil again) -> persisted itemClassMask[51219]=1 rejects PALADIN instantly, accepts WARRIOR!
+            mockCached = false
+            AP:InvalidateCaches(false)
+            local uPalCold = AP:CanHeroAbsorb(51219)
+            assert(uPalCold == false, "40.16b6: Persisted itemClassMask[51219]=1 must reject PALADIN even before GetItemInfo caches!")
+            curCls = "WARRIOR"
+            AP:InvalidateCaches(false)
+            local uWarCold = AP:CanHeroAbsorb(51219)
+            assert(uWarCold == true, "40.16b7: Warrior T10 51219 must remain usable for WARRIOR!")
+
+            -- 40.16c: ICC ZoneAnalysis for DRUID and PALADIN excludes DK Sigils (50459, 50462) and Warrior T10 (51219)
+            curCls = "DRUID"
+            AP:InvalidateCaches(false)
+            local zaDruid = AP:GetZoneAnalysis(4812, { scope = "hero" })
+            assert(zaDruid and zaDruid.totalPool and zaDruid.totalPool > 0, "40.16c1: ICC ZoneAnalysis for DRUID must succeed")
+            -- Standalone Explorer check (if no TalorianTP): OpenInstanceItems(4812) must not list 50459 or 50462
+            if not _G.TalorianTP then
+                AP:OpenInstanceItems(4812)
+                local ifr = _G.AP_InstanceExplorerFrame
+                if ifr and ifr:IsShown() and ifr.itemRows then
+                    for _, row in ipairs(ifr.itemRows) do
+                        if row:IsShown() and row.itemData then
+                            assert(row.itemData.id ~= 50459 and row.itemData.id ~= 50462,
+                                "40.16c2: Standalone ICC Explorer for DRUID must NOT show DK Sigil #" .. tostring(row.itemData.id))
+                        end
+                    end
+                    ifr:Hide()
+                end
+            end
+
+            -- Restore 40.16 mocks
+            if oTip then
+                oTip.SetHyperlink = oSetHL
+                oTip.NumLines = oNumL
+                oTip.ClearLines = oClearL
+            end
+            AttuneParserDB.itemStats[51219] = prevSV51219
+            AttuneParserDB.itemClassMask[51219] = prevCM51219
+            _G.UnitClass, _G.GetItemInfo, _G.CustomAttuneItemStatus = oUC, oGII, oCAIS
+            AP:InvalidateCaches(false)
+        end
+
+        -- 40.17: ItemBank Auto-Put completeness (BoE & green/blue independent of AutoSwap) + fast startup/pacing + Valdris take guard
+        do
+            local oGNS, oGIL, oGIIp, oGInf, oCAISp, oSAMp, oGAS = _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetItemInfo, _G.GetContainerItemInfo, _G.CustomAttuneItemStatus, _G.SendAddonMessage, AP.GetAutoSwapSummary
+            local oWarm = AP.serverSync._ibWarmCache
+            local oIB = _G.PRIME_ItemBank
+            local prevPutOn, prevPutMode = AP:GetSetting("ibAutoPut"), AP:GetSetting("ibAutoPutMode")
+            local ibPut = AP.serverSync.ibPut
+
+            -- Mock AutoSwap with boeAllowed=false & qualMask=16 (Epic only) -> Auto-Put MUST still deposit BoE Green & Blue items!
+            AP.GetAutoSwapSummary = function() return { on = true, boeAllowed = false, qualMask = 16 } end
+            _G.PRIME_ItemBank = { items = {}, cap = 200 }
+            local warmCalls = 0
+            AP.serverSync._ibWarmCache = function() warmCalls = warmCalls + 1 end
+            local bag4017 = {
+                [0] = {
+                    [1] = "|cffffffff|Hitem:6948:0:0:0:0:0:0:0|h[Камень возвращения]|h|r", -- Hearthstone (equipLoc="")
+                    [2] = "|cff1eff00|Hitem:77101:0:0:0:0:0:0:0|h[Зеленый BoE шлем]|h|r",   -- Green BoE unabsorbed!
+                    [3] = "|cff0070dd|Hitem:77102:0:0:0:0:0:0:0|h[Синий BoE пояс]|h|r",    -- Blue BoE unabsorbed!
+                },
+            }
+            _G.GetContainerNumSlots = function(b) return (b == 0) and 4 or 0 end
+            _G.GetContainerItemLink = function(b, s) return bag4017[b] and bag4017[b][s] end
+            _G.GetContainerItemInfo = function(b, s) if bag4017[b] and bag4017[b][s] then return "ic", 1, false end end
+            _G.GetItemInfo = function(arg)
+                local id = AP.ExtractItemId(arg)
+                if id == 6948 then return "Камень возвращения", bag4017[0][1], 1, 1, 0, "Разное", "Разное", 1, "", "ic_hs" end
+                if id == 77101 then return "Зеленый BoE шлем", bag4017[0][2], 2, 120, 68, "Доспехи", "Латы", 1, "INVTYPE_HEAD", "ic_h" end
+                if id == 77102 then return "Синий BoE пояс", bag4017[0][3], 3, 150, 74, "Доспехи", "Латы", 1, "INVTYPE_WAIST", "ic_w" end
+                return oGIIp and oGIIp(arg) or nil
+            end
+            _G.CustomAttuneItemStatus = function(eid)
+                if eid == 77101 or eid == 77102 then return false, false, 0, true end
+                return false, false, nil, false
+            end
+            local sentPut = {}
+            _G.SendAddonMessage = function(p, m)
+                if p == "ACMSG_IB_PUT" then sentPut[#sentPut + 1] = m end
+            end
+
+            ibPut.failUntil = {}
+            ibPut.failStrikes = {}
+            ibPut.inFlightKey = nil
+            ibPut.manualPauseUntil = 0
+            ibPut.fullUntil = 0
+            ibPut.cooldownUntil = 0
+            ibPut.lastTryAt = 0
+            ibPut.minInterval = 0.26
+            AP._lastAddonWhispAt = 0
+            AP:SetSetting("ibAutoPutMode", "unabsorbed")
+            AP:SetItemBankAutoPut(true)
+
+            -- 40.17a: Green BoE (77101) & Blue BoE (77102) MUST both transfer even with boeAllowed=false & qualMask=16!
+            _G._TIME = _G._TIME + 5.0
+            local ok1, r1, c1 = AP:RunItemBankAutoPut(false)
+            assert(ok1 == true and r1 == "put" and c1.eid == 77101 and sentPut[1] == "255:24",
+                "40.17a1: Green BoE unabsorbed item must put even when AutoSwap boeAllowed=false & qualMask=16! got=" .. tostring(ok1) .. "," .. tostring(r1))
+            assert(warmCalls == 0, "40.17b1: Hearthstone (name~=nil, equipLoc=='') MUST NOT trigger WarmItemCache! calls=" .. tostring(warmCalls))
+
+            -- 40.17c: Safe 260ms server anti-flood spacing (rejects <0.26s, succeeds at >=0.28s) + shared AP._lastAddonWhispAt!
+            bag4017[0][2] = nil
+            _G._FireEvent("BAG_UPDATE", 0)
+            assert(ibPut.inFlightKey == nil and (ibPut.scheduledAt - _G._TIME) <= 0.30,
+                "40.17c1: Emptying in-flight bag slot must schedule next put cleanly within <=0.30s! got=" .. tostring((ibPut.scheduledAt or 0) - _G._TIME))
+            _G._TIME = _G._TIME + 0.10
+            local okEarly, rEarly = AP:RunItemBankAutoPut(false)
+            assert(okEarly == false and rEarly == "rate_limit",
+                "40.17c1b: Auto-Put MUST respect 260ms server whisper anti-flood limit (not fire at 0.10s)! got=" .. tostring(rEarly))
+            _G._TIME = _G._TIME + 0.20
+            local ok2, r2, c2 = AP:RunItemBankAutoPut(false)
+            assert(ok2 == true and r2 == "put" and c2.eid == 77102 and sentPut[2] == "255:25",
+                "40.17a2: Blue BoE item must transfer cleanly at 0.30s pacing! got=" .. tostring(ok2) .. "," .. tostring(r2))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tput", "WHISPER", UnitName("player"))
+            bag4017[0][3] = nil
+
+            -- 40.17b2: With only Hearthstone left, warmCalls remains 0 and no needsWarm retry scheduled
+            _G._TIME = _G._TIME + 0.35
+            ibPut.pending = false
+            local ok3, r3 = AP:RunItemBankAutoPut(false)
+            assert(ok3 == false and r3 == "no_candidates" and warmCalls == 0 and ibPut.pending == false,
+                "40.17b2: Non-equip items must not trigger warm retries! r=" .. tostring(r3) .. " warm=" .. tostring(warmCalls))
+
+            -- 40.17c2: AUCTION_HOUSE_CLOSED schedules fast safe resume (<= 0.35s) instead of waiting 1.5s!
+            ibPut.pending = false
+            _G._FireEvent("AUCTION_HOUSE_CLOSED")
+            assert(ibPut.pending == true and (ibPut.scheduledAt - _G._TIME) <= 0.35,
+                "40.17c2: AUCTION_HOUSE_CLOSED must schedule Auto-Put in <=0.35s! got=" .. tostring((ibPut.scheduledAt or 0) - _G._TIME))
+
+            -- 40.17d: Valdris ASMSG_IB_RES 0\ttake must NOT trigger manualPauseUntil freeze!
+            ibPut.manualPauseUntil = 0
+            AP.serverSync.valdris.running = true
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\ttake", "WHISPER", UnitName("player"))
+            assert((ibPut.manualPauseUntil or 0) == 0,
+                "40.17d: Valdris take must NOT trigger manualPauseUntil freeze on Auto-Put!")
+            AP.serverSync.valdris.running = false
+
+            -- 40.17e: Adaptive throttle backoff survives 3 consecutive throttle responses with cooldownUntil & minInterval>=0.38s (NO 60s ban)
+            ibPut.thrRetries = 0
+            ibPut.minInterval = 0.26
+            ibPut.cooldownUntil = 0
+            for k = 1, 3 do
+                ibPut.inFlightKey = "77101:0"
+                ibPut.inFlightAt = _G._TIME
+                AP.serverSync.onIBPutRes(2, "Слишком часто, подождите")
+            end
+            assert((ibPut.failUntil["77101:0"] or 0) == 0 and (ibPut.minInterval or 0) >= 0.38 and (ibPut.cooldownUntil or 0) > _G._TIME,
+                "40.17e: 3 transient throttles must retry with adaptive minInterval>=0.38s & cooldownUntil (no 60s ban)!")
+
+            -- 40.17f: Auction WAIT_HELLO auto-recovers by re-sending ACMSG_AH_OPEN after 1.2s if PrimeAH.serverOk stays nil
+            local oPFh, oPAHh = _G.PrimeAuctionHouseFrame, _G.PrimeAH
+            local sentAHRec = {}
+            _G.SendAddonMessage = function(p, m)
+                if type(p) == "string" and p:find("^ACMSG_AH_") then sentAHRec[#sentAHRec + 1] = { p = p, m = m } end
+            end
+            _G.PrimeAuctionHouseFrame = CreateFrame("Frame", "PrimeAHFrame_4017")
+            _G.PrimeAuctionHouseFrame:Show()
+            _G.PrimeAH = { frame = _G.PrimeAuctionHouseFrame, serverOk = nil, panels = {} }
+            AP:StopAuctionEngine("reset", true)
+            assert(AP:StartAuctionScan() == true and AP.aucEngine.state == "WAIT_HELLO",
+                "40.17f1: StartAuctionScan with serverOk==nil must enter WAIT_HELLO")
+            _G._TIME = _G._TIME + 1.5
+            for _, fr in ipairs(_G._FRAMES or {}) do
+                if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.2) end
+            end
+            assert(#sentAHRec >= 1 and sentAHRec[1].p == "ACMSG_AH_OPEN",
+                "40.17f2: WAIT_HELLO must auto re-send ACMSG_AH_OPEN after 1.2s when PrimeAH.serverOk is nil!")
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_HELLO", "1\t7\t5\t15", "WHISPER", UnitName("player"))
+            assert(_G.PrimeAH.serverOk == true, "40.17f3: ASMSG_AH_HELLO must sync PrimeAH.serverOk=true!")
+            AP:StopAuctionEngine("cleanup", true)
+            _G.PrimeAuctionHouseFrame:Hide()
+            _G.PrimeAuctionHouseFrame, _G.PrimeAH = oPFh, oPAHh
+
+            -- Cleanup 40.17
+            AP:SetItemBankAutoPut(prevPutOn == true)
+            AP:SetSetting("ibAutoPutMode", prevPutMode or "unabsorbed")
+            ibPut.failUntil = {}
+            ibPut.failStrikes = {}
+            ibPut.inFlightKey = nil
+            ibPut.thrRetries = 0
+            ibPut.cooldownUntil = 0
+            ibPut.minInterval = 0.26
+            AP._lastAddonWhispAt = 0
+            AP.GetAutoSwapSummary = oGAS
+            AP.serverSync._ibWarmCache = oWarm
+            _G.PRIME_ItemBank = oIB
+            _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetItemInfo, _G.GetContainerItemInfo = oGNS, oGIL, oGIIp, oGInf
+            _G.CustomAttuneItemStatus, _G.SendAddonMessage = oCAISp, oSAMp
+        end
+    end
     ''')
 
     if include_talorian:
@@ -7748,6 +8971,46 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
             ui:UpdateDungeonEraHighlight()
             ui:UpdateStatusNote()
             ui:UpdateDiffButtonCounts()
+        end
+
+        -- 40.16d: Integrated TalorianTP 'Вещи по рейдам и подземельям' (ICC) excludes DK Sigils for DRUID and Warrior T10 for PALADIN
+        do
+            local oUC, oGII, oCAIS = _G.UnitClass, _G.GetItemInfo, _G.CustomAttuneItemStatus
+            local curCls = "DRUID"
+            _G.UnitClass = function() return curCls, curCls end
+            _G.GetItemInfo = function(arg)
+                local id = AP.ExtractItemId(arg)
+                if id == 51219 then
+                    return "Освященная кираса имирьярского повелителя", "|cffa335ee|Hitem:51219:0:0:0:0:0:0:0:80|h[Освященная кираса имирьярского повелителя]|h|r", 4, 264, 80, "Доспехи", "Латы", 1, "INVTYPE_CHEST", "Interface\\Icons\\INV_Chest_Plate_26"
+                end
+                return oGII(arg)
+            end
+            _G.CustomAttuneItemStatus = function(eid)
+                if eid == 51219 and curCls ~= "WARRIOR" then return 0, true, 0, true end
+                return oCAIS and oCAIS(eid) or 0, false, 0, true
+            end
+            AP:InvalidateCaches(false)
+            AP:OpenInstanceItems(4812)
+            local af = _G.TalorianAnalysisFrame
+            assert(af and af:IsShown(), "40.16d1: TalorianAnalysisFrame must open for ICC (4812)")
+            for _, row in ipairs(af.itemRows or {}) do
+                if row:IsShown() and row.itemData then
+                    assert(row.itemData.id ~= 50459 and row.itemData.id ~= 50462,
+                        "40.16d2: Talorian ICC Explorer for DRUID must NOT show DK Sigil #" .. tostring(row.itemData.id))
+                end
+            end
+            curCls = "PALADIN"
+            AP:InvalidateCaches(false)
+            AP:OpenInstanceItems(4812)
+            for _, row in ipairs(af.itemRows or {}) do
+                if row:IsShown() and row.itemData then
+                    assert(row.itemData.id ~= 50459 and row.itemData.id ~= 50462 and row.itemData.id ~= 51219,
+                        "40.16d3: Talorian ICC Explorer for PALADIN must NOT show DK Sigils or Warrior T10 51219! got=" .. tostring(row.itemData.id))
+                end
+            end
+            af:Hide()
+            _G.UnitClass, _G.GetItemInfo, _G.CustomAttuneItemStatus = oUC, oGII, oCAIS
+            AP:InvalidateCaches(false)
         end
         ''')
 

@@ -30,10 +30,11 @@ local TAG_BACKDROP = {
 do
     local math_max = math.max
     local math_min = math.min
-    local AH_GAP = 0.27
-    local AH_BUSY_RETRY = 0.35
-    local AH_TIMEOUT = 4.0
+    local AH_GAP = 0.30
+    local AH_BUSY_RETRY = 0.40
+    local AH_TIMEOUT = 6.0
     local QMASK_ATTUNE = 124 -- q=2..6 (Необычное..Артефакт; серые и белые не поглощаются)
+    local QMASK_RECIPE = 126 -- q=1..6 (включая обычные белые рецепты q=1)
 
     local CLASS_ARMOR_INFO = {
         WARRIOR     = { sub = 4, name = "Латы" },
@@ -120,6 +121,10 @@ do
         return eng.seq
     end
 
+    local function NextSafeSendAt()
+        return math_max(eng.lastSendAt or 0, AP._lastAddonWhispAt or 0) + AH_GAP
+    end
+
     local function SendAH(op, ...)
         if type(SendAddonMessage) ~= "function" then return false end
         local me = type(UnitName) == "function" and UnitName("player")
@@ -127,7 +132,9 @@ do
         local args = { ... }
         for i = 1, #args do args[i] = tostring(args[i] or "") end
         local body = table.concat(args, "\t")
-        eng.lastSendAt = GetTime()
+        local now = GetTime()
+        eng.lastSendAt = now
+        AP._lastAddonWhispAt = now
         local ok = pcall(SendAddonMessage, "ACMSG_AH_" .. op, body, "WHISPER", me)
         return ok
     end
@@ -142,6 +149,8 @@ do
             reserveCopper = (resG > 0) and math_floor(resG * 10000 + 0.5) or 0,
             buyNew = AP:GetSetting("aucBuyNew") ~= false,
             buyForge = AP:GetSetting("aucBuyForge") ~= false,
+            buyToTitan = AP:GetSetting("aucBuyToTitan") == true,
+            buyRecipes = AP:GetSetting("aucBuyRecipes") == true,
             skipOwned = AP:GetSetting("aucSkipOwned") ~= false,
             money = moneyOverride,
             sessionBought = eng.sessionBought,
@@ -182,26 +191,56 @@ do
     local function BuildScanPasses()
         local cls = (type(UnitClass) == "function") and select(2, UnitClass("player")) or nil
         local ai = cls and CLASS_ARMOR_INFO[cls] or nil
-        local passes = {
-            { label = "Оружие (1H)", filter = (cls and CLASS_WEP_PASS1[cls]) or "2:0:-1,2:4:-1,2:7:-1,2:13:-1,2:15:-1,2:19:-1" },
-            { label = "Оружие (2H/Дальн.)", filter = (cls and CLASS_WEP_PASS2[cls]) or "2:1:-1,2:5:-1,2:6:-1,2:8:-1,2:10:-1,2:2:-1,2:3:-1,2:16:-1,2:18:-1" },
-        }
-        if ai then
-            passes[#passes + 1] = { label = "Доспехи (" .. ai.name .. ")", filter = "4:" .. ai.sub .. ":-1" }
-        else
-            passes[#passes + 1] = { label = "Доспехи", filter = "4:-1:-1" }
+        local wantNew = AP:GetSetting("aucBuyNew") ~= false
+        local wantForge = AP:GetSetting("aucBuyForge") ~= false
+        local wantTitan = AP:GetSetting("aucBuyToTitan") == true
+        local wantRecipes = AP:GetSetting("aucBuyRecipes") == true
+        local wantGear = wantNew or wantForge or wantTitan or (not wantRecipes)
+        local passes = {}
+        if wantGear then
+            passes[#passes + 1] = { label = "Оружие (1H)", filter = (cls and CLASS_WEP_PASS1[cls]) or "2:0:-1,2:4:-1,2:7:-1,2:13:-1,2:15:-1,2:19:-1" }
+            passes[#passes + 1] = { label = "Оружие (2H/Дальн.)", filter = (cls and CLASS_WEP_PASS2[cls]) or "2:1:-1,2:5:-1,2:6:-1,2:8:-1,2:10:-1,2:2:-1,2:3:-1,2:16:-1,2:18:-1" }
+            if ai then
+                passes[#passes + 1] = { label = "Доспехи (" .. ai.name .. ")", filter = "4:" .. ai.sub .. ":-1" }
+            else
+                passes[#passes + 1] = { label = "Доспехи", filter = "4:-1:-1" }
+            end
+            local p4 = { "4:0:2", "4:0:11", "4:0:12", "4:0:23", "4:1:16" }
+            if not cls or CLASS_SHIELD_OK[cls] then p4[#p4 + 1] = "4:6:-1" end
+            if cls and CLASS_RELIC_SUB[cls] then
+                p4[#p4 + 1] = "4:" .. CLASS_RELIC_SUB[cls] .. ":-1"
+            elseif not cls then
+                p4[#p4 + 1] = "4:7:-1"
+                p4[#p4 + 1] = "4:8:-1"
+                p4[#p4 + 1] = "4:9:-1"
+                p4[#p4 + 1] = "4:10:-1"
+            end
+            passes[#passes + 1] = { label = "Бижутерия / Плащи / Щиты", filter = table.concat(p4, ",") }
         end
-        local p4 = { "4:0:2", "4:0:11", "4:0:12", "4:0:23", "4:1:16" }
-        if not cls or CLASS_SHIELD_OK[cls] then p4[#p4 + 1] = "4:6:-1" end
-        if cls and CLASS_RELIC_SUB[cls] then
-            p4[#p4 + 1] = "4:" .. CLASS_RELIC_SUB[cls] .. ":-1"
-        elseif not cls then
-            p4[#p4 + 1] = "4:7:-1"
-            p4[#p4 + 1] = "4:8:-1"
-            p4[#p4 + 1] = "4:9:-1"
-            p4[#p4 + 1] = "4:10:-1"
+        if wantRecipes then
+            local profs = (type(AP.GetPlayerProfessions) == "function") and AP:GetPlayerProfessions() or { subs = {}, list = {}, count = 0 }
+            if profs.count > 0 then
+                local rFilt, rLbls = {}, {}
+                for _, rec in ipairs(profs.list) do
+                    rFilt[#rFilt + 1] = "9:" .. rec.sub .. ":-1"
+                    rLbls[#rLbls + 1] = rec.short
+                end
+                passes[#passes + 1] = {
+                    label = "Рецепты (" .. table.concat(rLbls, "/") .. ")",
+                    filter = table.concat(rFilt, ","),
+                    qmask = QMASK_RECIPE,
+                    isRecipePass = true,
+                    profSubs = profs.subs,
+                }
+            else
+                passes[#passes + 1] = {
+                    label = "Рецепты",
+                    filter = "9:-1:-1",
+                    qmask = QMASK_RECIPE,
+                    isRecipePass = true,
+                }
+            end
         end
-        passes[#passes + 1] = { label = "Бижутерия / Плащи / Щиты", filter = table.concat(p4, ",") }
         return passes
     end
 
@@ -295,75 +334,97 @@ do
             local out = {}
             for _, it in ipairs(eng.scanResults) do
                 if it and it.itemId then
-                    local rp = tonumber(it.randProp) or 0
-                    local owned, ownedWhere = AP:GetItemOwnedWhere(it.itemId, rp, ownedIdx)
-                    it.isOwned = owned
-                    it.ownedWhere = ownedWhere
-                    it.isBlacklisted = AP:IsItemBlacklisted(it.itemId, it.lotTier)
-                    local dropUncachedUnusable = false
-                    if it.uncachedMeta and type(GetItemInfo) == "function" then
-                        local gn, _, gq, gil, _, _, _, _, geq = GetItemInfo(it.link or it.itemId)
-                        if not gn then gn, _, gq, gil, _, _, _, _, geq = GetItemInfo(it.itemId) end
-                        if gn then
-                            it.uncachedMeta = false
-                            if gq and gq > 0 then it.quality = gq end
-                            if gil and gil > 0 then it.ilvl = gil end
-                            if (not it.name) or it.name == "" or it.name:find("^Предмет #") then it.name = gn end
-                            local canNow = AP:CanHeroAbsorb(it.itemId, it.link, { ilvl = it.ilvl, quality = it.quality, eqLoc = geq })
-                            if not canNow then dropUncachedUnusable = true end
-                        end
-                    end
-                    if not dropUncachedUnusable and (it.coreStatsSum or 0) <= 0 and type(AP.GetItemStats) == "function" then
-                        local _, cs = AP:GetItemStats(it.itemId, it.link or rp, {
-                            ilvl = it.ilvl,
-                            quality = it.quality,
-                            uidEstimated = (it.uidEstimated == true) or (rp < 0 and it.primeLot == nil),
-                        })
-                        if cs and cs > 0 then
-                            it.coreStatsSum = cs
-                            it.statsKnown = true
-                            local pct = tonumber(it.gainNowPct) or 0
-                            it.gainNowStats = math_floor(cs * (pct / 100) + 0.5)
-                            it.immediateNewStats = math_floor(cs * ((it.newBasePct or 20) / 100) + 0.5)
-                            if (it.buyout or 0) > 0 and (it.gainNowStats or 0) > 0 then
-                                it.goldPerStat = (it.buyout / 10000) / it.gainNowStats
-                            end
-                        end
-                    end
-                    -- Re-check if item was absorbed or tier advanced since scan
-                    local st = (not dropUncachedUnusable) and AP:GetItemServerStatus(it.itemId, it.sfx or rp) or nil
-                    if dropUncachedUnusable then
-                        -- Cached metadata revealed item is not absorbable by this hero
-                    elseif st and st.isCompleted then
-                        it.isCompleted = true
-                    elseif st and it.lotTier ~= nil and (st.doneTier or -1) >= it.lotTier then
-                        -- Absorbed this tier since scan; lot no longer gives an upgrade
-                    else
-                        if st then
-                            local newDone = st.doneTier or -1
-                            if newDone ~= it.doneTier then
-                                it.doneTier = newDone
-                                it.curPct = st.curPct or 0
-                                it.isNew = (newDone < 0)
-                                if it.lotTier == nil and not it.isNew then
-                                    it.needsForgeCheck = true
-                                    it.gainNowPct = 0
-                                    it.gainNowStats = 0
-                                    it.goldPerStat = nil
-                                else
-                                    local maxPct = (AP.TIER_PCT and AP.TIER_PCT[3]) or 90
-                                    local targetPct = (it.lotTier ~= nil and AP.TIER_PCT and AP.TIER_PCT[it.lotTier]) or (it.isNew and (it.newBasePct or 20) or maxPct)
-                                    it.gainNowPct = math_max(0, targetPct - (it.curPct or 0))
-                                    it.gainNowStats = math_floor((it.coreStatsSum or 0) * ((it.gainNowPct or 0) / 100) + 0.5)
-                                    if (it.buyout or 0) > 0 and (it.gainNowStats or 0) > 0 then
-                                        it.goldPerStat = (it.buyout / 10000) / it.gainNowStats
-                                    else
-                                        it.goldPerStat = nil
-                                    end
+                    if it.isRecipe then
+                        if AP:GetSetting("aucBuyRecipes") == true then
+                            local owned, ownedWhere = AP:GetItemOwnedWhere(it.itemId, 0, ownedIdx)
+                            it.isOwned = owned
+                            it.ownedWhere = ownedWhere
+                            it.isBlacklisted = AP:IsItemBlacklisted(it.itemId, nil)
+                            if it.uncachedMeta and type(GetItemInfo) == "function" and GetItemInfo(it.itemId) then
+                                local rebuilt = AP:BuildAuctionRecipeCandidate(it.itemId, it.buyout, it.count, it.own, it.name, it.quality, {
+                                    link = it.link, minBid = it.minBid, commodity = it.commodity,
+                                    primeRow = it.primeRow, ownedIndex = ownedIdx,
+                                })
+                                if rebuilt then out[#out + 1] = rebuilt end
+                            else
+                                local tipChk = (not it.uncachedMeta) and type(AP.InspectRecipeTooltip) == "function" and AP:InspectRecipeTooltip(it.itemId, it.link) or nil
+                                local dropRec = tipChk and (tipChk.known or tipChk.redSkillReq or tipChk.redLevelReq or tipChk.redOtherReq)
+                                if not dropRec and not (type(AP.IsRecipeKnownCached) == "function" and AP:IsRecipeKnownCached(it.itemId, it.link)) then
+                                    out[#out + 1] = it
                                 end
                             end
                         end
-                        out[#out + 1] = it
+                    else
+                        local rp = tonumber(it.randProp) or 0
+                        local owned, ownedWhere = AP:GetItemOwnedWhere(it.itemId, rp, ownedIdx)
+                        it.isOwned = owned
+                        it.ownedWhere = ownedWhere
+                        it.isBlacklisted = AP:IsItemBlacklisted(it.itemId, it.lotTier)
+                        local dropUncachedUnusable = false
+                        if it.uncachedMeta and type(GetItemInfo) == "function" then
+                            local gn, _, gq, gil, _, _, _, _, geq = GetItemInfo(it.link or it.itemId)
+                            if not gn then gn, _, gq, gil, _, _, _, _, geq = GetItemInfo(it.itemId) end
+                            if gn then
+                                it.uncachedMeta = false
+                                if gq and gq > 0 then it.quality = gq end
+                                if gil and gil > 0 then it.ilvl = gil end
+                                if (not it.name) or it.name == "" or it.name:find("^Предмет #") then it.name = gn end
+                                local canNow = AP:CanHeroAbsorb(it.itemId, it.link, { ilvl = it.ilvl, quality = it.quality, eqLoc = geq })
+                                if not canNow then dropUncachedUnusable = true end
+                            end
+                        end
+                        if not dropUncachedUnusable and (it.coreStatsSum or 0) <= 0 and type(AP.GetItemStats) == "function" then
+                            local _, cs = AP:GetItemStats(it.itemId, it.link or rp, {
+                                ilvl = it.ilvl,
+                                quality = it.quality,
+                                uidEstimated = (it.uidEstimated == true) or (rp < 0 and it.primeLot == nil),
+                            })
+                            if cs and cs > 0 then
+                                it.coreStatsSum = cs
+                                it.statsKnown = true
+                                local pct = tonumber(it.gainNowPct) or 0
+                                it.gainNowStats = math_floor(cs * (pct / 100) + 0.5)
+                                it.immediateNewStats = math_floor(cs * ((it.newBasePct or 20) / 100) + 0.5)
+                                if (it.buyout or 0) > 0 and (it.gainNowStats or 0) > 0 then
+                                    it.goldPerStat = (it.buyout / 10000) / it.gainNowStats
+                                end
+                            end
+                        end
+                        -- Re-check if item was absorbed or tier advanced since scan
+                        local st = (not dropUncachedUnusable) and AP:GetItemServerStatus(it.itemId, it.sfx or rp) or nil
+                        if dropUncachedUnusable then
+                            -- Cached metadata revealed item is not absorbable by this hero
+                        elseif st and st.isCompleted then
+                            it.isCompleted = true
+                        elseif st and it.lotTier ~= nil and (st.doneTier or -1) >= it.lotTier and AP:GetSetting("aucBuyToTitan") ~= true then
+                            -- Absorbed this tier since scan; lot no longer gives an upgrade
+                        else
+                            if st then
+                                local newDone = st.doneTier or -1
+                                if newDone ~= it.doneTier then
+                                    it.doneTier = newDone
+                                    it.curPct = st.curPct or 0
+                                    it.isNew = (newDone < 0)
+                                    if it.lotTier == nil and not it.isNew then
+                                        it.needsForgeCheck = true
+                                        it.gainNowPct = 0
+                                        it.gainNowStats = 0
+                                        it.goldPerStat = nil
+                                    else
+                                        local maxPct = (AP.TIER_PCT and AP.TIER_PCT[3]) or 90
+                                        local targetPct = (it.lotTier ~= nil and AP.TIER_PCT and AP.TIER_PCT[it.lotTier]) or (it.isNew and (it.newBasePct or 20) or maxPct)
+                                        it.gainNowPct = math_max(0, targetPct - (it.curPct or 0))
+                                        it.gainNowStats = math_floor((it.coreStatsSum or 0) * ((it.gainNowPct or 0) / 100) + 0.5)
+                                        if (it.buyout or 0) > 0 and (it.gainNowStats or 0) > 0 then
+                                            it.goldPerStat = (it.buyout / 10000) / it.gainNowStats
+                                        else
+                                            it.goldPerStat = nil
+                                        end
+                                    end
+                                end
+                            end
+                            out[#out + 1] = it
+                        end
                     end
                 end
             end
@@ -380,7 +441,7 @@ do
         local money = (type(GetMoney) == "function" and GetMoney()) or 0
         local simMoney = money
         local seen = {}
-        local eligible, estCopper, estStats = {}, 0, 0
+        local eligible, estCopper, estStats, estRecipes = {}, 0, 0, 0
         for _, it in ipairs(cands) do
             local dkey = it.dedupKey or tostring(it.itemId)
             if not seen[dkey] then
@@ -391,11 +452,12 @@ do
                     eligible[#eligible + 1] = it
                     estCopper = estCopper + (it.buyout or 0)
                     estStats = estStats + (it.gainNowStats or 0)
+                    if it.isRecipe then estRecipes = estRecipes + 1 end
                     simMoney = simMoney - (it.buyout or 0)
                 end
             end
         end
-        return eligible, estCopper, estStats
+        return eligible, estCopper, estStats, estRecipes
     end
 
     local driver = CreateFrame("Frame")
@@ -429,9 +491,12 @@ do
     end
 
     local function BeginWaitHello(goal)
+        local now = GetTime()
         eng.state = "WAIT_HELLO"
         eng.waitHelloGoal = goal
-        eng.timeoutAt = GetTime() + 2.5
+        eng.helloReopenAt = math_max(now + 1.2, NextSafeSendAt())
+        eng.helloReopenSent = false
+        eng.timeoutAt = now + 5.0
         eng.statusText = "Ожидание ответа аукциона..."
         driver:Show()
         FireEngineUpdate()
@@ -529,6 +594,9 @@ do
                     opts.reserveCopper = 0
                     opts.buyNew = true
                     opts.buyForge = true
+                    opts.buyToTitan = true
+                    opts.allowDuplicateForge = true
+                    opts.buyRecipes = true
                     opts.skipOwned = false
                 end
                 local ok, code, rtxt = AP:EvaluateAuctionAutoBuy(it, opts)
@@ -545,7 +613,7 @@ do
                     if kind == "prime" then
                         eng.state = "BUY_FETCH_LOTS"
                         eng.curSeq = nil
-                        eng.waitUntil = eng.lastSendAt + AH_GAP
+                        eng.waitUntil = NextSafeSendAt()
                         eng.timeoutAt = 0
                         eng.statusText = string.format("Проверка %d/%d: %s", eng.buyIdx, eng.buyTotal, tostring(it.name or "?"))
                         driver:Show()
@@ -553,7 +621,7 @@ do
                         return
                     else
                         eng.state = "BLIZZ_BUY"
-                        eng.waitUntil = eng.lastSendAt + AH_GAP
+                        eng.waitUntil = NextSafeSendAt()
                         eng.timeoutAt = 0
                         eng.statusText = string.format("Выкуп %d/%d: %s", eng.buyIdx, eng.buyTotal, tostring(it.name or "?"))
                         driver:Show()
@@ -574,9 +642,17 @@ do
             eng.state = "IDLE"
             eng.curSeq = nil
             driver:Hide()
-            eng.statusText = string.format("Скан готов: %d лотов (под выкуп: %d, ~%s, +%d стат)%s",
-                #res, #elig, FormatCoinsPlain(estC), estS,
-                (uncached and #uncached > 0) and (" | кэш: " .. #uncached) or "")
+            if (eng.scanRespondedPasses or 0) == 0 and #res == 0 then
+                eng.postScanNoteUntil = 0
+                eng.statusText = "Сервер аукциона не ответил (охлаждение) - повторите через пару сек."
+            else
+                eng.scanFinishedAt = GetTime()
+                eng.postScanNoteUntil = eng.scanFinishedAt + 5.0
+                eng.statusText = string.format("Скан готов: %d лотов (под выкуп: %d, ~%s, +%d стат)%s | Охлаждение: покупка сразу недоступна",
+                    #res, #elig, FormatCoinsPlain(estC), estS,
+                    (uncached and #uncached > 0) and (" | кэш: " .. #uncached) or "")
+                AP.After(5.1, function() AP:RefreshAuctionHelper() end, "ap_auc_cd_note")
+            end
             FireEngineUpdate()
             if uncached and #uncached > 0 then
                 ScheduleScanWarmRefresh(uncached, 1)
@@ -587,7 +663,7 @@ do
         eng.passRowCount = 0
         eng.retries = 0
         eng.curSeq = nil
-        eng.waitUntil = eng.lastSendAt + AH_GAP
+        eng.waitUntil = NextSafeSendAt()
         eng.timeoutAt = 0
         local p = eng.scanPasses[eng.scanPassIdx]
         eng.statusText = string.format("Скан (%d/%d): %s...", eng.scanPassIdx, #eng.scanPasses, p.label)
@@ -622,6 +698,7 @@ do
         eng.state = "SCANNING"
         eng.scanPasses = BuildScanPasses()
         eng.scanPassIdx = 0
+        eng.scanRespondedPasses = 0
         eng.rawByKey = {}
         eng.scanForgeMap = {}
         for k, v in pairs(AP.auctionForge or {}) do
@@ -656,6 +733,7 @@ do
             FireEngineUpdate()
             return false
         end
+        eng.postScanNoteUntil = 0
         if kind == "prime" then
             local pah = rawget(_G, "PrimeAH")
             if pah and pah.serverOk == false then
@@ -724,6 +802,9 @@ do
             opts.reserveCopper = 0
             opts.buyNew = true
             opts.buyForge = true
+            opts.buyToTitan = true
+            opts.allowDuplicateForge = true
+            opts.buyRecipes = true
             opts.skipOwned = false
         end
 
@@ -734,69 +815,94 @@ do
                 if lowestNonOwnBuyout == nil or lot.buyout < lowestNonOwnBuyout then
                     lowestNonOwnBuyout = lot.buyout
                 end
-                local forgeKey = cur.itemId .. ":" .. lot.buyout .. ":" .. (lot.count or 1)
-                local forgeKeyOne = ((lot.count or 1) ~= 1) and (cur.itemId .. ":" .. lot.buyout .. ":1") or nil
-                local liveTier = (AP.auctionForge and (AP.auctionForge[forgeKey] or (forgeKeyOne and AP.auctionForge[forgeKeyOne])))
-                    or eng.scanForgeMap[forgeKey] or (forgeKeyOne and eng.scanForgeMap[forgeKeyOne])
-                local lotTier = cur.lotTier
-                local needsCheck = cur.needsForgeCheck
-                local gainPct = cur.gainNowPct or 0
-                local liveCore = cur.coreStatsSum or 0
-                local exactCoreFound = nil
-                local rpLive = (lot.randProp and lot.randProp ~= 0) and lot.randProp or (cur.randProp or 0)
-                if rpLive ~= 0 and type(AP.GetItemStats) == "function" then
-                    local liveLink = "item:" .. cur.itemId .. ":" .. (lot.ench or 0) .. ":0:0:0:0:" .. rpLive .. ":" .. (lot.suffix or 0)
-                    local _, exactCore = AP:GetItemStats(cur.itemId, liveLink, { ilvl = cur.ilvl, quality = cur.quality })
-                    if exactCore and exactCore > 0 then
-                        liveCore = exactCore
-                        exactCoreFound = exactCore
-                    end
-                end
-                local gainStats = (liveCore > 0 and gainPct > 0) and math_floor(liveCore * (gainPct / 100) + 0.5) or (cur.gainNowStats or 0)
-                if liveTier ~= nil then
-                    if liveTier > (cur.doneTier or -1) then
-                        lotTier = liveTier
-                        needsCheck = false
-                        local lp = (AP.TIER_PCT and AP.TIER_PCT[liveTier]) or 20
-                        gainPct = math_max(0, lp - (cur.curPct or 0))
-                        gainStats = math_floor(liveCore * (gainPct / 100) + 0.5)
-                    else
-                        lotTier = nil
-                        needsCheck = true
-                    end
-                elseif not cur.isNew then
-                    -- Require confirmed forge tier for non-new items
-                    if cur.lotTier == nil or lot.buyout ~= cur.buyout then
-                        lotTier = nil
-                        needsCheck = true
-                    end
+                local probe
+                local gainStats = 0
+                if cur.isRecipe then
+                    probe = {
+                        itemId = cur.itemId,
+                        link = cur.link,
+                        dedupKey = cur.dedupKey,
+                        isRecipe = true,
+                        isCompleted = false,
+                        own = lot.own,
+                        commodity = cur.commodity,
+                        isBlacklisted = cur.isBlacklisted,
+                        ownedWhere = cur.ownedWhere,
+                        isNew = true,
+                        lotTier = 0,
+                        needsForgeCheck = false,
+                        gainNowPct = 0,
+                        gainNowStats = 0,
+                        buyout = lot.buyout,
+                    }
                 else
-                    lotTier = 0
-                    needsCheck = false
+                    local forgeKey = cur.itemId .. ":" .. lot.buyout .. ":" .. (lot.count or 1)
+                    local forgeKeyOne = ((lot.count or 1) ~= 1) and (cur.itemId .. ":" .. lot.buyout .. ":1") or nil
+                    local liveTier = (AP.auctionForge and (AP.auctionForge[forgeKey] or (forgeKeyOne and AP.auctionForge[forgeKeyOne])))
+                        or eng.scanForgeMap[forgeKey] or (forgeKeyOne and eng.scanForgeMap[forgeKeyOne])
+                    local lotTier = cur.lotTier
+                    local needsCheck = cur.needsForgeCheck
+                    local gainPct = cur.gainNowPct or 0
+                    local liveCore = cur.coreStatsSum or 0
+                    local exactCoreFound = nil
+                    local rpLive = (lot.randProp and lot.randProp ~= 0) and lot.randProp or (cur.randProp or 0)
+                    if rpLive ~= 0 and type(AP.GetItemStats) == "function" then
+                        local liveLink = "item:" .. cur.itemId .. ":" .. (lot.ench or 0) .. ":0:0:0:0:" .. rpLive .. ":" .. (lot.suffix or 0)
+                        local _, exactCore = AP:GetItemStats(cur.itemId, liveLink, { ilvl = cur.ilvl, quality = cur.quality })
+                        if exactCore and exactCore > 0 then
+                            liveCore = exactCore
+                            exactCoreFound = exactCore
+                        end
+                    end
+                    gainStats = (liveCore > 0 and gainPct > 0) and math_floor(liveCore * (gainPct / 100) + 0.5) or (cur.gainNowStats or 0)
+                    if liveTier ~= nil then
+                        if liveTier > (cur.doneTier or -1) then
+                            lotTier = liveTier
+                            needsCheck = false
+                            local lp = (AP.TIER_PCT and AP.TIER_PCT[liveTier]) or 20
+                            gainPct = math_max(0, lp - (cur.curPct or 0))
+                            gainStats = math_floor(liveCore * (gainPct / 100) + 0.5)
+                        else
+                            lotTier = nil
+                            needsCheck = true
+                        end
+                    elseif not cur.isNew then
+                        -- Require confirmed forge tier for non-new items
+                        if cur.lotTier == nil or lot.buyout ~= cur.buyout then
+                            lotTier = nil
+                            needsCheck = true
+                        end
+                    else
+                        lotTier = 0
+                        needsCheck = false
+                    end
+                    probe = {
+                        itemId = cur.itemId,
+                        dedupKey = cur.dedupKey,
+                        isCompleted = cur.isCompleted,
+                        own = lot.own,
+                        commodity = cur.commodity,
+                        isBlacklisted = cur.isBlacklisted,
+                        ownedWhere = cur.ownedWhere,
+                        isNew = cur.isNew,
+                        doneTier = cur.doneTier,
+                        curPct = cur.curPct,
+                        remainStats = cur.remainStats,
+                        lotTier = lotTier,
+                        needsForgeCheck = needsCheck,
+                        gainNowPct = gainPct,
+                        gainNowStats = gainStats,
+                        buyout = lot.buyout,
+                    }
+                    if exactCoreFound then cur._exactCoreTemp = exactCoreFound end
                 end
-
-                local probe = {
-                    itemId = cur.itemId,
-                    dedupKey = cur.dedupKey,
-                    isCompleted = cur.isCompleted,
-                    own = lot.own,
-                    commodity = cur.commodity,
-                    isBlacklisted = cur.isBlacklisted,
-                    ownedWhere = cur.ownedWhere,
-                    isNew = cur.isNew,
-                    doneTier = cur.doneTier,
-                    lotTier = lotTier,
-                    needsForgeCheck = needsCheck,
-                    gainNowPct = gainPct,
-                    gainNowStats = gainStats,
-                    buyout = lot.buyout,
-                }
                 local ok, code, rtxt = AP:EvaluateAuctionAutoBuy(probe, opts)
                 if ok then
-                    if exactCoreFound then cur.coreStatsSum = exactCoreFound end
+                    if cur._exactCoreTemp then cur.coreStatsSum = cur._exactCoreTemp; cur._exactCoreTemp = nil end
                     if gainStats > 0 then cur.gainNowStats = gainStats end
                     return lot, "ok", "ok", gainStats, lowestNonOwnBuyout
                 else
+                    cur._exactCoreTemp = nil
                     lastCode, lastReason = code, rtxt
                 end
             end
@@ -826,8 +932,14 @@ do
                 end
             elseif pah and pah.serverOk == false then
                 AP:StopAuctionEngine("Сервер не видит аукциониста")
+            elseif (not eng.helloReopenSent) and (eng.helloReopenAt or 0) > 0 and now >= eng.helloReopenAt then
+                eng.helloReopenSent = true
+                local npcGuid = (type(UnitGUID) == "function") and (UnitGUID("npc") or "") or ""
+                SendAH("OPEN", npcGuid)
+                eng.statusText = "Повторное подключение к аукциону..."
+                FireEngineUpdate()
             elseif eng.timeoutAt > 0 and now >= eng.timeoutAt then
-                AP:StopAuctionEngine("Таймаут подключения к аукциону")
+                AP:StopAuctionEngine("Таймаут подключения к аукциону (подождите 2-3 сек.)")
             end
             return
         end
@@ -847,7 +959,15 @@ do
                 end
             elseif eng.timeoutAt > 0 and now >= eng.timeoutAt then
                 eng.curSeq = nil
-                SendNextScanPass()
+                if (eng.retries or 0) < 2 then
+                    eng.retries = (eng.retries or 0) + 1
+                    eng.waitUntil = now + 1.5
+                    eng.timeoutAt = 0
+                    eng.statusText = string.format("Охлаждение сервера, повтор %d/2...", eng.retries)
+                    FireEngineUpdate()
+                else
+                    SendNextScanPass()
+                end
             end
             return
         end
@@ -935,7 +1055,9 @@ do
                     local isOwn = (meName and liveOwn and liveOwn == meName) and true or false
                     if nm and liveId == cur.itemId and liveRp == wantRp and (not isOwn) and liveBo > 0 then
                         local forgeOk = true
-                        if not cur.isNew then
+                        local recipeOk = (not cur.isRecipe) or not (type(AP.IsRecipeKnownCached) == "function" and AP:IsRecipeKnownCached(cur.itemId, cur.link))
+                        local titanDupOk = (eng.singleMode or abOpts.buyToTitan == true) and (not cur.isCompleted) and ((cur.doneTier or -1) < 3)
+                        if (not cur.isRecipe) and (not cur.isNew) and (not titanDupOk) then
                             local fk = cur.itemId .. ":" .. liveBo .. ":" .. (count or 1)
                             local fk1 = ((count or 1) ~= 1) and (cur.itemId .. ":" .. liveBo .. ":1") or nil
                             local lt = (AP.auctionForge and (AP.auctionForge[fk] or (fk1 and AP.auctionForge[fk1])))
@@ -944,9 +1066,9 @@ do
                                 forgeOk = false
                             end
                         end
-                        local stGain = cur.gainNowStats or 0
-                        local gpsOk = (maxPerStat <= 0) or (stGain > 0 and (liveBo / stGain) <= maxPerStat)
-                        if forgeOk and gpsOk and (maxAllow <= 0 or liveBo <= maxAllow) and liveBo <= availMoney and (availMoney - liveBo) >= resAllow then
+                        local stGain = (cur.gainNowStats and cur.gainNowStats > 0) and cur.gainNowStats or (titanDupOk and (cur.remainStats or 0) or 0)
+                        local gpsOk = cur.isRecipe or (maxPerStat <= 0) or (stGain > 0 and (liveBo / stGain) <= maxPerStat)
+                        if recipeOk and forgeOk and gpsOk and (maxAllow <= 0 or liveBo <= maxAllow) and liveBo <= availMoney and (availMoney - liveBo) >= resAllow then
                             if (bestBo == nil) or liveBo < bestBo then
                                 bestIdx, bestBo = li, liveBo
                             end
@@ -965,10 +1087,22 @@ do
                         local unreflected = math_min(bestBo, math_max(0, moneyAfter - (moneyBefore - bestBo)))
                         eng.pendingSpentCopper = (eng.pendingSpentCopper or 0) + unreflected
                         eng.gainedStats = eng.gainedStats + (cur.gainNowStats or 0)
-                        AP.Chat(string.format(
-                            "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплено:|r %s (|cff40ff40+%d стат|r) за %s",
-                            ItemColorName(cur), cur.gainNowStats or 0, FormatCoinsPlain(bestBo)
-                        ))
+                        if cur.isRecipe then
+                            AP.Chat(string.format(
+                                "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплен рецепт:|r %s (|cff38bdf8%s|r) за %s",
+                                ItemColorName(cur), tostring(cur.recipeProfName or "Рецепт"), FormatCoinsPlain(bestBo)
+                            ))
+                        elseif (cur.gainNowStats or 0) <= 0 and (cur.remainStats or 0) > 0 then
+                            AP.Chat(string.format(
+                                "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплен дубль (до Титана):|r %s (до 90%%: |cff40ff40+%d стат|r) за %s",
+                                ItemColorName(cur), cur.remainStats or 0, FormatCoinsPlain(bestBo)
+                            ))
+                        else
+                            AP.Chat(string.format(
+                                "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплено:|r %s (|cff40ff40+%d стат|r) за %s",
+                                ItemColorName(cur), cur.gainNowStats or 0, FormatCoinsPlain(bestBo)
+                            ))
+                        end
                     else
                         eng.failedCount = eng.failedCount + 1
                     end
@@ -985,6 +1119,14 @@ do
         local op = string.sub(prefix, 10)
         local t = SplitTab(msg or "")
 
+        if op == "HELLO" then
+            local pah = rawget(_G, "PrimeAH")
+            if pah and pah.serverOk == nil then
+                pah.serverOk = (t[1] == "1")
+            end
+            return
+        end
+
         if op == "SR" and eng.state == "SCANNING" and eng.curSeq and tonumber(t[1]) == eng.curSeq then
             local entry = tonumber(t[2])
             if entry then
@@ -992,6 +1134,9 @@ do
                 local minBuy = tonumber(t[4]) or 0
                 local qty = tonumber(t[5]) or 0
                 local flags = tonumber(t[6]) or 0
+                local curPassSR = eng.scanPasses and eng.scanPasses[eng.scanPassIdx]
+                local srvCls = tonumber(t[10]) or 0
+                if srvCls == 0 and curPassSR and curPassSR.isRecipePass then srvCls = 9 end
                 local row = {
                     entry = entry,
                     randProp = rp,
@@ -1003,7 +1148,7 @@ do
                     quality = tonumber(t[7]) or 0,
                     req = tonumber(t[8]) or 0,
                     ilvl = tonumber(t[9]) or 0,
-                    class = tonumber(t[10]) or 0,
+                    class = srvCls,
                     slots = tonumber(t[11]) or 0,
                     name = t[12] or "",
                     link = (type(GetItemInfo) == "function" and select(2, GetItemInfo("item:" .. entry .. ":0:0:0:0:0:" .. rp))) or nil,
@@ -1017,18 +1162,33 @@ do
             end
         elseif op == "SE" and eng.state == "SCANNING" and eng.curSeq and tonumber(t[1]) == eng.curSeq then
             eng.curSeq = nil
-            if t[4] == "busy" and eng.retries < 3 then
-                eng.retries = eng.retries + 1
-                eng.waitUntil = GetTime() + AH_BUSY_RETRY
+            local seStatus = tostring(t[4] or "")
+            local isBusyOrCd = (seStatus ~= "" and seStatus ~= "ok")
+            if isBusyOrCd and (eng.retries or 0) < 4 then
+                eng.retries = (eng.retries or 0) + 1
+                local waitSec = (eng.retries == 1 and AH_BUSY_RETRY) or (eng.retries == 2 and 1.0) or (eng.retries == 3 and 1.6) or 2.4
+                eng.waitUntil = GetTime() + waitSec
                 eng.timeoutAt = 0
+                eng.statusText = string.format("Охлаждение аукциона (%d/4)...", eng.retries)
+                FireEngineUpdate()
                 return
             end
+            eng.scanRespondedPasses = (eng.scanRespondedPasses or 0) + 1
             -- If a combined q=2..6 search pass hit a server cap (truncated / >=200 rows), enqueue a dedicated green-only pass (qmask=4)
             local curPass = eng.scanPasses[eng.scanPassIdx]
             local totSrv = tonumber(t[2]) or 0
             local shownSrv = tonumber(t[3]) or 0
             local maybeTrunc = (totSrv > shownSrv and shownSrv > 0) or ((eng.passRowCount or 0) >= 200)
-            if curPass and not curPass.qmask and maybeTrunc and #eng.scanPasses < 10 then
+            if curPass and curPass.isRecipePass and curPass.profSubs and #curPass.profSubs > 1 and maybeTrunc and #eng.scanPasses < 16 then
+                for _, pSub in ipairs(curPass.profSubs) do
+                    eng.scanPasses[#eng.scanPasses + 1] = {
+                        label = "Рецепты (#" .. pSub .. ")",
+                        filter = "9:" .. pSub .. ":-1",
+                        qmask = QMASK_RECIPE,
+                        isRecipePass = true,
+                    }
+                end
+            elseif curPass and not curPass.qmask and maybeTrunc and #eng.scanPasses < 10 then
                 eng.scanPasses[#eng.scanPasses + 1] = {
                     label = curPass.label .. " (зеленые)",
                     filter = curPass.filter,
@@ -1055,10 +1215,11 @@ do
             }
         elseif op == "IE" and eng.state == "BUY_FETCH_LOTS" and eng.curSeq and tonumber(t[1]) == eng.curSeq then
             eng.curSeq = nil
-            if (t[3] == "busy" or t[4] == "busy") and eng.retries < 2 then
-                eng.retries = eng.retries + 1
+            local ieSt = tostring(t[4] or t[3] or "")
+            if (ieSt == "busy" or (t[3] == "busy") or (t[4] == "busy")) and (eng.retries or 0) < 3 then
+                eng.retries = (eng.retries or 0) + 1
                 eng.fetchedLots = nil
-                eng.waitUntil = GetTime() + AH_BUSY_RETRY
+                eng.waitUntil = GetTime() + (AH_BUSY_RETRY * eng.retries)
                 eng.timeoutAt = 0
                 return
             end
@@ -1069,7 +1230,7 @@ do
             if bestLot then
                 eng.pendingBid = { item = cur, lot = bestLot, liveStats = liveStats or cur.gainNowStats or 0 }
                 eng.state = "BUY_SEND_BID"
-                eng.waitUntil = eng.lastSendAt + AH_GAP
+                eng.waitUntil = NextSafeSendAt()
                 eng.timeoutAt = 0
                 driver:Show()
             else
@@ -1119,10 +1280,22 @@ do
                     end
                     local stGain = pb.liveStats or pb.item.gainNowStats or 0
                     eng.gainedStats = eng.gainedStats + stGain
-                    AP.Chat(string.format(
-                        "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплено:|r %s (|cff40ff40+%d стат|r) за %s",
-                        ItemColorName(pb.item), stGain, FormatCoinsPlain(pb.lot.buyout)
-                    ))
+                    if pb.item.isRecipe then
+                        AP.Chat(string.format(
+                            "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплен рецепт:|r %s (|cff38bdf8%s|r) за %s",
+                            ItemColorName(pb.item), tostring(pb.item.recipeProfName or "Рецепт"), FormatCoinsPlain(pb.lot.buyout)
+                        ))
+                    elseif stGain <= 0 and (pb.item.remainStats or 0) > 0 then
+                        AP.Chat(string.format(
+                            "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплен дубль (до Титана):|r %s (до 90%%: |cff40ff40+%d стат|r) за %s",
+                            ItemColorName(pb.item), pb.item.remainStats or 0, FormatCoinsPlain(pb.lot.buyout)
+                        ))
+                    else
+                        AP.Chat(string.format(
+                            "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплено:|r %s (|cff40ff40+%d стат|r) за %s",
+                            ItemColorName(pb.item), stGain, FormatCoinsPlain(pb.lot.buyout)
+                        ))
+                    end
                 else
                     if pb.lot and pb.lot.id then eng.failedLotIds[pb.lot.id] = true end
                     eng.failedCount = eng.failedCount + 1
@@ -1168,6 +1341,7 @@ do
                 end
             end
         elseif event == "AUCTION_HOUSE_CLOSED" then
+            eng.postScanNoteUntil = 0
             if eng.state ~= "IDLE" then
                 AP:StopAuctionEngine("Аукцион закрыт")
             end
@@ -1377,12 +1551,12 @@ do
         b.label = fs
 
         function b:Sync()
-            local on = AP:GetSetting(settingKey) ~= false
+            local on = (AP:GetSetting(settingKey) == true)
             PS.StyleCheck(self.chk, self.mark, on)
             self.label:SetTextColor(on and 0.94 or 0.56, on and 0.96 or 0.60, on and 0.98 or 0.68)
         end
         b:SetScript("OnClick", function(self)
-            AP:SetSetting(settingKey, AP:GetSetting(settingKey) == false)
+            AP:SetSetting(settingKey, not (AP:GetSetting(settingKey) == true))
             self:Sync()
         end)
         b:SetScript("OnEnter", function(self)
@@ -1494,6 +1668,7 @@ do
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:SetText("|cffffd200Серверный скан аукциона|r")
             GameTooltip:AddLine("Сканирует Оружие, Доспехи вашего класса, Бижутерию, Плащи и Щиты через серверный протокол PrimeAH (без ручного перелистывания).", 0.9, 0.9, 0.9, true)
+            GameTooltip:AddLine("Внимание: после скана предметов действует серверное охлаждение - покупка сразу после скана недоступна, подождите несколько секунд.", 1.0, 0.80, 0.35, true)
             GameTooltip:Show()
         end)
         f.scanBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1506,6 +1681,7 @@ do
             GameTooltip:SetText("|cffffd200Безопасный автовыкуп|r")
             GameTooltip:AddLine("По очереди проверяет живые лоты и выкупает только подходящие под лимиты.", 0.9, 0.9, 0.9, true)
             GameTooltip:AddLine("Защита: перепроверка цены перед выкупом, пропуск своих/уже имеющихся вещей, ЧС и неподтвержденной ковки.", 0.65, 0.92, 0.72, true)
+            GameTooltip:AddLine("После скана предметов действует серверное охлаждение: покупка сразу после скана недоступна, подождите несколько секунд.", 1.0, 0.80, 0.35, true)
             GameTooltip:AddLine("Повторное нажатие мгновенно останавливает очередь.", 0.95, 0.75, 0.45, true)
             GameTooltip:Show()
         end)
@@ -1538,13 +1714,17 @@ do
         f.reserveEB, f.reserveWrap = MakeNumericInput(ctrl, "Резерв з.:", 268, -32, 58, "aucReserveGold",
             "Несгораемый остаток золота", "Автовыкуп остановится, если покупка опустит ваш баланс ниже этой суммы. 0 - без резерва.")
 
-        -- Row 3: Quick toggles
-        f.chkNew = MakeCompactToggle(ctrl, 8, -54, 88, "Новые", "aucBuyNew",
+        -- Row 3: Quick toggles (all 5 fit cleanly within 434px)
+        f.chkNew = MakeCompactToggle(ctrl, 8, -54, 62, "Новые", "aucBuyNew",
             "Автовыкуп новых вещей", "Выкупать непоглощенные предметы (дадут минимум +20% статов).")
-        f.chkForge = MakeCompactToggle(ctrl, 102, -54, 118, "Ковка (подтв.)", "aucBuyForge",
-            "Автовыкуп подтвержденной ковки", "Выкупать вещи с тиром ковки выше текущего. Лоты [Пров.] без подтверждения сервера НИКОГДА не автовыкупаются.")
-        f.chkSkipOwned = MakeCompactToggle(ctrl, 232, -54, 150, "Без дублей (сумки/банк)", "aucSkipOwned",
-            "Пропускать уже имеющиеся", "Не покупать вещь, если она уже лежит в сумках, надета, в банке, Банке вещей или у сборщика.")
+        f.chkForge = MakeCompactToggle(ctrl, 72, -54, 60, "Ковка", "aucBuyForge",
+            "Автовыкуп подтвержденной ковки", "Выкупать вещи с тиром ковки выше текущего.")
+        f.chkTitan = MakeCompactToggle(ctrl, 134, -54, 82, "До Титана", "aucBuyToTitan",
+            "Автовыкуп вещей без фул Титана (для ковки)", "Разрешает автовыкуп 1 копии вещей, которые еще не поглощены до Титана (90%), даже если тир лота обычный - чтобы перековать их у Вальдриса. Всегда соблюдает Макс. з., Резерв з. и «Без дублей».")
+        f.chkRecipes = MakeCompactToggle(ctrl, 218, -54, 74, "Рецепты", "aucBuyRecipes",
+            "Скан и автовыкуп неизученных рецептов", "Ищет и выкупает только те неизученные рецепты ваших профессий, которые можно изучить прямо сейчас (хватает навыка профессии, уровня персонажа и остальных требований; проверяет «Уже известно», сумки/банк, лимит «Макс. з.» и резерв).")
+        f.chkSkipOwned = MakeCompactToggle(ctrl, 296, -54, 130, "Без дублей", "aucSkipOwned",
+            "Пропускать уже имеющиеся (сумки/банк)", "Не покупать вещь или рецепт, если они уже лежат в сумках, надеты, в банке, Банке вещей или у сборщика.")
 
         local listBox = CreateFrame("Frame", nil, f)
         listBox:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -133)
@@ -1601,21 +1781,28 @@ do
                             tg = "|cffff6060[ЧС]|r "
                         elseif it.ownedWhere then
                             tg = "|cfffbbf24[Есть]|r "
+                        elseif it.isRecipe then
+                            tg = "|cff38bdf8[Рец]|r "
                         elseif it.isNew then
                             tg = "|cff40ff40[Нов]|r "
                         elseif it.needsForgeCheck then
-                            tg = "|cffffd200[Пров.]|r "
+                            tg = (opts.buyToTitan == true) and "|cffc084fc[Тит]|r " or "|cffffd200[Пров.]|r "
                         else
                             tg = "|cffffd200[Ков]|r "
                         end
                         r.nameTxt:SetText(tg .. ItemColorName(it))
                         local statStr
-                        if (it.gainNowStats or 0) > 0 then
+                        if it.isRecipe then
+                            local rCol = it.uncachedMeta and "|cff94a3b8" or (it.recipeSkillLow and "|cfffbbf24" or "|cff38bdf8")
+                            statStr = rCol .. tostring(it.lotTierName or "Рецепт") .. "|r"
+                        elseif (it.gainNowStats or 0) > 0 then
                             if it.goldPerStat then
                                 statStr = string.format("|cff40ff40+%d|r |cff94a3b8(%.1fз)|r", it.gainNowStats, it.goldPerStat)
                             else
                                 statStr = "|cff40ff40+" .. it.gainNowStats .. " ст.|r"
                             end
+                        elseif it.needsForgeCheck and (it.remainStats or 0) > 0 and opts.buyToTitan == true then
+                            statStr = "|cffc084fcдо 90%:|r |cff40ff40+" .. it.remainStats .. "|r"
                         else
                             statStr = "|cff94a3b8" .. (it.lotTierName or "?") .. "|r"
                         end
@@ -1624,7 +1811,12 @@ do
                         r.priceTxt:SetText(pCol .. FormatCoins(it.buyout) .. "|r")
 
                         if r.buyBtn then
-                            local canSingle = (not engineBusy) and (not it.own) and (not it.commodity) and ((it.buyout or 0) > 0) and code ~= "bought" and code ~= "unverified_forge"
+                            local baseCanBuy = (not engineBusy) and (not it.own) and (not it.commodity) and ((it.buyout or 0) > 0) and code ~= "bought" and (not it.isCompleted)
+                            local isDupDash = baseCanBuy and (code == "unverified_forge")
+                            local canSingle = baseCanBuy and (code ~= "unverified_forge")
+                            r._isDupDash = isDupDash
+                            r._canAnySingle = canSingle or isDupDash
+                            PS.PaintBtn(r.buyBtn, "dark")
                             if code == "bought" then
                                 r.buyBtn.label:SetText("|cff34d399ОК|r")
                                 r.buyBtn:Disable()
@@ -1633,6 +1825,10 @@ do
                                 r.buyBtn.label:SetText(elig and "|cff86efacКуп.|r" or "Куп.")
                                 r.buyBtn:Enable()
                                 r.buyBtn:SetAlpha(elig and 1.0 or 0.72)
+                            elseif isDupDash then
+                                r.buyBtn.label:SetText("|cffcbd5e1-|r")
+                                r.buyBtn:Enable()
+                                r.buyBtn:SetAlpha(0.75)
                             else
                                 r.buyBtn.label:SetText("-")
                                 r.buyBtn:Disable()
@@ -1670,7 +1866,7 @@ do
             r.ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
             r.ic:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
 
-            r.buyBtn = PS.MakeBtn(r, 42, 20, "Куп.", "dark")
+            r.buyBtn = PS.MakeBtn(r, 46, 20, "Куп.", "dark")
             r.buyBtn:SetPoint("RIGHT", r, "RIGHT", -4, 0)
             r.buyBtn:SetScript("OnClick", function()
                 if r._it then AP:BuySingleAuctionCandidate(r._it) end
@@ -1678,14 +1874,35 @@ do
             r.buyBtn:SetScript("OnEnter", function(self)
                 local it = r._it
                 if not it then return end
+                if r._isDupDash then
+                    self.label:SetText("|cff38bdf8Дубль|r")
+                    self:SetAlpha(1.0)
+                    PS.PaintBtn(self, "gold")
+                end
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                GameTooltip:SetText("|cffffd200Мгновенный выкуп 1 шт.|r")
-                GameTooltip:AddLine("Предмет: " .. ItemColorName(it), 1, 1, 1)
-                GameTooltip:AddLine("Макс. цена выкупа: " .. FormatCoinsFull(it.buyout), 1, 0.85, 0.35)
-                GameTooltip:AddLine("Перед покупкой перепроверяется живой лот (цена не может вырасти выше указанной).", 0.8, 0.85, 0.9, true)
+                if r._isDupDash then
+                    GameTooltip:SetText("|cffffd200Купить дубль для ковки до Титана|r")
+                    GameTooltip:AddLine("Предмет: " .. ItemColorName(it), 1, 1, 1)
+                    GameTooltip:AddLine(string.format("Сейчас поглощено: %s (%d%%) | До Титана (90%%): |cff40ff40+%d стат|r",
+                        tostring(it.doneTierName or "Обычный"), tonumber(it.curPct) or 0, tonumber(it.remainStats) or 0), 0.78, 0.90, 1.0, true)
+                    GameTooltip:AddLine("Макс. цена выкупа: " .. FormatCoinsFull(it.buyout), 1, 0.85, 0.35)
+                    GameTooltip:AddLine("ЛКМ: выкупить 1 копию, чтобы перековать ее у Вальдриса до Титана. Перед покупкой перепроверяется живой лот (цена не вырастет выше указанной).", 0.8, 0.85, 0.9, true)
+                else
+                    GameTooltip:SetText("|cffffd200Мгновенный выкуп 1 шт.|r")
+                    GameTooltip:AddLine("Предмет: " .. ItemColorName(it), 1, 1, 1)
+                    GameTooltip:AddLine("Макс. цена выкупа: " .. FormatCoinsFull(it.buyout), 1, 0.85, 0.35)
+                    GameTooltip:AddLine("Перед покупкой перепроверяется живой лот (цена не может вырасти выше указанной).", 0.8, 0.85, 0.9, true)
+                end
                 GameTooltip:Show()
             end)
-            r.buyBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            r.buyBtn:SetScript("OnLeave", function(self)
+                if r._isDupDash then
+                    self.label:SetText("|cffcbd5e1-|r")
+                    self:SetAlpha(0.75)
+                    PS.PaintBtn(self, "dark")
+                end
+                GameTooltip:Hide()
+            end)
 
             r.priceTxt = PS.MakeText(r, "B", 11)
             r.priceTxt:SetPoint("RIGHT", r.buyBtn, "LEFT", -5, 0)
@@ -1723,7 +1940,7 @@ do
                 if IsAltKeyDown() and mBtn == "LeftButton" then
                     local engBusy = AP.aucEngine and AP.aucEngine.state ~= "IDLE"
                     local canSingle = (not engBusy) and (not it.own) and (not it.commodity) and ((it.buyout or 0) > 0)
-                        and self._eligCode ~= "bought" and self._eligCode ~= "unverified_forge"
+                        and self._eligCode ~= "bought" and (not it.isCompleted)
                     if canSingle then
                         AP:BuySingleAuctionCandidate(it)
                     end
@@ -1764,21 +1981,35 @@ do
                 else
                     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 end
-                local gpsPart = it.goldPerStat and string.format(" | %.1f зол./стат", it.goldPerStat) or ""
                 local abLine = self._elig
                     and "|cff40ff40Автовыкуп: Подходит|r"
                     or ("|cffffa040Автовыкуп: Пропуск - " .. tostring(self._eligReason or "?") .. "|r")
-                AP:BuildItemTooltip(GameTooltip, it.itemId, {
-                    sfx = it.sfx,
-                    link = it.link,
-                    name = it.name,
-                    quality = it.quality,
-                    tier = it.lotTier,
-                    extraLine = string.format("Лот аука: %s | Выкуп: %s%s (+%d%%, +%d стат%s)\n%s",
-                        tostring(it.lotTierName or "?"), FormatCoinsFull(it.buyout), it.own and " (ваш)" or "",
-                        it.gainNowPct or 0, it.gainNowStats or 0, gpsPart, abLine),
-                    hint = "|cff94a3b8ЛКМ: открыть лот | ПКМ: пропустить в сессии | Alt+ЛКМ / Куп.: выкупить | Shift+ЛКМ: в чат|r",
-                })
+                if it.isRecipe then
+                    local okH = pcall(GameTooltip.SetHyperlink, GameTooltip, it.link or ("item:" .. it.itemId))
+                    if not okH then
+                        GameTooltip:SetText(ItemColorName(it))
+                    end
+                    GameTooltip:AddLine(" ")
+                    local skNote = (it.recipeReqSkill and it.recipeReqSkill > 0)
+                        and string.format(" (навык %d, ваш %d)", it.recipeReqSkill, it.recipeMySkill or 0) or ""
+                    GameTooltip:AddLine(string.format("|cff38bdf8Рецепт:|r %s%s | Выкуп: %s%s",
+                        tostring(it.recipeProfName or "Профессия"), skNote, FormatCoinsFull(it.buyout), it.own and " (ваш)" or ""), 0.9, 0.94, 1.0, true)
+                    GameTooltip:AddLine(abLine, 1, 1, 1, true)
+                    GameTooltip:AddLine("|cff94a3b8ЛКМ: открыть лот | ПКМ: пропустить в сессии | Alt+ЛКМ / Куп.: выкупить | Shift+ЛКМ: в чат|r", 0.7, 0.75, 0.85, true)
+                else
+                    local gpsPart = it.goldPerStat and string.format(" | %.1f зол./стат", it.goldPerStat) or ""
+                    AP:BuildItemTooltip(GameTooltip, it.itemId, {
+                        sfx = it.sfx,
+                        link = it.link,
+                        name = it.name,
+                        quality = it.quality,
+                        tier = it.lotTier,
+                        extraLine = string.format("Лот аука: %s | Выкуп: %s%s (+%d%%, +%d стат%s)\n%s",
+                            tostring(it.lotTierName or "?"), FormatCoinsFull(it.buyout), it.own and " (ваш)" or "",
+                            it.gainNowPct or 0, it.gainNowStats or 0, gpsPart, abLine),
+                        hint = "|cff94a3b8ЛКМ: открыть лот | ПКМ: пропустить в сессии | Alt+ЛКМ / Куп.: выкупить | Shift+ЛКМ: в чат|r",
+                    })
+                end
                 GameTooltip:Show()
             end)
             r:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1876,6 +2107,15 @@ do
                     elseif info.needsForge then
                         row._apTag:SetText("|cffffd200" .. (info.curPct or 0) .. "%|r")
                         row._apTagBox:SetBackdropBorderColor(0.95, 0.72, 0.18, 0.85)
+                        row._apTagBox:Show()
+                    else
+                        row._apTagBox:Hide()
+                    end
+                elseif AP:GetSetting("aucBuyRecipes") == true and AP:IsRecipeItem(eid, link, metaH) then
+                    local recCand = AP:BuildAuctionRecipeCandidate(eid, row.data.minBuy or 0, 1, row.data.own, row.data.name, row.data.quality, { link = link, class = row.data.class })
+                    if recCand and not recCand.uncachedMeta then
+                        row._apTag:SetText("|cff38bdf8Рец.|r")
+                        row._apTagBox:SetBackdropBorderColor(0.22, 0.74, 0.97, 0.85)
                         row._apTagBox:Show()
                     else
                         row._apTagBox:Hide()
@@ -1981,7 +2221,7 @@ do
             if not okC then ReportAucErr("GetActiveAuctionCandidates", cands) end
             cands = {}
         end
-        local elig, estCopper, estStats = AP:GetAuctionAutoBuyPreview(cands)
+        local elig, estCopper, estStats, estRecipes = AP:GetAuctionAutoBuyPreview(cands)
         local eng = AP.aucEngine
 
         if #elig > 0 then
@@ -2035,13 +2275,24 @@ do
             end
             if aucFrame.chkNew then aucFrame.chkNew:Sync() end
             if aucFrame.chkForge then aucFrame.chkForge:Sync() end
+            if aucFrame.chkTitan then aucFrame.chkTitan:Sync() end
+            if aucFrame.chkRecipes then aucFrame.chkRecipes:Sync() end
             if aucFrame.chkSkipOwned then aucFrame.chkSkipOwned:Sync() end
 
+            local postScanCooldown = (kind == "prime") and eng and ((eng.postScanNoteUntil or 0) > GetTime())
             if isScanning or isBuying then
                 aucFrame.sub:SetText("|cff38bdf8" .. tostring(eng.statusText or "Выполнение...") .. "|r")
+            elseif postScanCooldown then
+                aucFrame.sub:SetText("|cffffd200Охлаждение после скана: покупка сразу недоступна (~5 сек)|r")
             elseif #elig > 0 then
-                aucFrame.sub:SetText(string.format("Лотов: %d | Под выкуп: |cff40ff40%d|r (~%s, |cff40ff40+%d стат|r)",
-                    #cands, #elig, FormatCoins(estCopper), estStats))
+                local recTail = (estRecipes and estRecipes > 0) and string.format(", |cff38bdf8рец: %d|r", estRecipes) or ""
+                if estStats > 0 then
+                    aucFrame.sub:SetText(string.format("Лотов: %d | Под выкуп: |cff40ff40%d|r (~%s, |cff40ff40+%d стат|r%s)",
+                        #cands, #elig, FormatCoins(estCopper), estStats, recTail))
+                else
+                    aucFrame.sub:SetText(string.format("Лотов: %d | Под выкуп: |cff40ff40%d|r (~%s%s)",
+                        #cands, #elig, FormatCoins(estCopper), recTail))
+                end
             elseif eng and eng.statusText ~= "" and #cands == 0 then
                 aucFrame.sub:SetText("|cffcbd5e1" .. eng.statusText .. "|r")
             else
@@ -2166,7 +2417,7 @@ do
     AP:RegisterCallback("SETTINGS_UPDATED", function(_, k)
         if k == "showAuctionUI" or k == "aucBtnPos" or k == "aucDocked" or k == "aucFramePos"
             or k == "aucMaxPriceGold" or k == "aucMaxPerStatGold" or k == "aucReserveGold"
-            or k == "aucBuyNew" or k == "aucBuyForge" or k == "aucSkipOwned" or k == "aucSortBy" then
+            or k == "aucBuyNew" or k == "aucBuyForge" or k == "aucBuyToTitan" or k == "aucBuyRecipes" or k == "aucSkipOwned" or k == "aucSortBy" then
             AP:RefreshAuctionHelper()
         end
     end)
@@ -2180,6 +2431,10 @@ do
     aucEv:RegisterEvent("PLAYER_MONEY")
     aucEv:RegisterEvent("BAG_UPDATE")
     aucEv:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+    aucEv:RegisterEvent("SKILL_LINES_CHANGED")
+    aucEv:RegisterEvent("TRADE_SKILL_UPDATE")
+    aucEv:RegisterEvent("PLAYER_LEVEL_UP")
+    aucEv:RegisterEvent("CHAT_MSG_SYSTEM")
     aucEv:SetScript("OnEvent", function(_, event, a1)
         if event == "PLAYER_LOGIN" or (event == "ADDON_LOADED" and (a1 == "PrimeAuctionHouse" or a1 == "Blizzard_AuctionUI")) then
             TryHookAuctionFrames()
@@ -2189,6 +2444,19 @@ do
         elseif event == "BAG_UPDATE" or event == "PLAYER_EQUIPMENT_CHANGED" then
             if IsAnyAuctionOpen() then
                 AP.After(0.15, function() AP:RefreshAuctionHelper() end, "ap_auc_inv")
+            end
+        elseif event == "SKILL_LINES_CHANGED" or event == "TRADE_SKILL_UPDATE" or event == "PLAYER_LEVEL_UP" then
+            if type(AP.InvalidateRecipeKnownCache) == "function" then AP:InvalidateRecipeKnownCache() end
+            if IsAnyAuctionOpen() then
+                AP.After(0.15, function() AP:RefreshAuctionHelper() end, "ap_auc_inv")
+            end
+        elseif event == "CHAT_MSG_SYSTEM" and type(a1) == "string" then
+            local low = AP.Norm and AP.Norm(a1) or a1:lower()
+            if low:find("вы изучили", 1, true) or low:find("новый рецепт", 1, true) or low:find("learned how to create", 1, true) then
+                if type(AP.InvalidateRecipeKnownCache) == "function" then AP:InvalidateRecipeKnownCache() end
+                if IsAnyAuctionOpen() then
+                    AP.After(0.15, function() AP:RefreshAuctionHelper() end, "ap_auc_inv")
+                end
             end
         elseif event == "AUCTION_HOUSE_CLOSED" then
             AP:RefreshAuctionHelper()

@@ -1355,6 +1355,23 @@ local function BuildSummaryTab(parent)
         c4.body:SetPoint("TOPLEFT", c4, "TOPLEFT", 10, -31)
         c4.body:SetPoint("BOTTOMRIGHT", c4, "BOTTOMRIGHT", -10, 8)
     end
+    local statsCalcBtn = PS.MakeBtn(c4, 96, 18, "Расчёт", "gold")
+    PS.AttachBtnIcon(statsCalcBtn, "ii_perks", "Interface\\Icons\\INV_Misc_Book_09", 12)
+    statsCalcBtn:SetPoint("TOPRIGHT", c4, "TOPRIGHT", -8, -7)
+    statsCalcBtn:SetScript("OnClick", function()
+        if type(AP.ToggleStatsCalc) == "function" then
+            AP:ToggleStatsCalc("summary")
+        end
+    end)
+    statsCalcBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("|cffffd200Калькулятор статов и множителей|r")
+        GameTooltip:AddLine("Открывает полный разбор: чары слотов, перки, гильдия, Paragon, баффы и прогноз статов к бою по сложностям 0-4.", 0.9, 0.9, 0.9, true)
+        GameTooltip:AddLine("Быстрая команда: /ap stats", 0.55, 0.85, 1.0)
+        GameTooltip:Show()
+    end)
+    statsCalcBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    c4._statsCalcBtn = statsCalcBtn
     box._c1 = c1
     box._c3 = c3
     box._c4 = c4
@@ -3611,6 +3628,13 @@ do
         st.selZoneRec = sel
         local items, za = CollectStandaloneZoneItems(sel)
         st.items = items
+        if sel and sel.zoneId and type(AP.WarmZoneUncachedStubs) == "function" then
+            AP:WarmZoneUncachedStubs(sel.zoneId, function()
+                if instFrame and instFrame:IsShown() then
+                    RefreshStandaloneAll()
+                end
+            end)
+        end
 
         if sel then
             local icPath = (type(AP.GetZoneIcon) == "function") and AP:GetZoneIcon(sel.zoneId, sel.isRaid, true) or "Interface\\Icons\\INV_Misc_Map_01"
@@ -4036,6 +4060,16 @@ do
                     hint = "|cff94a3b8ЛКМ: осмотр | Shift+ЛКМ: в чат | Ctrl+ЛКМ: примерить|r",
                 })
                 GameTooltip:Show()
+                if type(AP.CanHeroAbsorb) == "function" and not AP:CanHeroAbsorb(it.id, it.link) then
+                    if type(AP.InvalidateZoneCache) == "function" then AP:InvalidateZoneCache(it.zoneId) end
+                    if type(AP.After) == "function" then
+                        AP.After(0.15, function()
+                            if instFrame and instFrame:IsShown() then
+                                RefreshStandaloneAll()
+                            end
+                        end, "ap_inst_prune")
+                    end
+                end
             end)
             r:SetScript("OnLeave", function() GameTooltip:Hide() end)
             r:SetScript("OnClick", function(self)
