@@ -3090,12 +3090,12 @@ local function BuildSettingsTab(parent)
     tabWidBtn:SetScript("OnClick", function() box.subTab = "widgets"; UpdateSubTabs() end)
     tabBlkBtn:SetScript("OnClick", function() box.subTab = "blocks"; UpdateSubTabs() end)
 
-    AddToggle(rightCard, 10, -38, 344, 22, "wedAuto", "Приоритет ковки по средам", "По средам (в день скидки на ковку) сразу открывает список недокованных вещей.")
-    AddToggle(rightCard, 10, -62, 344, 22, "excludeHeavyQuests", "Скрывать долгие квест-цепочки", "Убирает из рейтинга подземелий предметы из слишком длинных квестовых цепочек.")
-    AddToggle(rightCard, 10, -86, 344, 22, "autoWarmStats", "Тихая дозагрузка характеристик", "Плавно подгружает редкие вещи в фоне после входа в игру, чтобы интерфейс не тормозил.")
+    AddToggle(rightCard, 10, -37, 344, 21, "wedAuto", "Приоритет ковки по средам", "По средам (в день скидки на ковку) сразу открывает список недокованных вещей.")
+    AddToggle(rightCard, 10, -60, 344, 21, "excludeHeavyQuests", "Скрывать долгие квест-цепочки", "Убирает из рейтинга подземелий предметы из слишком длинных квестовых цепочек.")
+    AddToggle(rightCard, 10, -83, 344, 21, "autoWarmStats", "Тихая дозагрузка характеристик", "Плавно подгружает редкие вещи в фоне после входа в игру, чтобы интерфейс не тормозил.")
 
     local vdLbl = PS.MakeText(rightCard, "R", 11.5)
-    vdLbl:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -114)
+    vdLbl:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -110)
     vdLbl:SetText("Интервал автоковки:")
     vdLbl:SetTextColor(0.92, 0.90, 0.84)
 
@@ -3112,7 +3112,7 @@ local function BuildSettingsTab(parent)
     end
 
     local vdAutoBtn = PS.MakeBtn(rightCard, 44, 20, "Авто", "green")
-    vdAutoBtn:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -12, -111)
+    vdAutoBtn:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -12, -108)
     vdAutoBtn:SetScript("OnClick", function()
         if type(AP.SetValdrisDelaySec) == "function" then AP:SetValdrisDelaySec(0) end
         box.RefreshData()
@@ -3157,36 +3157,36 @@ local function BuildSettingsTab(parent)
         b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     end
 
-    AddSetDiv(rightCard, -138)
+    AddSetDiv(rightCard, -133)
     local talHdr = PS.MakeText(rightCard, "H", 13, "GameFontNormal")
-    talHdr:SetPoint("TOPLEFT", 12, -143)
+    talHdr:SetPoint("TOPLEFT", 12, -138)
     talHdr:SetText("|cffffd200Взаимодействие с питомцем Талориан|r")
 
-    local talModeBtn = PS.MakeBtn(rightCard, 344, 22, "Режим Талориана: Авто", "dark")
-    talModeBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -161)
+    local talModeBtn = PS.MakeBtn(rightCard, 174, 22, "Режим Талориана: Авто", "dark")
+    talModeBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -156)
     talModeBtn:SetScript("OnClick", function()
         local cur = AP:GetSetting("talorianMode")
         AP:SetSetting("talorianMode", (cur == "off") and "auto" or "off")
         box.RefreshData()
     end)
 
+    local testTalBtn = PS.MakeBtn(rightCard, 164, 22, "Окно Талориана", "green")
+    testTalBtn:SetPoint("LEFT", talModeBtn, "RIGHT", 6, 0)
+    testTalBtn:SetScript("OnClick", function() AP:OpenTalorianUI() end)
+
     local talInfo = PS.MakeText(rightCard, "R", 11)
     if talInfo.SetSpacing then talInfo:SetSpacing(2) end
-    talInfo:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -186)
+    talInfo:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -182)
     talInfo:SetPoint("RIGHT", rightCard, "RIGHT", -12, 0)
     talInfo:SetJustifyH("LEFT")
 
-    local testTalBtn = PS.MakeBtn(rightCard, 188, 22, "Открыть окно Талориана", "green")
-    testTalBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -230)
-    testTalBtn:SetScript("OnClick", function() AP:OpenTalorianUI() end)
-
-    AddSetDiv(rightCard, -256)
+    AddSetDiv(rightCard, -214)
     local srvHdr = PS.MakeText(rightCard, "H", 13, "GameFontNormal")
-    srvHdr:SetPoint("TOPLEFT", 12, -262)
+    srvHdr:SetPoint("TOPLEFT", 12, -219)
     srvHdr:SetText("|cffffd200Автопоглощение и автопродажа|r")
 
     local srvAutoBtn = PS.MakeBtn(rightCard, 206, 22, "Автопоглощение: ?", "dark")
-    srvAutoBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -282)
+    srvAutoBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -237)
     srvAutoBtn:SetScript("OnClick", function()
         local as = AP:GetAutoSwapSummary()
         AP:SetAutoAbsorb(not (as.on == true))
@@ -3202,7 +3202,7 @@ local function BuildSettingsTab(parent)
     end)
 
     local srvSellBtn = PS.MakeBtn(rightCard, 344, 22, "Автопродажа поглощенных: ?", "dark")
-    srvSellBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -308)
+    srvSellBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -263)
     srvSellBtn:SetScript("OnClick", function()
         local as = AP:GetAutoSwapSummary()
         if not as.unlocked then
@@ -3213,45 +3213,72 @@ local function BuildSettingsTab(parent)
         AP.After(0.25, function() box.RefreshData() end, "ap_ui_srv_ref")
     end)
 
-    AddSetDiv(rightCard, -336)
+    AddSetDiv(rightCard, -291)
     local infoHdr = PS.MakeText(rightCard, "H", 13, "GameFontNormal")
-    infoHdr:SetPoint("TOPLEFT", 12, -342)
+    infoHdr:SetPoint("TOPLEFT", 12, -296)
     infoHdr:SetText("|cffffd200О проекте AttuneParser|r |cff38bdf8v" .. tostring(AP.VERSION) .. "|r")
 
     local verStatusFs = PS.MakeText(rightCard, "B", 11)
-    verStatusFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -12, -344)
+    verStatusFs:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -12, -298)
     verStatusFs:SetJustifyH("RIGHT")
     verStatusFs:SetText("|cff4ade80Актуально|r")
 
-    local ghLbl = PS.MakeText(rightCard, "R", 11, "GameFontDisableSmall")
-    ghLbl:SetPoint("TOPLEFT", 12, -362)
-    ghLbl:SetText("Ссылка на аддон (GitHub, Ctrl+C):")
-
-    local ghUrl = tostring(AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser")
-    local ghEdit = CreateFrame("EditBox", "AttuneParserGithubLinkEditBox", rightCard)
-    ghEdit:SetSize(256, 22)
-    ghEdit:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -378)
-    PS.StyleInput(ghEdit)
-    PS.WireEditBox(ghEdit)
-    PS.ApplyFont(ghEdit, "R", 11)
-    if ghEdit.SetTextInsets then ghEdit:SetTextInsets(6, 6, 0, 0) end
-    ghEdit:SetText(ghUrl)
-    ghEdit:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
-    if ghEdit.HookScript then
-        ghEdit:HookScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
-    else
-        ghEdit:SetScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
-    end
-    ghEdit:SetScript("OnTextChanged", function(self)
-        if self:GetText() ~= ghUrl then
-            self:SetText(ghUrl)
-            if self.HighlightText then self:HighlightText() end
+    local function MakeCopyEdit(card, globalName, yOff, urlVal)
+        local eb = CreateFrame("EditBox", globalName, card)
+        eb:SetSize(256, 22)
+        eb:SetPoint("TOPLEFT", card, "TOPLEFT", 12, yOff)
+        PS.StyleInput(eb)
+        PS.WireEditBox(eb)
+        PS.ApplyFont(eb, "R", 11)
+        if eb.SetTextInsets then eb:SetTextInsets(6, 6, 0, 0) end
+        eb:SetText(urlVal)
+        eb:SetScript("OnEscapePressed", function(self) if self.ClearFocus then self:ClearFocus() end end)
+        if eb.HookScript then
+            eb:HookScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
+        else
+            eb:SetScript("OnEditFocusGained", function(self) if self.HighlightText then self:HighlightText() end end)
         end
+        eb:SetScript("OnTextChanged", function(self)
+            if self:GetText() ~= urlVal then
+                self:SetText(urlVal)
+                if self.HighlightText then self:HighlightText() end
+            end
+        end)
+        eb:SetScript("OnChar", function(self)
+            self:SetText(urlVal)
+            if self.HighlightText then self:HighlightText() end
+        end)
+        return eb
+    end
+
+    local bugLbl = PS.MakeText(rightCard, "R", 11, "GameFontDisableSmall")
+    bugLbl:SetPoint("TOPLEFT", 12, -313)
+    bugLbl:SetText("По багам / Telegram (Ctrl+C):")
+
+    local tgUrl = tostring(AP.TELEGRAM_URL or "https://t.me/sodooqie")
+    local bugEdit = MakeCopyEdit(rightCard, "AttuneParserBugLinkEditBox", -327, tgUrl)
+
+    local bugCopyBtn = PS.MakeBtn(rightCard, 82, 22, "Выделить", "dark")
+    bugCopyBtn:SetPoint("LEFT", bugEdit, "RIGHT", 6, 0)
+    bugCopyBtn:SetScript("OnClick", function()
+        bugEdit:SetText(tgUrl)
+        if bugEdit.SetFocus then bugEdit:SetFocus() end
+        if bugEdit.HighlightText then bugEdit.HighlightText() end
     end)
-    ghEdit:SetScript("OnChar", function(self)
-        self:SetText(ghUrl)
-        if self.HighlightText then self:HighlightText() end
+    bugCopyBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("|cffffd200Обратная связь (Telegram)|r")
+        GameTooltip:AddLine("Пишите сюда по багам и предложениям (не нужно ждать в сети в игре). Нажмите и скопируйте через Ctrl+C.", 0.9, 0.9, 0.9, true)
+        GameTooltip:Show()
     end)
+    bugCopyBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    local ghLbl = PS.MakeText(rightCard, "R", 11, "GameFontDisableSmall")
+    ghLbl:SetPoint("TOPLEFT", 12, -355)
+    ghLbl:SetText("Последний релиз (GitHub, Ctrl+C):")
+
+    local ghUrl = tostring(AP.RELEASES_URL or AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser/releases/latest")
+    local ghEdit = MakeCopyEdit(rightCard, "AttuneParserGithubLinkEditBox", -369, ghUrl)
 
     local ghOpenBtn = PS.MakeBtn(rightCard, 82, 22, "Ссылка", "dark")
     ghOpenBtn:SetPoint("LEFT", ghEdit, "RIGHT", 6, 0)
@@ -3263,8 +3290,8 @@ local function BuildSettingsTab(parent)
     end)
     ghOpenBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("|cffffd200Ссылка на GitHub|r")
-        GameTooltip:AddLine("Открывает отдельное окно с выделенной ссылкой на страницу аддона для удобного копирования (Ctrl+C).", 0.9, 0.9, 0.9, true)
+        GameTooltip:SetText("|cffffd200Последний релиз (GitHub)|r")
+        GameTooltip:AddLine("Открывает отдельное окно с выделенной ссылкой на последний билд аддона для удобного копирования (Ctrl+C).", 0.9, 0.9, 0.9, true)
         GameTooltip:Show()
     end)
     ghOpenBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -3311,13 +3338,13 @@ local function BuildSettingsTab(parent)
         local showTalBtn = (bridgeOn or talLoaded)
         if showTalBtn then
             talInfo:SetText(string.format(
-                "Спутник Талориан: %s\nМодуль TalorianTP: %s\nАктивность связки: %s",
+                "Талориан: %s  |  TalorianTP: %s\nСвязка: %s",
                 petStr, modStr, linkStr
             ))
             testTalBtn:Show()
         else
             talInfo:SetText(string.format(
-                "Спутник Талориан: %s\nМодуль TalorianTP: %s\nАктивность связки: %s\n\nБез спутника аддон работает автономно.",
+                "Талориан: %s  |  TalorianTP: %s\nСвязка: %s (автономный режим)",
                 petStr, modStr, linkStr
             ))
             testTalBtn:Hide()
@@ -4434,6 +4461,8 @@ local function CreateMainWindow()
     f:SetScript("OnHide", function()
         local eb = rawget(_G, "AttuneParserGithubLinkEditBox")
         if eb and eb.ClearFocus then eb:ClearFocus() end
+        local bb = rawget(_G, "AttuneParserBugLinkEditBox")
+        if bb and bb.ClearFocus then bb:ClearFocus() end
         PlaySound("igCharacterInfoClose")
     end)
     return f
@@ -4445,6 +4474,8 @@ function AP:RefreshUI()
     if mainFrame.activeTab ~= "settings" then
         local eb = rawget(_G, "AttuneParserGithubLinkEditBox")
         if eb and eb.ClearFocus then eb:ClearFocus() end
+        local bb = rawget(_G, "AttuneParserBugLinkEditBox")
+        if bb and bb.ClearFocus then bb:ClearFocus() end
     end
     for k, panel in pairs(mainFrame.tabPanels) do
         if k == mainFrame.activeTab then
@@ -5096,9 +5127,9 @@ do
     end
 
     function AP:ShowGithubLinkDialog(remoteVer)
-        local url = tostring(AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser")
+        local url = tostring(AP.RELEASES_URL or AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser/releases/latest")
         if not linkFrame then
-            local f = CreatePopupDialog("AttuneParserLinkDialogFrame", 436, 162, 40, "|cffffd200Ссылка на " .. ADDON_TITLE .. " (GitHub)|r")
+            local f = CreatePopupDialog("AttuneParserLinkDialogFrame", 496, 166, 40, "|cffffd200Последний релиз " .. ADDON_TITLE .. " (GitHub)|r")
 
             f.sub = PS.MakeText(f, "R", 11.5)
             f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -52)
@@ -5106,11 +5137,11 @@ do
             f.sub:SetJustifyH("LEFT")
 
             local eb = CreateFrame("EditBox", "AttuneParserLinkDialogEditBox", f)
-            eb:SetSize(404, 26)
+            eb:SetSize(464, 26)
             eb:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -84)
             PS.StyleInput(eb)
             PS.WireEditBox(eb)
-            PS.ApplyFont(eb, "B", 12)
+            PS.ApplyFont(eb, "B", 11.5)
             if eb.SetTextInsets then eb:SetTextInsets(8, 8, 0, 0) end
             eb:SetText(url)
             eb:SetScript("OnEscapePressed", function(self)
@@ -5162,11 +5193,11 @@ do
         local rVer = remoteVer or AP:GetAvailableUpdateVersion()
         if rVer then
             linkFrame.sub:SetText(string.format(
-                "Доступна версия |cff4ade80v%s|r (у вас v%s). Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку:",
+                "Доступна версия |cff4ade80v%s|r (у вас v%s). Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на последний релиз:",
                 tostring(rVer), tostring(AP.VERSION)
             ))
         else
-            linkFrame.sub:SetText("Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на страницу аддона на GitHub:")
+            linkFrame.sub:SetText("Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на последний релиз на GitHub:")
         end
         linkFrame.editBox:SetText(url)
         linkFrame:Show()
@@ -5222,7 +5253,7 @@ do
 
         promptFrame._remoteVer = rVer
         promptFrame.body:SetText(string.format(
-            "Обнаружена более новая версия аддона %s!\nТекущая: |cff94a3b8v%s|r   ->   Новая: |cff4ade80v%s|r\n\nОткрыть окно с копируемой ссылкой на GitHub?",
+            "Обнаружена более новая версия аддона %s!\nТекущая: |cff94a3b8v%s|r   ->   Новая: |cff4ade80v%s|r\n\nОткрыть окно с копируемой ссылкой на последний релиз?",
             ADDON_TITLE, tostring(AP.VERSION), tostring(rVer)
         ))
         promptFrame:Show()

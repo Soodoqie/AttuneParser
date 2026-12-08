@@ -9,8 +9,10 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.5.0"
-AP.GITHUB_URL = "https://github.com/Soodoqie/AttuneParser"
+AP.VERSION = "1.5.1"
+AP.GITHUB_URL = "https://github.com/Soodoqie/AttuneParser/releases/latest"
+AP.RELEASES_URL = AP.GITHUB_URL
+AP.TELEGRAM_URL = "https://t.me/sodooqie"
 AP.Data = AP.Data or {}
 
 -- User-confirmed server tier defaults (replaced live when ASMSG_ATTUNE_TIERS arrives)
@@ -6224,10 +6226,11 @@ do
             end
             local rem = (type(AP.GetAvailableUpdateVersion) == "function") and AP:GetAvailableUpdateVersion() or nil
             AP.Chat(string.format(
-                "|cff38bdf8[AttuneParser]|r Версия: |cffffffffv%s|r%s | GitHub: |cff38bdf8%s|r",
+                "|cff38bdf8[AttuneParser]|r Версия: |cffffffffv%s|r%s | Последний релиз: |cff38bdf8%s|r | По багам (TG): |cff38bdf8%s|r",
                 tostring(AP.VERSION),
                 rem and (" (|cff40ff40доступна v" .. tostring(rem) .. "|r)") or " (актуально)",
-                tostring(AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser")
+                tostring(AP.RELEASES_URL or AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser/releases/latest"),
+                tostring(AP.TELEGRAM_URL or "https://t.me/sodooqie")
             ))
             if rem and type(AP.ShowUpdatePrompt) == "function" then
                 AP:ShowUpdatePrompt(rem, true)

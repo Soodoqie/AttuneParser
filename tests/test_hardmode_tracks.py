@@ -4955,15 +4955,25 @@ def run_suite_33_version_check_and_github(include_talorian=True):
     assert(AP:CompareVersions("999999.0.0", "1.3.18") == 0, "33.1e: reject absurd spoof version")
     assert(AP:CompareVersions("bad", "1.3.18") == 0, "33.1f: reject garbage string")
 
-    -- 33.2: Copyable GitHub link in AttuneParser Settings/Info tab + OnChar protection
+    -- 33.2: Copyable GitHub latest-release + Telegram links in AttuneParser Settings/Info tab + OnChar protection + focus clear
     AP:OpenUI("settings")
     local apGh = _G.AttuneParserGithubLinkEditBox
-    assert(apGh and apGh:GetText() == "https://github.com/Soodoqie/AttuneParser",
-        "33.2a: AttuneParserGithubLinkEditBox must contain repo URL! got=" .. tostring(apGh and apGh:GetText()))
+    assert(apGh and apGh:GetText() == "https://github.com/Soodoqie/AttuneParser/releases/latest",
+        "33.2a: AttuneParserGithubLinkEditBox must contain latest release URL! got=" .. tostring(apGh and apGh:GetText()))
     apGh:SetText("tampered")
     if apGh._scripts and apGh._scripts.OnChar then apGh._scripts.OnChar(apGh, "x") end
-    assert(apGh:GetText() == "https://github.com/Soodoqie/AttuneParser",
-        "33.2b: OnChar must immediately restore exact GitHub URL!")
+    assert(apGh:GetText() == "https://github.com/Soodoqie/AttuneParser/releases/latest",
+        "33.2b: OnChar must immediately restore exact GitHub latest release URL!")
+    local apTg = _G.AttuneParserBugLinkEditBox
+    assert(apTg and apTg:GetText() == "https://t.me/sodooqie",
+        "33.2c: AttuneParserBugLinkEditBox must contain Telegram URL! got=" .. tostring(apTg and apTg:GetText()))
+    apTg:SetText("tampered")
+    if apTg._scripts and apTg._scripts.OnChar then apTg._scripts.OnChar(apTg, "x") end
+    assert(apTg:GetText() == "https://t.me/sodooqie",
+        "33.2d: OnChar must immediately restore exact Telegram URL!")
+    apTg:SetFocus()
+    AP:OpenUI("top")
+    assert(apTg:HasFocus() == false, "33.2e: Leaving Settings tab must clear focus on AttuneParserBugLinkEditBox!")
 
     -- 33.3: Peer asking with older version gets V:<MY_VERSION> reply; self packet ignored
     local beforeRep = #sentVer
@@ -5002,8 +5012,8 @@ def run_suite_33_version_check_and_github(include_talorian=True):
     pr.yesBtn._scripts.OnClick(pr.yesBtn, "LeftButton")
     local ld = _G.AttuneParserLinkDialogFrame
     assert(not pr:IsShown() and ld and ld:IsShown(), "33.6a: Clicking Yes must close prompt and open LinkDialog!")
-    assert(ld.editBox and ld.editBox:GetText() == "https://github.com/Soodoqie/AttuneParser",
-        "33.6b: LinkDialog EditBox must show AttuneParser GitHub URL!")
+    assert(ld.editBox and ld.editBox:GetText() == "https://github.com/Soodoqie/AttuneParser/releases/latest",
+        "33.6b: LinkDialog EditBox must show AttuneParser latest release URL!")
     ld:Hide()
     ''')
 
@@ -5023,8 +5033,8 @@ def run_suite_33_version_check_and_github(include_talorian=True):
         -- 33.7: Copyable GitHub link in TalorianTP Settings/Info card + focus clear on tab switch
         TTP:OpenUI(4)
         local tGh = _G.TalorianGithubLinkEditBox
-        assert(tGh and tGh:GetText() == "https://github.com/Soodoqie/TalorianTP",
-            "33.7a: TalorianGithubLinkEditBox must contain TalorianTP GitHub URL! got=" .. tostring(tGh and tGh:GetText()))
+        assert(tGh and tGh:GetText() == "https://github.com/Soodoqie/TalorianTP/releases/latest",
+            "33.7a: TalorianGithubLinkEditBox must contain TalorianTP latest release URL! got=" .. tostring(tGh and tGh:GetText()))
         tGh:SetFocus()
         TTP:OpenUI(1)
         assert(tGh:HasFocus() == false, "33.7b: Leaving Tab 4 must clear focus on TalorianGithubLinkEditBox!")
@@ -5045,8 +5055,8 @@ def run_suite_33_version_check_and_github(include_talorian=True):
         tpr.yesBtn._scripts.OnClick(tpr.yesBtn, "LeftButton")
         local tld = _G.TalorianLinkDialogFrame
         assert(not tpr:IsShown() and tld and tld:IsShown(), "33.8e: Clicking Yes must open TalorianLinkDialogFrame!")
-        assert(tld.editBox and tld.editBox:GetText() == "https://github.com/Soodoqie/TalorianTP",
-            "33.8f: TalorianLinkDialogFrame EditBox must hold TalorianTP GitHub URL!")
+        assert(tld.editBox and tld.editBox:GetText() == "https://github.com/Soodoqie/TalorianTP/releases/latest",
+            "33.8f: TalorianLinkDialogFrame EditBox must hold TalorianTP latest release URL!")
         tld:Hide()
         ''')
 
@@ -6170,13 +6180,34 @@ def run_suite_38_final_audit_bugfixes(include_talorian=True):
     assert(zaRaw.recScore == nil and zaRaw.isLocked == nil,
         "38.1e: GetRecommendations must shallow-copy za instead of mutating shared zoneCache!")
 
-    -- 38.2: AttuneParserGithubLinkEditBox restores URL on OnTextChanged (Backspace/Cut)
+    -- 38.2: AttuneParserGithubLinkEditBox, AttuneParserBugLinkEditBox & ShowGithubLinkDialog use latest release + Telegram
     AP:OpenUI("settings")
     local ghe = _G.AttuneParserGithubLinkEditBox
     assert(ghe, "38.2: AttuneParserGithubLinkEditBox must exist")
+    assert(tostring(AP.GITHUB_URL):find("/releases/latest", 1, true), "38.2a: AP.GITHUB_URL must point to /releases/latest!")
     ghe:SetText("")
     ghe._scripts.OnTextChanged(ghe)
-    assert(ghe:GetText() == AP.GITHUB_URL, "38.2: OnTextChanged must restore exact GitHub URL after Backspace/Delete!")
+    assert(ghe:GetText() == AP.GITHUB_URL, "38.2: OnTextChanged must restore exact GitHub latest release URL after Backspace/Delete!")
+    local bge = _G.AttuneParserBugLinkEditBox
+    assert(bge, "38.2b: AttuneParserBugLinkEditBox must exist")
+    assert(bge:GetText() == "https://t.me/sodooqie", "38.2c: AttuneParserBugLinkEditBox must show https://t.me/sodooqie!")
+    bge:SetText("")
+    bge._scripts.OnTextChanged(bge)
+    assert(bge:GetText() == "https://t.me/sodooqie", "38.2d: AttuneParserBugLinkEditBox must restore Telegram URL on OnTextChanged!")
+    local ld = AP:ShowGithubLinkDialog("9.9.9")
+    assert(ld and ld.editBox and ld.editBox:GetText() == "https://github.com/Soodoqie/AttuneParser/releases/latest",
+        "38.2e: ShowGithubLinkDialog must show latest release URL! got=" .. tostring(ld and ld.editBox and ld.editBox:GetText()))
+    ld:Hide()
+    if type(_G.TalorianTP) == "table" then
+        assert(tostring(_G.TalorianTP.GITHUB_URL):find("/releases/latest", 1, true),
+            "38.2f: TalorianTP.GITHUB_URL must point to /releases/latest!")
+        if type(_G.TalorianTP.ShowGithubLinkDialog) == "function" then
+            local tld = _G.TalorianTP:ShowGithubLinkDialog("9.9.9")
+            assert(tld and tld.editBox and tld.editBox:GetText() == "https://github.com/Soodoqie/TalorianTP/releases/latest",
+                "38.2g: TalorianTP:ShowGithubLinkDialog must show latest release URL! got=" .. tostring(tld and tld.editBox and tld.editBox:GetText()))
+            tld:Hide()
+        end
+    end
 
     -- 38.3a: Uppercase ASMSG_WH_RESET/SET + multi-chunk ASMSG_WH_IBG append + ASMSG_IB_DEL decrement
     local SS = AP.serverSync
