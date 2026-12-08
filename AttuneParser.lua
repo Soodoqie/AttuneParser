@@ -9,7 +9,7 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.4.0"
+AP.VERSION = "1.4.1"
 AP.GITHUB_URL = "https://github.com/Soodoqie/AttuneParser"
 AP.Data = AP.Data or {}
 
@@ -496,6 +496,7 @@ do
             ibPutKeepSets = true,
             valdrisMaxTier = 3,
             valdrisSort = "default",
+            valdrisDelaySec = 0,
             valdrisAutoOpen = false,
             valdrisIncludeEquipped = false,
             valdrisIncludeBank = true,

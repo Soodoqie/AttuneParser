@@ -1472,6 +1472,29 @@ do
                     AP:PrintItemBankSplitPlan(true, 25, true)
                     return
                 end
+            elseif norm == "vdelay" or norm:sub(1, 7) == "vdelay " then
+                local rawMsg = tostring(msg or "")
+                local arg = rawMsg:match("^%s*%S+%s+(.-)%s*$")
+                if type(AP.SetValdrisDelaySec) == "function" and type(AP.GetValdrisEffectiveDelay) == "function" then
+                    if arg and arg ~= "" then
+                        local low = (AP.Norm and AP.Norm(arg)) or arg:lower()
+                        if low == "auto" or low == "авто" or low == "0" or low == "off" then
+                            AP:SetValdrisDelaySec(0)
+                        else
+                            local nVal = tonumber((arg:gsub(",", ".")))
+                            if nVal and nVal > 0 then
+                                AP:SetValdrisDelaySec(nVal)
+                            else
+                                AP.Chat("|cffffd200[AttuneParser]|r Укажите секунды (0.5-10.0) или auto, например: /ap vdelay 2.6")
+                                return
+                            end
+                        end
+                    end
+                    local eff, isCust, srvBase = AP:GetValdrisEffectiveDelay()
+                    AP.Chat(string.format("|cff38bdf8[AttuneParser]|r Интервал автоковки Вальдриса: %s (сервер %.1fс). Задать: /ap vdelay 2.6 | /ap vdelay auto",
+                        isCust and string.format("|cff40ff40%.1fс (свой)|r", eff) or string.format("|cff40ff40Авто (%.2fс)|r", eff), srvBase))
+                end
+                return
             elseif norm == "valdris" or norm == "forge" or norm:sub(1, 8) == "valdris " or norm:sub(1, 6) == "forge " then
                 local subCmd = (norm == "valdris" or norm == "forge") and ""
                     or (norm:match("^valdris%s+(.*)$") or norm:match("^forge%s+(.*)$") or "")
@@ -1511,12 +1534,34 @@ do
                         AP.Chat("|cff38bdf8[AttuneParser]|r Сортировка ковки: |cff40ff40" .. tostring(def and def.menuLabel or nm) .. "|r")
                     end
                     return
+                elseif (subCmd == "delay" or subCmd:sub(1, 6) == "delay ") and type(AP.SetValdrisDelaySec) == "function" and type(AP.GetValdrisEffectiveDelay) == "function" then
+                    local rawMsg = tostring(msg or "")
+                    local arg = rawMsg:match("^%s*%S+%s+%S+%s+(.-)%s*$")
+                    if arg and arg ~= "" then
+                        local low = (AP.Norm and AP.Norm(arg)) or arg:lower()
+                        if low == "auto" or low == "авто" or low == "0" or low == "off" then
+                            AP:SetValdrisDelaySec(0)
+                        else
+                            local nVal = tonumber((arg:gsub(",", ".")))
+                            if nVal and nVal > 0 then AP:SetValdrisDelaySec(nVal) end
+                        end
+                    end
+                    local eff, isCust, srvBase = AP:GetValdrisEffectiveDelay()
+                    AP.Chat(string.format("|cff38bdf8[AttuneParser]|r Интервал автоковки Вальдриса: %s (сервер %.1fс).",
+                        isCust and string.format("|cff40ff40%.1fс (свой)|r", eff) or string.format("|cff40ff40Авто (%.2fс)|r", eff), srvBase))
+                    return
                 elseif subCmd == "" and type(AP.GetValdrisUpgradeSummary) == "function" then
                     local vs = AP:GetValdrisUpgradeSummary(true)
+                    local eff, isCust = 3.15, false
+                    if type(AP.GetValdrisEffectiveDelay) == "function" then
+                        eff, isCust = AP:GetValdrisEffectiveDelay()
+                    end
                     AP.Chat(string.format(
-                        "|cff38bdf8[AttuneParser]|r Авто-улучшение ковки: окно=%s | готово=%d | цель<=%d | сорт=%s | авто=%s | Банк вещей=%s | надетые=%s | /ap forge go | stop | bank | eq | sort",
+                        "|cff38bdf8[AttuneParser]|r Авто-улучшение ковки: окно=%s | готово=%d | цель<=%d | сорт=%s | пауза=%s | авто=%s | Банк вещей=%s | надетые=%s | /ap forge go | stop | bank | eq | sort | delay",
                         vs.windowOpen and "|cff40ff40откр.|r" or "|cffff6060закр.|r",
-                        vs.eligibleCount or 0, vs.maxTier or 3, tostring(vs.sortMode or "default"), vs.autoOpen and "ВКЛ" or "ВЫКЛ", vs.includeBank and "ВКЛ" or "ВЫКЛ", vs.includeEquipped and "ВКЛ" or "ВЫКЛ"
+                        vs.eligibleCount or 0, vs.maxTier or 3, tostring(vs.sortMode or "default"),
+                        isCust and string.format("%.1fс", eff) or string.format("авто(%.2fс)", eff),
+                        vs.autoOpen and "ВКЛ" or "ВЫКЛ", vs.includeBank and "ВКЛ" or "ВЫКЛ", vs.includeEquipped and "ВКЛ" or "ВЫКЛ"
                     ))
                     return
                 end

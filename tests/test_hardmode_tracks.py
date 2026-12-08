@@ -1913,9 +1913,10 @@ def run_tests():
         "When cooldown elapsed, INFO st=0 must immediately fire ACMSG_IPROG_DO without extra tick delay! got=" .. tostring(_G._SENT_SRV[#_G._SENT_SRV].prefix))
     local doSentAt20 = _G._TIME
     _G._TIME = _G._TIME + 0.15
+    local resultAt20 = _G._TIME
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "0:0:2:63021:0:1:9099\tГотово", "WHISPER", "TestHero")
-    assert(AP.serverSync.valdris.nextDoAt and math.abs(AP.serverSync.valdris.nextDoAt - (doSentAt20 + 3.04)) < 0.05,
-        "Cooldown nextDoAt must anchor to DO send time (not delayed RESULT arrival)! got diff=" .. tostring((AP.serverSync.valdris.nextDoAt or 0) - doSentAt20))
+    assert(AP.serverSync.valdris.nextDoAt and math.abs(AP.serverSync.valdris.nextDoAt - (resultAt20 + 3.15)) < 0.05,
+        "Cooldown nextDoAt must anchor to RESULT arrival time + safe margin (not DO send time)! got diff=" .. tostring((AP.serverSync.valdris.nextDoAt or 0) - resultAt20))
     _G._TickAll(0.02)
     assert(AP.forgeBag[0][2] == 1 and _G._SENT_ADDON[#_G._SENT_ADDON].prefix == "ACMSG_IB_PUT" and _G._SENT_ADDON[#_G._SENT_ADDON].body == "255:24",
         "Done bank item 0:2 must return immediately via ACMSG_IB_PUT 255:24! got=" .. tostring(_G._SENT_ADDON[#_G._SENT_ADDON].prefix) .. ":" .. tostring(_G._SENT_ADDON[#_G._SENT_ADDON].body))
@@ -7431,6 +7432,152 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         AP:SetSetting("ibEquipFromBags", prevBags)
         AP:SetSetting("ibUseAAMask", prevMask)
         SS._ibClearCaches()
+    end
+
+    -- 40.12: Valdris cooldown anchor (RESULT arrival, not DO send), high-RTT smooth timer, adaptive THROTTLED backoff, custom valdrisDelaySec & /ap vdelay
+    do
+        local vp = AP.serverSync.valdris
+        local oIPF, oGNS, oGIL, oGCII = _G.ItemProgressFrame, _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo
+        local oGII2, oCAS2, oSSM = _G.GetItemInfo, _G.CustomAttuneItemStatus, _G.SendServerMessage
+        local prevDelay = AP:GetSetting("valdrisDelaySec")
+        local prevHello, prevMargin, prevNext, prevDone = vp.hello, vp.throttleMargin, vp.nextDoAt, vp.doneCount
+        local prevIncBank, prevIncEq = AP:GetSetting("valdrisIncludeBank"), AP:GetSetting("valdrisIncludeEquipped")
+
+        local fakeIPF = CreateFrame("Frame", "ItemProgressFrame", UIParent)
+        fakeIPF:Show()
+        _G.ItemProgressFrame = fakeIPF
+        AP.serverSync.tryHookValdris()
+
+        local sentMsgs = {}
+        _G.SendServerMessage = function(p, b) sentMsgs[#sentMsgs + 1] = { p = p, b = b } end
+        local bagLink = "|cffa335ee|Hitem:50603:0:0:0:0:0:0:0:80|h[Тестовая вещь]|h|r"
+        local bagItems = { [0] = { [1] = bagLink } }
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 16 or 0 end
+        _G.GetContainerItemLink = function(b, s) return bagItems[b] and bagItems[b][s] end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+        _G.GetItemInfo = function(id)
+            if id == 50603 or tostring(id):find("50603") then
+                return "Тестовая вещь", bagLink, 4, 264, 80, "Доспехи", "Латы", 1, "INVTYPE_HEAD", ""
+            end
+            return oGII2 and oGII2(id)
+        end
+        _G.CustomAttuneItemStatus = function(eid, forge)
+            if eid == 50603 then return (tonumber(forge) or 0) <= 0, false, 100, true end
+            return false, false, 0, false
+        end
+        AP:SetSetting("valdrisIncludeBank", false)
+        AP:SetSetting("valdrisIncludeEquipped", false)
+        AP:SetValdrisDelaySec(0)
+        vp.throttleMargin = nil
+
+        -- 40.12a: Server reports 2000ms throttle -> high RTT (0.75s) must STILL anchor nextDoAt = resultAt + 2.15s and show smooth 2.1с/2.2с (never jump straight to 1с!)
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_HELLO", "2:3:2000:120:1:1:1", "WHISPER", UnitName("player"))
+        local effA, isCustA, baseA = AP:GetValdrisEffectiveDelay()
+        assert(not isCustA and math.abs(baseA - 2.0) < 0.01 and math.abs(effA - 2.15) < 0.01,
+            "40.12a1: Auto effective delay on 2000ms server must be 2.15s! got=" .. tostring(effA))
+        _G._TIME = (_G._TIME or 200) + 10.0
+        local tSend = _G._TIME
+        vp.running = true
+        vp.doneCount = 0
+        vp.cleanStreak = 0
+        vp.throttleStreak = 0
+        vp.lastDoSentAt = tSend
+        vp.inFlightDo = { key = "0:1:" .. bagLink .. ":0", bag = 0, slot = 1, guid = 5511, entry = 50603, sfx = 0, rule = 1, from = 0, to = 1, name = "Тестовая вещь", link = bagLink, at = tSend }
+        _G._TIME = tSend + 0.75 -- simulated 750ms RTT + server processing delay
+        local tRes = _G._TIME
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "0:0:1:50603:0:1:5512\tГотово", "WHISPER", UnitName("player"))
+        assert(math.abs((vp.nextDoAt or 0) - (tRes + 2.15)) < 0.02,
+            "40.12a2: nextDoAt must anchor to RESULT arrival (+2.15s), NOT tSend! got diff=" .. tostring((vp.nextDoAt or 0) - tRes))
+        local goTxt = _G.AP_ValdrisAutoBar and _G.AP_ValdrisAutoBar.goBtn and _G.AP_ValdrisAutoBar.goBtn.label and _G.AP_ValdrisAutoBar.goBtn.label:GetText() or ""
+        assert(goTxt:find("2.1", 1, true) or goTxt:find("2.2", 1, true),
+            "40.12a3: Running button must show smooth ~2.1s countdown (not jump to 1s)! got=" .. tostring(goTxt))
+
+        -- 40.12b: Manual ASMSG_IPROG_RESULT (inFlightDo == nil) also sets nextDoAt so immediate auto-start waits cleanly
+        vp.inFlightDo = nil
+        vp.nextDoAt = 0
+        _G._TIME = _G._TIME + 5.0
+        local tMan = _G._TIME
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "0:0:1:50603:1:2:5513\tГотово", "WHISPER", UnitName("player"))
+        assert(math.abs((vp.nextDoAt or 0) - (tMan + 2.15)) < 0.02,
+            "40.12b: Manual RESULT OK must also set nextDoAt = now + effSec! got diff=" .. tostring((vp.nextDoAt or 0) - tMan))
+
+        -- 40.12c: THROTTLED bumps margin +0.15s beyond old 0.20s cap, uses >=0.50s retry backoff, and survives 3 clean forges without shrinking back
+        vp.throttleMargin = 0.15
+        vp.throttleStreak = 0
+        vp.cleanStreak = 0
+        for step = 1, 3 do
+            _G._TIME = _G._TIME + 3.0
+            vp.inFlightDo = { key = "0:1:" .. bagLink .. ":1", bag = 0, slot = 1, guid = 5513, entry = 50603, sfx = 0, rule = 1, from = 1, to = 2, name = "Тестовая вещь", link = bagLink, at = _G._TIME }
+            local tThr = _G._TIME
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "2:0:1:50603:1:2:0\tСлишком часто", "WHISPER", UnitName("player"))
+            if step == 1 then
+                assert((vp.nextDoAt or 0) >= tThr + 0.49, "40.12c1: 1st THROTTLED retry wait must be >=0.50s (not 0.25s)! got=" .. tostring((vp.nextDoAt or 0) - tThr))
+            end
+        end
+        assert((vp.throttleMargin or 0) >= 0.59,
+            "40.12c2: 3x THROTTLED must bump throttleMargin past old 0.20s cap to 0.60s! got=" .. tostring(vp.throttleMargin))
+        local bumpedM = vp.throttleMargin
+        for _ = 1, 3 do
+            _G._TIME = _G._TIME + 3.0
+            vp.inFlightDo = { key = "0:1:" .. bagLink .. ":1", bag = 0, slot = 1, guid = 5513, entry = 50603, sfx = 0, rule = 1, from = 1, to = 2, name = "Тестовая вещь", link = bagLink, at = _G._TIME }
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "0:0:1:50603:1:2:5514\tГотово", "WHISPER", UnitName("player"))
+        end
+        assert(math.abs((vp.throttleMargin or 0) - bumpedM) < 0.001,
+            "40.12c3: 3 clean forges must NOT shrink throttleMargin back down! got=" .. tostring(vp.throttleMargin))
+
+        -- 40.12d: Custom valdrisDelaySec API + /ap vdelay (dot, comma, auto) + clamp [0.5..10.0]
+        assert(AP:SetValdrisDelaySec(0.1) == 0.5, "40.12d1: Delay below 0.5 must clamp to 0.5")
+        assert(AP:SetValdrisDelaySec(25.0) == 10.0, "40.12d2: Delay above 10.0 must clamp to 10.0")
+        SlashCmdList["ATTUNEPARSER"]("vdelay 2,7")
+        local effC, isCustC = AP:GetValdrisEffectiveDelay()
+        assert(isCustC and math.abs(effC - 2.7) < 0.01, "40.12d3: /ap vdelay 2,7 must set custom 2.7s! got=" .. tostring(effC))
+        SlashCmdList["ATTUNEPARSER"]("forge delay 3.4")
+        local effC2, isCustC2 = AP:GetValdrisEffectiveDelay()
+        assert(isCustC2 and math.abs(effC2 - 3.4) < 0.01, "40.12d3b: /ap forge delay 3.4 must set custom 3.4s! got=" .. tostring(effC2))
+        SlashCmdList["ATTUNEPARSER"]("vdelay 2.7")
+        _G._TIME = _G._TIME + 5.0
+        local tCust = _G._TIME
+        vp.inFlightDo = { key = "0:1:" .. bagLink .. ":1", bag = 0, slot = 1, guid = 5514, entry = 50603, sfx = 0, rule = 1, from = 1, to = 2, name = "Тестовая вещь", link = bagLink, at = tCust }
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "0:0:1:50603:1:2:5515\tГотово", "WHISPER", UnitName("player"))
+        assert(math.abs((vp.nextDoAt or 0) - (tCust + 2.7)) < 0.02,
+            "40.12d4: Custom 2.7s delay must set nextDoAt = now + 2.7s! got diff=" .. tostring((vp.nextDoAt or 0) - tCust))
+        SlashCmdList["ATTUNEPARSER"]("vdelay auto")
+        assert(AP:GetValdrisDelaySec() == 0, "40.12d5: /ap vdelay auto must restore Auto (0)")
+        local cyc1 = AP:CycleValdrisDelaySec(1)
+        assert(cyc1 > 0, "40.12d6: CycleValdrisDelaySec(1) from Auto must select first preset! got=" .. tostring(cyc1))
+        AP:SetValdrisDelaySec(0)
+
+        -- 40.12e: ACMSG_IPROG_QUERY defers 0.25s after lastDoSentAt during DO cooldown (anti-flood protection)
+        vp.running = true
+        vp.inFlightQuery = nil
+        vp.inFlightDo = nil
+        vp.readyInfo = {}
+        vp.skip, vp.skipItem, vp.skipItemAny = {}, {}, {}
+        vp.blockedByTier, vp.blockedRules, vp.absorbedMaxSession = {}, {}, {}
+        AP.forgeBag[0] = { [1] = 0 }
+        _G._TIME = _G._TIME + 5.0
+        vp.lastDoSentAt = _G._TIME
+        vp.nextDoAt = _G._TIME + 2.15
+        _G._TIME = _G._TIME + 0.05
+        sentMsgs = {}
+        local okQw, stQw = AP:RunValdrisStep()
+        assert(okQw == false and stQw == "query_wait" and #sentMsgs == 0,
+            "40.12e1: Query <0.25s after lastDoSentAt during cooldown must return query_wait! got=" .. tostring(stQw))
+        _G._TIME = _G._TIME + 0.25
+        local okQ2, stQ2 = AP:RunValdrisStep()
+        assert(okQ2 == true and stQ2 == "query" and #sentMsgs == 1 and sentMsgs[1].p == "ACMSG_IPROG_QUERY",
+            "40.12e2: After 0.25s gap, ACMSG_IPROG_QUERY must fire cleanly during cooldown! got=" .. tostring(stQ2))
+
+        -- Cleanup 40.12
+        vp.running = false
+        vp.inFlightQuery, vp.inFlightDo = nil, nil
+        vp.hello, vp.throttleMargin, vp.nextDoAt, vp.doneCount = prevHello, prevMargin, prevNext, prevDone
+        AP:SetValdrisDelaySec(prevDelay or 0)
+        AP:SetSetting("valdrisIncludeBank", prevIncBank)
+        AP:SetSetting("valdrisIncludeEquipped", prevIncEq)
+        _G.ItemProgressFrame = oIPF
+        _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo = oGNS, oGIL, oGCII
+        _G.GetItemInfo, _G.CustomAttuneItemStatus, _G.SendServerMessage = oGII2, oCAS2, oSSM
     end
     ''')
 

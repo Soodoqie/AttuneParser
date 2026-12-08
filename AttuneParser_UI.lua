@@ -3077,13 +3077,76 @@ local function BuildSettingsTab(parent)
     AddToggle(rightCard, 10, -62, 344, 22, "excludeHeavyQuests", "Скрывать долгие квест-цепочки", "Убирает из рейтинга подземелий предметы из слишком длинных квестовых цепочек.")
     AddToggle(rightCard, 10, -86, 344, 22, "autoWarmStats", "Тихая дозагрузка характеристик", "Плавно подгружает редкие вещи в фоне после входа в игру, чтобы интерфейс не тормозил.")
 
-    AddSetDiv(rightCard, -112)
+    local vdLbl = PS.MakeText(rightCard, "R", 11.5)
+    vdLbl:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -114)
+    vdLbl:SetText("Интервал автоковки:")
+    vdLbl:SetTextColor(0.92, 0.90, 0.84)
+
+    local function StepValdrisDelay(delta)
+        if type(AP.SetValdrisDelaySec) ~= "function" then return end
+        local cur = (type(AP.GetValdrisDelaySec) == "function" and AP:GetValdrisDelaySec()) or 0
+        local base = cur
+        if base <= 0 then
+            local eff = (type(AP.GetValdrisEffectiveDelay) == "function" and AP:GetValdrisEffectiveDelay()) or 3.15
+            base = math.floor(eff * 5 + 0.5) / 5
+        end
+        AP:SetValdrisDelaySec(base + delta)
+        box.RefreshData()
+    end
+
+    local vdAutoBtn = PS.MakeBtn(rightCard, 44, 20, "Авто", "green")
+    vdAutoBtn:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -12, -111)
+    vdAutoBtn:SetScript("OnClick", function()
+        if type(AP.SetValdrisDelaySec) == "function" then AP:SetValdrisDelaySec(0) end
+        box.RefreshData()
+    end)
+
+    local vdPlusBtn = PS.MakeBtn(rightCard, 22, 20, "+", "dark")
+    vdPlusBtn:SetPoint("RIGHT", vdAutoBtn, "LEFT", -4, 0)
+    vdPlusBtn:SetScript("OnClick", function() StepValdrisDelay(0.2) end)
+
+    local vdValBtn = PS.MakeBtn(rightCard, 106, 20, "Авто (3.2с)", "dark")
+    vdValBtn:SetPoint("RIGHT", vdPlusBtn, "LEFT", -2, 0)
+    vdValBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    vdValBtn:SetScript("OnClick", function(_, mBtn)
+        if mBtn == "RightButton" then
+            if type(AP.SetValdrisDelaySec) == "function" then AP:SetValdrisDelaySec(0) end
+        elseif type(AP.CycleValdrisDelaySec) == "function" then
+            AP:CycleValdrisDelaySec(1)
+        end
+        box.RefreshData()
+    end)
+
+    local vdMinusBtn = PS.MakeBtn(rightCard, 22, 20, "-", "dark")
+    vdMinusBtn:SetPoint("RIGHT", vdValBtn, "LEFT", -2, 0)
+    vdMinusBtn:SetScript("OnClick", function() StepValdrisDelay(-0.2) end)
+
+    local function ShowValdrisDelayTip(self)
+        local eff, isCust, srvBase = 3.15, false, 3.0
+        if type(AP.GetValdrisEffectiveDelay) == "function" then
+            eff, isCust, srvBase = AP:GetValdrisEffectiveDelay()
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("|cffffd200Интервал автоковки у Вальдриса|r")
+        GameTooltip:AddLine("Пауза после ответа сервера перед следующей ковкой.", 0.9, 0.9, 0.9, true)
+        GameTooltip:AddLine(string.format("Сейчас: %s (сервер %.1fс)",
+            isCust and string.format("свой %.1fс", eff) or string.format("Авто %.2fс", eff), srvBase), 0.4, 1.0, 0.4, true)
+        GameTooltip:AddLine("ЛКМ: пресеты | +/-: шаг 0.2с | ПКМ или Авто: авторежим.", 0.78, 0.85, 0.95, true)
+        GameTooltip:AddLine("Чат: /ap vdelay 2.6 или /ap vdelay auto", 0.65, 0.75, 0.85, true)
+        GameTooltip:Show()
+    end
+    for _, b in ipairs({ vdMinusBtn, vdValBtn, vdPlusBtn, vdAutoBtn }) do
+        b:SetScript("OnEnter", ShowValdrisDelayTip)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+
+    AddSetDiv(rightCard, -138)
     local talHdr = PS.MakeText(rightCard, "H", 13, "GameFontNormal")
-    talHdr:SetPoint("TOPLEFT", 12, -118)
+    talHdr:SetPoint("TOPLEFT", 12, -143)
     talHdr:SetText("|cffffd200Взаимодействие с питомцем Талориан|r")
 
     local talModeBtn = PS.MakeBtn(rightCard, 344, 22, "Режим Талориана: Авто", "dark")
-    talModeBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -138)
+    talModeBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -161)
     talModeBtn:SetScript("OnClick", function()
         local cur = AP:GetSetting("talorianMode")
         AP:SetSetting("talorianMode", (cur == "off") and "auto" or "off")
@@ -3092,12 +3155,12 @@ local function BuildSettingsTab(parent)
 
     local talInfo = PS.MakeText(rightCard, "R", 11)
     if talInfo.SetSpacing then talInfo:SetSpacing(2) end
-    talInfo:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -165)
+    talInfo:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -186)
     talInfo:SetPoint("RIGHT", rightCard, "RIGHT", -12, 0)
     talInfo:SetJustifyH("LEFT")
 
     local testTalBtn = PS.MakeBtn(rightCard, 188, 22, "Открыть окно Талориана", "green")
-    testTalBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -228)
+    testTalBtn:SetPoint("TOPLEFT", rightCard, "TOPLEFT", 12, -230)
     testTalBtn:SetScript("OnClick", function() AP:OpenTalorianUI() end)
 
     AddSetDiv(rightCard, -256)
@@ -3198,6 +3261,21 @@ local function BuildSettingsTab(parent)
         for _, fn in ipairs(updaters) do fn() end
         local side = AP:GetSetting("ejOverlaySide")
         ejSideBtn.label:SetText("Сторона оверлея Путеводителя: " .. (side == "LEFT" and "Слева" or "Справа"))
+
+        local effVd, isCustVd = 3.15, false
+        if type(AP.GetValdrisEffectiveDelay) == "function" then
+            effVd, isCustVd = AP:GetValdrisEffectiveDelay()
+        else
+            local rawVd = tonumber(AP:GetSetting("valdrisDelaySec")) or 0
+            if rawVd > 0 then effVd, isCustVd = rawVd, true end
+        end
+        if isCustVd then
+            vdValBtn.label:SetText(string.format("|cff40ff40Свой: %.1fс|r", effVd))
+            PS.PaintBtn(vdAutoBtn, "dark")
+        else
+            vdValBtn.label:SetText(string.format("Авто (%.1fс)", effVd))
+            PS.PaintBtn(vdAutoBtn, "green")
+        end
 
         local tm = AP:GetSetting("talorianMode")
         talModeBtn.label:SetText("Режим Талориана: " .. (tm == "off" and "|cffff8080Отключен|r" or "|cff40ff40Авто (при наличии питомца)|r"))

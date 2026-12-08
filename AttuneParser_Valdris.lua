@@ -626,6 +626,66 @@ do
         return s:sub(1, cutByte) .. ".."
     end
 
+    local VALDRIS_DEFAULT_MARGIN = 0.15
+    local VALDRIS_MAX_MARGIN = 1.50
+    local VALDRIS_MIN_DELAY = 0.5
+    local VALDRIS_MAX_DELAY = 10.0
+    local VALDRIS_DELAY_PRESETS = { 0, 2.2, 2.5, 3.0, 3.2, 3.5, 4.0, 5.0 }
+
+    function AP:GetValdrisDelaySec()
+        local raw = tonumber(AP:GetSetting("valdrisDelaySec")) or 0
+        if raw <= 0 then return 0 end
+        if raw < VALDRIS_MIN_DELAY then raw = VALDRIS_MIN_DELAY
+        elseif raw > VALDRIS_MAX_DELAY then raw = VALDRIS_MAX_DELAY end
+        return math_floor(raw * 10 + 0.5) / 10
+    end
+
+    function AP:GetValdrisEffectiveDelay()
+        local thrMs = vp.hello and vp.hello.throttleMs
+        local serverBase = (thrMs ~= nil and thrMs >= 0) and (thrMs / 1000) or 3.0
+        local custom = AP:GetValdrisDelaySec()
+        if custom > 0 then
+            return custom, true, serverBase, 0
+        end
+        if thrMs == 0 then
+            return 0.05, false, 0, 0.05
+        end
+        local margin = math_max(VALDRIS_DEFAULT_MARGIN, vp.throttleMargin or VALDRIS_DEFAULT_MARGIN)
+        return serverBase + margin, false, serverBase, margin
+    end
+
+    function AP:SetValdrisDelaySec(sec)
+        local raw = tonumber(sec) or 0
+        local val = 0
+        if raw > 0 then
+            if raw < VALDRIS_MIN_DELAY then raw = VALDRIS_MIN_DELAY
+            elseif raw > VALDRIS_MAX_DELAY then raw = VALDRIS_MAX_DELAY end
+            val = math_floor(raw * 10 + 0.5) / 10
+        end
+        AP:SetSetting("valdrisDelaySec", val)
+        vp.throttleSec = AP:GetValdrisEffectiveDelay()
+        if RefreshValdrisBar then RefreshValdrisBar() end
+        AP:Fire("SERVER_SYNC_UPDATED", "VALDRIS_DELAY")
+        return val
+    end
+
+    function AP:CycleValdrisDelaySec(dir)
+        local cur = AP:GetValdrisDelaySec()
+        local idx = 1
+        for i, p in ipairs(VALDRIS_DELAY_PRESETS) do
+            if math.abs(p - cur) < 0.05 then
+                idx = i
+                break
+            elseif p > cur then
+                idx = (dir and dir < 0) and i or math_max(1, i - 1)
+                break
+            end
+        end
+        local step = (dir and dir < 0) and -1 or 1
+        local nxt = ((idx - 1 + step) % #VALDRIS_DELAY_PRESETS) + 1
+        return AP:SetValdrisDelaySec(VALDRIS_DELAY_PRESETS[nxt])
+    end
+
     function AP:GetValdrisMaxTier()
         local t = tonumber(AP:GetSetting("valdrisMaxTier")) or 3
         if t < 1 then t = 1 elseif t > 3 then t = 3 end
@@ -1852,8 +1912,8 @@ do
         if not vp.running then return end
         PS.PaintBtn(vpBar.goBtn, "red")
         local wait = (vp.nextDoAt or 0) - vp.lastBarUiAt
-        if wait > 0.2 then
-            vpBar.goBtn.label:SetText(string.format("Стоп %dс (%d)", math.ceil(wait), vp.doneCount or 0))
+        if wait > 0.05 then
+            vpBar.goBtn.label:SetText(string.format("Стоп %.1fс (%d)", wait, vp.doneCount or 0))
         elseif (vp.warmRetries or 0) > 0 and not vp.inFlightQuery and not vp.inFlightDo then
             vpBar.goBtn.label:SetText("Кэш (" .. (vp.doneCount or 0) .. ")...")
         else
@@ -2272,6 +2332,12 @@ do
 
         local rec = vp.readyInfo[cand.key]
         if not rec then
+            -- Avoid colliding with server 250ms OnAddonMessage anti-flood right after ACMSG_IPROG_DO while DO cooldown is active
+            if now < (vp.nextDoAt or 0) and (vp.lastDoSentAt or 0) > 0 and (now - vp.lastDoSentAt) < 0.25 then
+                AP:ScheduleValdrisStep(math_max(0.02, (vp.lastDoSentAt + 0.25) - now))
+                RefreshValdrisRunningBtn()
+                return false, "query_wait"
+            end
             local sent = SendIProgSrv("ACMSG_IPROG_QUERY", cand.bag .. ":" .. cand.slot)
             if not sent then
                 AP:StopValdrisAutoUpgrade("Ошибка отправки запроса")
@@ -2399,13 +2465,13 @@ do
     end
 
     local function BumpValdrisThrottle(isThrottled)
-        if isThrottled then
-            local thr = (vp.hello and vp.hello.throttleMs) or 3000
+        if isThrottled and AP:GetValdrisDelaySec() <= 0 then
             vp.cleanStreak = 0
-            vp.throttleMargin = math.min(0.20, (vp.throttleMargin or 0.02) + 0.05)
-            vp.throttleSec = (thr > 0) and (thr / 1000 + vp.throttleMargin) or 0.02
+            vp.throttleMargin = math.min(VALDRIS_MAX_MARGIN, math_max(VALDRIS_DEFAULT_MARGIN, vp.throttleMargin or VALDRIS_DEFAULT_MARGIN) + 0.15)
+            vp.throttleSec = AP:GetValdrisEffectiveDelay()
         end
-        return math.min(1.20, 0.25 * (vp.throttleStreak or 1))
+        local baseWait = isThrottled and 0.50 or 0.35
+        return math.min(2.0, baseWait * (vp.throttleStreak or 1))
     end
 
     local IPROG_HANDLERS = {
@@ -2446,8 +2512,8 @@ do
                 rules = tonumber(rules) or 0,
                 enabled = (tonumber(en) or 0) ~= 0,
             }
-            vp.throttleMargin = vp.throttleMargin or 0.02
-            vp.throttleSec = (thr > 0) and (thr / 1000 + vp.throttleMargin) or 0.02
+            vp.throttleMargin = math_max(VALDRIS_DEFAULT_MARGIN, vp.throttleMargin or VALDRIS_DEFAULT_MARGIN)
+            vp.throttleSec = AP:GetValdrisEffectiveDelay()
             RefreshValdrisBar()
         end,
 
@@ -2545,6 +2611,7 @@ do
                 else
                     local waitSec = BumpValdrisThrottle(st == IPROG_ST.THROTTLED)
                     vp.nextDoAt = math_max(vp.nextDoAt or 0, now + waitSec)
+                    RefreshValdrisRunningBtn()
                     AP:ScheduleValdrisStep(waitSec)
                 end
             elseif st == IPROG_ST.NO_RESOURCES then
@@ -2586,6 +2653,9 @@ do
             local d = vp.inFlightDo or vp.deferredDo
             if not d then
                 if st == IPROG_ST.OK then
+                    local effSec = AP:GetValdrisEffectiveDelay()
+                    vp.lastResultOkAt = now
+                    vp.nextDoAt = math_max(vp.nextDoAt or 0, now + effSec)
                     local rBag, rSlot = NormalizeIProgBagSlot(bag, slot)
                     if vp.passiveInfo and rBag and rSlot then
                         vp.passiveInfo[rBag .. ":" .. rSlot] = nil
@@ -2616,18 +2686,15 @@ do
                 if vp.swapAttempts and effEid > 0 then
                     vp.swapAttempts[effEid .. ":" .. (d.sfx or 0)] = 0
                 end
-                if vp.cleanStreak >= 3 and (vp.throttleMargin or 0.02) > 0.02 then
+                if vp.cleanStreak >= 12 and (vp.throttleMargin or VALDRIS_DEFAULT_MARGIN) > VALDRIS_DEFAULT_MARGIN then
                     vp.cleanStreak = 0
-                    local thrM = (vp.hello and vp.hello.throttleMs) or 3000
-                    vp.throttleMargin = math_max(0.02, (vp.throttleMargin or 0.02) - 0.01)
-                    vp.throttleSec = (thrM > 0) and (thrM / 1000 + vp.throttleMargin) or 0.02
+                    vp.throttleMargin = math_max(VALDRIS_DEFAULT_MARGIN, (vp.throttleMargin or VALDRIS_DEFAULT_MARGIN) - 0.05)
+                    vp.throttleSec = AP:GetValdrisEffectiveDelay()
                 end
-                local thrSec = vp.throttleSec or 3.02
-                local refAt = (d and d.at) or vp.lastDoSentAt or now
-                local rtt = math_max(0, math.min(0.6, now - refAt))
-                if not vp.minRtt or rtt < vp.minRtt then vp.minRtt = rtt end
-                local spikePad = math.min(0.12, math_max(0, rtt - (vp.minRtt or rtt)) * 0.5)
-                vp.nextDoAt = math_max(now, refAt + thrSec + spikePad)
+                local effSec = AP:GetValdrisEffectiveDelay()
+                vp.throttleSec = effSec
+                vp.lastResultOkAt = now
+                vp.nextDoAt = now + effSec
                 vp.readyInfo = {}
                 local rBag, rSlot = NormalizeIProgBagSlot(bag, slot)
                 rBag = rBag or d.bag
@@ -2687,6 +2754,7 @@ do
                 else
                     local waitSec = BumpValdrisThrottle(true)
                     vp.nextDoAt = now + waitSec
+                    RefreshValdrisRunningBtn()
                     if vp.running then AP:ScheduleValdrisStep(waitSec) end
                 end
             elseif st == IPROG_ST.NO_RESOURCES then
@@ -3253,7 +3321,7 @@ do
         PS.StyleBox(f, 0.90, true)
         f:SetBackdropBorderColor(0.78, 0.64, 0.32, 0.24)
 
-        local pickBtn = PS.MakeBtn(f, 138, 20, "", "dark")
+        local pickBtn = PS.MakeBtn(f, 132, 20, "", "dark")
         pickBtn:SetPoint("LEFT", f, "LEFT", 5, 0)
         pickBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         local pBox = CreateFrame("Frame", nil, pickBtn)
@@ -3315,7 +3383,7 @@ do
         pickBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
         f.pickBtn = pickBtn
 
-        local goBtn = PS.MakeBtn(f, 92, 20, "Улучшать (0)", "dark")
+        local goBtn = PS.MakeBtn(f, 102, 20, "Улучшать (0)", "dark")
         goBtn:SetPoint("LEFT", pickBtn, "RIGHT", 3, 0)
         goBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         goBtn:SetScript("OnClick", function(_, mBtn)
@@ -3344,11 +3412,14 @@ do
         goBtn:SetScript("OnEnter", function(self)
             local sum = AP:GetValdrisUpgradeSummary(false)
             local sDef = GetValdrisSortDef(sum.sortMode)
+            local effSec, isCust, srvBase = AP:GetValdrisEffectiveDelay()
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:SetText("|cffffd200Автоулучшение вещей (AttuneParser)|r")
             GameTooltip:AddLine("ЛКМ: старт/стоп авто-повышения ковки для поглощенных несетовых вещей (сумки + Банк вещей).", 0.9, 0.9, 0.9, true)
             GameTooltip:AddLine("ПКМ: пересканировать.", 0.4, 1.0, 0.4, true)
             GameTooltip:AddLine("Порядок ковки: " .. sDef.menuLabel, 0.95, 0.85, 0.4, true)
+            GameTooltip:AddLine(string.format("Интервал ковки: %s (Настройки или /ap vdelay)",
+                isCust and string.format("%.1fс (свой)", effSec) or string.format("Авто %.2fс (сервер %.1fс)", effSec, srvBase)), 0.78, 0.90, 1.0, true)
             GameTooltip:AddLine(string.format("Готово к улучшению: %d | Улучшено за сессию: %d", sum.totalEligible or 0, sum.doneCount or 0), 0.7, 0.85, 1.0, true)
             GameTooltip:Show()
         end)
@@ -3370,7 +3441,7 @@ do
         tierBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
         f.tierBtn = tierBtn
 
-        local sortBtn = CreateValdrisSortButton(f, 132, 20, "ANCHOR_TOP")
+        local sortBtn = CreateValdrisSortButton(f, 128, 20, "ANCHOR_TOP")
         sortBtn:SetPoint("LEFT", tierBtn, "RIGHT", 3, 0)
         f.sortBtn = sortBtn
 
@@ -3669,7 +3740,7 @@ do
         end
         if vp.running then
             local now = GetTime()
-            if (now - (vp.lastBarUiAt or 0)) >= 0.20 then
+            if (now - (vp.lastBarUiAt or 0)) >= 0.10 then
                 RefreshValdrisRunningBtn()
             end
         elseif not AP.HasValdrisPendingOps(vp) then
