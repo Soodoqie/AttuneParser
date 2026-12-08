@@ -9,7 +9,7 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.5.1"
+AP.VERSION = "1.5.2"
 AP.GITHUB_URL = "https://github.com/Soodoqie/AttuneParser/releases/latest"
 AP.RELEASES_URL = AP.GITHUB_URL
 AP.TELEGRAM_URL = "https://t.me/sodooqie"
@@ -5193,6 +5193,7 @@ do
 
     function AP.SendPrimeMessage(prefix, body)
         if not prefix then return false end
+        if type(GetTime) == "function" then AP._lastAddonWhispAt = GetTime() end
         if type(SendServerMessage) == "function" then
             if body ~= nil then
                 return pcall(SendServerMessage, prefix, tostring(body))
@@ -5216,6 +5217,8 @@ do
     zoneReqFrame:SetScript("OnUpdate", function(self, elapsed)
         self.acc = self.acc + (elapsed or 0)
         if self.acc < (self.wait or 0.35) then return end
+        local now = (type(GetTime) == "function" and GetTime()) or 0
+        if now < (AP._whisperHoldUntil or 0) or (now - (AP._lastAddonWhispAt or 0)) < 0.32 then return end
         self.acc = 0
         if #srvReqQueue == 0 then self.wait = 0.35; self:Hide(); return end
         if AP.IsInCombat() then return end
@@ -5375,7 +5378,7 @@ do
                 if me and me ~= "" then
                     AP.After(0.5, function()
                         if not AP.IsInCombat() then
-                            pcall(SendAddonMessage, "ACMSG_PETLOOT", "state", "WHISPER", me)
+                            AP.SendServerWhisp("ACMSG_PETLOOT", "state")
                         end
                     end, "ap_petloot_force")
                 end
@@ -5385,10 +5388,8 @@ do
     end
 
     local function SendPetLootCmd(cmd)
-        if not cmd or type(SendAddonMessage) ~= "function" then return false end
-        local me = UnitName and UnitName("player")
-        if not me or me == "" then return false end
-        return pcall(SendAddonMessage, "ACMSG_PETLOOT", tostring(cmd), "WHISPER", me)
+        if not cmd then return false end
+        return AP.SendServerWhisp("ACMSG_PETLOOT", tostring(cmd))
     end
 
     function AP:CanPetLootSplit()

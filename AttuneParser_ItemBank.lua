@@ -1191,13 +1191,27 @@ do
             ibEq.bagNonWeaponCombatBlocked = false
             ibEq.bagAllCombatBlocked = false
             ibEq.lastError = nil
-            if not SS.wh.loaded and type(AP.RequestWhereItemsSync) == "function" then
+            local needWh = not SS.wh.loaded and type(AP.RequestWhereItemsSync) == "function"
+            if needWh then
                 AP:RequestWhereItemsSync()
             end
             if type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil then
-                SendAddonWhisp("ACMSG_IB_WORN", "")
-                if type(SendServerMessage) == "function" then
-                    pcall(SendServerMessage, "ACMSG_FORGE_SYNC")
+                local wornDelay = needWh and 0.38 or 0.0
+                if wornDelay > 0 then
+                    AP.After(wornDelay, function()
+                        if AP:GetSetting("ibAutoEquip") == true and (type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil) then
+                            SendAddonWhisp("ACMSG_IB_WORN", "")
+                        end
+                    end, "ap_ib_toggle_worn")
+                else
+                    SendAddonWhisp("ACMSG_IB_WORN", "")
+                end
+                if type(AP.SendPrimeMessage) == "function" then
+                    AP.After(wornDelay + 0.38, function()
+                        if AP:GetSetting("ibAutoEquip") == true then
+                            AP.SendPrimeMessage("ACMSG_FORGE_SYNC")
+                        end
+                    end, "ap_ib_toggle_forge")
                 end
             end
             AP:ScheduleItemBankAutoEquip(0.10)
@@ -1590,16 +1604,24 @@ do
             ibEq.loginGraceUntil = GetTime() + 2.5
             ibEq.warmRetries = 0
             if not SS.wh.loaded and type(AP.RequestWhereItemsSync) == "function" then
-                AP:RequestWhereItemsSync()
+                AP.After(0.9, function()
+                    if not SS.wh.loaded and not AP.IsInCombat() then
+                        AP:RequestWhereItemsSync()
+                    end
+                end, "ap_ib_wh_sync")
             end
             if AP:GetSetting("ibAutoEquip") == true then
                 if type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil then
-                    SendAddonWhisp("ACMSG_IB_WORN", "")
+                    AP.After(1.3, function()
+                        if (type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil) and not AP.IsInCombat() then
+                            SendAddonWhisp("ACMSG_IB_WORN", "")
+                        end
+                    end, "ap_ib_worn_sync")
                 end
                 AP:ScheduleItemBankAutoEquip(2.6)
             end
             if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
-                AP:ScheduleItemBankAutoPut(1.5)
+                AP:ScheduleItemBankAutoPut(2.8)
             end
         end
     end
@@ -2033,6 +2055,10 @@ do
         end
 
         -- Respect the server's 250ms global WHISPER addon anti-flood limit across all modules
+        if not manual and now < (AP._whisperHoldUntil or 0) then
+            AP:ScheduleItemBankAutoPut(math_max(0.08, (AP._whisperHoldUntil or 0) - now + 0.04))
+            return false, "whisper_hold"
+        end
         local minGap = tonumber(ibPut.minInterval) or 0.26
         if minGap < 0.26 then minGap = 0.26 end
         local lastWhisp = math_max(ibPut.lastTryAt or 0, AP._lastAddonWhispAt or 0)

@@ -3652,13 +3652,23 @@ do
                     vp.pendingUnequip = nil
                     vp.pendingBankTake = nil
                     local now = GetTime()
-                    if type(SendServerMessage) == "function" and (now - (vp.lastForgeSyncAt or 0)) >= 1.5 then
+                    local sentForgeSync = false
+                    if type(AP.SendPrimeMessage) == "function" and (now - (vp.lastForgeSyncAt or 0)) >= 1.5 then
                         vp.lastForgeSyncAt = now
-                        pcall(SendServerMessage, "ACMSG_FORGE_SYNC")
+                        AP.SendPrimeMessage("ACMSG_FORGE_SYNC")
+                        sentForgeSync = true
                     end
                     if not vp.hello and (now - (vp.lastSyncAt or 0)) >= 2.0 then
                         vp.lastSyncAt = now
-                        SendIProgSrv("ACMSG_IPROG_SYNC", "")
+                        if sentForgeSync then
+                            AP.After(0.36, function()
+                                if IsValdrisFrameOpen() and not vp.hello then
+                                    SendIProgSrv("ACMSG_IPROG_SYNC", "")
+                                end
+                            end, "ap_vp_open_sync")
+                        else
+                            SendIProgSrv("ACMSG_IPROG_SYNC", "")
+                        end
                     end
                     RefreshValdrisBar()
                     if vpPicker and vpPicker:IsShown() and RefreshValdrisPicker then RefreshValdrisPicker() end

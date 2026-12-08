@@ -36,6 +36,7 @@ end
 
 local function SendSrv(prefix, body)
     if type(SendServerMessage) == "function" then
+        if type(GetTime) == "function" then AP._lastAddonWhispAt = GetTime() end
         if body ~= nil then
             return pcall(SendServerMessage, prefix, tostring(body))
         end
@@ -534,6 +535,7 @@ evFrame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
     elseif event == "PLAYER_LOGIN" then
         LoadRBCacheFromDB()
         if type(SS.tryHookValdris) == "function" then SS.tryHookValdris() end
+        if type(SS.tryHookParagon) == "function" then SS.tryHookParagon() end
         local wt = rawget(_G, "WaveTrial")
         if wt and type(wt.On) == "function" and not SS.wb.wtHooked then
             SS.wb.wtHooked = true
@@ -1197,18 +1199,84 @@ end
 -- 3. Wrappers on AttuneParser core (safe, preserves original logic)
 ---------------------------------------------------------------------------
 do
+    local function HasParagonServerData()
+        local sd = rawget(_G, "serverData")
+        if type(sd) == "table" and ((tonumber(sd.level) or 0) > 0 or (tonumber(sd.expMax) or 0) > 0) then
+            return true
+        end
+        local pc = rawget(_G, "ParagonCore")
+        return type(pc) == "table" and pc.hasData == true
+    end
+
+    local function ScheduleParagonSafeRequest(force, delaySec, attempt)
+        attempt = attempt or 1
+        local pLvl = (type(UnitLevel) == "function" and tonumber((UnitLevel("player")))) or 0
+        if pLvl < 80 then return end
+        if not force and HasParagonServerData() then return end
+        AP.After(delaySec or 4.6, function()
+            if not force and HasParagonServerData() then return end
+            local pc = rawget(_G, "ParagonCore")
+            if type(pc) ~= "table" or type(pc.RequestData) ~= "function" then return end
+            local now = (type(GetTime) == "function" and GetTime()) or 0
+            local sinceW = now - (AP._lastAddonWhispAt or 0)
+            if sinceW < 0.32 then
+                -- Hold background queues briefly so Paragon is never starved by srvReqQueue / ibAutoPut
+                AP._whisperHoldUntil = math_max(AP._whisperHoldUntil or 0, now + 0.65)
+                ScheduleParagonSafeRequest(force, math_max(0.08, 0.34 - sinceW), attempt)
+                return
+            end
+            AP._lastAddonWhispAt = now
+            AP._whisperHoldUntil = math_max(AP._whisperHoldUntil or 0, now + 0.38)
+            pcall(pc.RequestData, true)
+            if not force and attempt < 3 then
+                AP.After(3.8, function()
+                    if not HasParagonServerData() then
+                        ScheduleParagonSafeRequest(false, 0.1, attempt + 1)
+                    end
+                end, "ap_para_retry")
+            end
+        end, "ap_para_sync")
+    end
+
+    local function TryHookParagonShow()
+        local pf = rawget(_G, "ParagonFrame")
+        if type(pf) ~= "table" or pf._apParagonHooked or type(pf.HookScript) ~= "function" then return end
+        pf._apParagonHooked = true
+        pcall(pf.HookScript, pf, "OnShow", function()
+            if type(GetTime) == "function" then
+                local now = GetTime()
+                local reserveUntil = now + 0.35
+                if (AP._lastAddonWhispAt or 0) < reserveUntil then
+                    AP._lastAddonWhispAt = reserveUntil
+                end
+                AP._whisperHoldUntil = math_max(AP._whisperHoldUntil or 0, now + 0.65)
+            end
+            if not HasParagonServerData() then
+                ScheduleParagonSafeRequest(false, 2.5, 2)
+            end
+        end)
+    end
+    SS.tryHookParagon = TryHookParagonShow
+
     local origReqSync = AP.RequestServerSync
     if type(origReqSync) == "function" then
         function AP:RequestServerSync(force)
             if not origReqSync(self, force) then return false end
-            AP:RequestWhereItemsSync()
-            AP:RequestWorldBossCD()
-            local pc = rawget(_G, "ParagonCore")
-            local sd = rawget(_G, "serverData")
-            if type(pc) == "table" and type(pc.RequestData) == "function"
-               and (force or not (type(sd) == "table" and (tonumber(sd.level) or 0) > 0)) then
-                pcall(pc.RequestData, force)
-            end
+            TryHookParagonShow()
+            -- Stagger secondary requests so they never collide with the server's 250ms whisper anti-flood
+            -- (firing ACMSG_ATC_SUMMARY + ACMSG_WH_SYNC + ACMSG_WB_CD + ACMSG_PARAGON_DATA_REQUEST in 0ms
+            -- caused the server to silently drop ACMSG_PARAGON_DATA_REQUEST on /reload!).
+            AP.After(1.6, function()
+                if not AP.IsInCombat() and (force or not SS.wh.loaded) then
+                    AP:RequestWhereItemsSync()
+                end
+            end, "ap_sync_wh")
+            AP.After(2.1, function()
+                if not AP.IsInCombat() then
+                    AP:RequestWorldBossCD(force)
+                end
+            end, "ap_sync_wb")
+            ScheduleParagonSafeRequest(force == true, force and 2.8 or 4.6, 1)
             return true
         end
     end
@@ -1952,8 +2020,10 @@ function SyncTab.BuildRightStorage(skin, box, rightCard)
     wbSyncBtn:SetPoint("TOPRIGHT", rightCard, "TOPRIGHT", -10, -192)
     wbSyncBtn:SetScript("OnClick", function()
         AP:RequestWorldBossCD(true)
-        AP:RequestWhereItemsSync()
-        AP.After(0.35, function() box.RefreshData() end, "ap_wb_ref")
+        AP.After(0.38, function()
+            AP:RequestWhereItemsSync()
+        end, "ap_wb_wh_sync")
+        AP.After(0.75, function() box.RefreshData() end, "ap_wb_ref")
     end)
     wbSyncBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")

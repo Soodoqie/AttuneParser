@@ -8175,6 +8175,69 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
             _G.serverData, _G.Custom_SlotEnchant, _G.PearkProgress, _G.GetItemInfo, _G.GetInventoryItemLink, _G.GetItemGem = oSDh, oSEh, oPKh, oGIIh, oGILh, oGIGh
         end
 
+        -- 40.13i: WoW-Prime UnitStat 2nd-return double-count fix, empty serverData={} Paragon fallback, hybrid caster detection & multi-return GetActiveTalentGroup
+        do
+            local oUSi, oUCi, oUAPi, oGSDi, oGSHi = _G.UnitStat, _G.UnitClass, _G.UnitAttackPower, _G.GetSpellBonusDamage, _G.GetSpellBonusHealing
+            local oSDi, oPSTi, oPgi = _G.serverData, _G.ParagonStats, AP.paragon
+
+            -- 1. WoW-Prime UnitStat quirk: 2nd return double-counts posBuff+negBuff (4972, 9754, 4782, 0 -> eff=4972, naked=190)
+            --    Also test negative debuff (4872, 9554, 4782, -100 -> eff=4872, naked=190)
+            _G.UnitClass = function() return "Паладин", "PALADIN" end
+            _G.UnitAttackPower = function() return 1200, 0, 0 end
+            _G.GetSpellBonusDamage = function() return 3500 end
+            _G.GetSpellBonusHealing = function() return 3500 end
+            _G.UnitStat = function(_, idx)
+                if idx == 1 then return 500, 820, 320, 0 end        -- Str: eff=500, naked=180
+                if idx == 2 then return 300, 500, 200, 0 end        -- Agi: eff=300, naked=100
+                if idx == 3 then return 4972, 9754, 4782, 0 end     -- Sta: WoW-Prime exact Kami case (eff=4972, naked=190!)
+                if idx == 4 then return 4500, 8820, 4320, 0 end     -- Int: Holy Paladin primary (eff=4500, naked=180)
+                if idx == 5 then return 4872, 9554, 4782, -100 end  -- Spi with -100 debuff: eff=4872, naked=190
+                return 0, 0, 0, 0
+            end
+
+            -- 2. Empty _G.serverData = {} (as initialized by Custom_Paragon.lua at load before ASMSG_PARAGON_DATA_RESPONSE)
+            _G.serverData = {}
+            _G.ParagonStats = nil
+            AP.paragon = { loaded = true, level = 455, curXP = 100, maxXP = 1000 }
+
+            local dI = AP:CollectHeroStatsBreakdown({ diff = 0, kings = false, motw = false, mightInt = true, procs = false })
+            assert(dI.primary.sta.live == 4972 and dI.primary.sta.naked == 190,
+                "40.13i1: WoW-Prime UnitStat must use 1st return (4972) and naked=190, NOT double-counted 2nd return 9754! live="
+                .. tostring(dI.primary.sta.live) .. " naked=" .. tostring(dI.primary.sta.naked))
+            assert(dI.primary.spi.live == 4872 and dI.primary.spi.naked == 190,
+                "40.13i2: UnitStat with negative debuff (-100) must compute naked = eff - pos - neg = 190! live="
+                .. tostring(dI.primary.spi.live) .. " naked=" .. tostring(dI.primary.spi.naked))
+            assert(dI.paragon.available == true and dI.paragon.level == 455 and math.abs((dI.paragon.lvlBonusPct or 0) - 10.0) < 0.01,
+                "40.13i3: Empty serverData={} must fall back to AP:GetParagonInfo() level=455 (+10%)! avail="
+                .. tostring(dI.paragon.available) .. " lvl=" .. tostring(dI.paragon.level))
+            assert(dI.isCaster == true,
+                "40.13i4: Hybrid caster (Holy Paladin: Int=4500 > Str=500, SP=3500 > AP*0.6) must be detected as isCaster=true!")
+            assert(dI.primary.int.sim > dI.primary.int.live and dI.sim.ap == 1200,
+                "40.13i5: Hybrid caster with mightInt=true must simulate Arcane Intellect (+Int), NOT Blessing of Might (+687 AP)! ap="
+                .. tostring(dI.sim.ap))
+
+            -- 3. TalorianTP ServerHub multi-return GetActiveTalentGroup / GetSelectedCurrency guard
+            local ttp = rawget(_G, "TalorianTP")
+            if type(ttp) == "table" and type(ttp.serverHub) == "table" and type(ttp.serverHub.CaptureBuildPreset) == "function" then
+                local oCTi = _G.C_Talent
+                _G.C_Talent = {
+                    GetActiveTalentGroup = function() return 3, 2 end, -- multi-return would break unguarded tonumber(fn())!
+                    GetSelectedCurrency = function() return 2, 10 end,
+                }
+                local savedP = ttp.serverHub:CaptureBuildPreset(9, "MultiRetTest")
+                assert(type(savedP) == "table" and savedP.specGroup == 3 and savedP.currencyIdx == 1,
+                    "40.13i6: CaptureBuildPreset must safely parse multi-return C_Talent getters! spec="
+                    .. tostring(savedP and savedP.specGroup) .. " cur=" .. tostring(savedP and savedP.currencyIdx))
+                if type(ttp.serverHub.DeleteBuildPreset) == "function" then
+                    ttp.serverHub:DeleteBuildPreset(9)
+                end
+                _G.C_Talent = oCTi
+            end
+
+            _G.UnitStat, _G.UnitClass, _G.UnitAttackPower, _G.GetSpellBonusDamage, _G.GetSpellBonusHealing = oUSi, oUCi, oUAPi, oGSDi, oGSHi
+            _G.serverData, _G.ParagonStats, AP.paragon = oSDi, oPSTi, oPgi
+        end
+
         -- 40.14: Unlearned Recipe Auction Scanning & Safe Auto-Buy (PrimeAH + Classic safety guards + UI + /ap aucrecipes)
         do
             local oGNSL, oGSLI, oGIIr, oGMon, oSAMr, oPFA = _G.GetNumSkillLines, _G.GetSkillLineInfo, _G.GetItemInfo, _G.GetMoney, _G.SendAddonMessage, _G.PrimeAuctionHouseFrame
@@ -8832,6 +8895,55 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
             _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetItemInfo, _G.GetContainerItemInfo = oGNS, oGIL, oGIIp, oGInf
             _G.CustomAttuneItemStatus, _G.SendAddonMessage = oCAISp, oSAMp
         end
+
+        -- 40.18: Staggered login sync & Paragon anti-flood protection (no 0ms ACMSG_PARAGON_DATA_REQUEST burst + quiet window + idle retry)
+        do
+            local oSD18, oPC18, oPF18, oSSM18, oSAM18 = _G.serverData, _G.ParagonCore, _G.ParagonFrame, _G.SendServerMessage, _G.SendAddonMessage
+            local paraReqs = 0
+            local sentSync = {}
+            _G.serverData = {}
+            _G.ParagonCore = {
+                hasData = false,
+                RequestData = function() paraReqs = paraReqs + 1 end,
+            }
+            local mockPF = CreateFrame("Frame", "ParagonFrame", UIParent)
+            mockPF:Hide()
+            _G.ParagonFrame = mockPF
+            _G.SendServerMessage = function(p, b) table.insert(sentSync, tostring(p or "")) end
+            _G.SendAddonMessage = function(p, b) table.insert(sentSync, tostring(p or "")) end
+
+            _G._TIME = _G._TIME + 20
+            local t0 = _G._TIME
+            AP:RequestServerSync(false)
+            -- Must send ONLY ACMSG_ATC_SUMMARY synchronously (NOT WH_SYNC, WB_CD, or ParagonCore.RequestData in same 0ms frame!)
+            assert(#sentSync <= 1 and paraReqs == 0,
+                "40.18a: RequestServerSync must NOT burst WH_SYNC/WB_CD/ParagonCore.RequestData in 0ms frame! sent=" .. tostring(#sentSync) .. " para=" .. tostring(paraReqs))
+
+            -- Opening ParagonFrame must reserve a quiet window on AP._lastAddonWhispAt (>= now + 0.30s)
+            mockPF:Show()
+            assert((AP._lastAddonWhispAt or 0) >= t0 + 0.30,
+                "40.18b: ParagonFrame OnShow must reserve >=0.30s quiet window on AP._lastAddonWhispAt!")
+
+            -- Advance timers cleanly until staggered Paragon recovery fires when whisper channel is idle
+            for _ = 1, 28 do
+                _G._TickAll(0.25)
+            end
+            assert(paraReqs >= 1,
+                "40.18c: Staggered Paragon safe sync must fire ParagonCore.RequestData once whisper channel is idle! para=" .. tostring(paraReqs))
+
+            -- Once serverData arrives (level > 0), retries must stop and NOT spam ParagonCore.RequestData
+            _G.serverData = { level = 455, expMax = 1158650 }
+            _G.ParagonCore.hasData = true
+            local afterDataReqs = paraReqs
+            for _ = 1, 20 do
+                _G._TickAll(0.3)
+            end
+            assert(paraReqs == afterDataReqs,
+                "40.18d: Once Paragon data arrives, safe retry must stop immediately! before=" .. tostring(afterDataReqs) .. " after=" .. tostring(paraReqs))
+
+            mockPF:Hide()
+            _G.serverData, _G.ParagonCore, _G.ParagonFrame, _G.SendServerMessage, _G.SendAddonMessage = oSD18, oPC18, oPF18, oSSM18, oSAM18
+        end
     end
     ''')
 
@@ -9042,6 +9154,20 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
             af:Hide()
             _G.UnitClass, _G.GetItemInfo, _G.CustomAttuneItemStatus = oUC, oGII, oCAIS
             AP:InvalidateCaches(false)
+        end
+
+        -- 40.18b: TalorianTP SC:RequestAllStates paces login queries (zero 0ms 6-whisper burst!)
+        do
+            local oSSM18b, oSAM18b = _G.SendServerMessage, _G.SendAddonMessage
+            local burstT = {}
+            _G.SendServerMessage = function(p) table.insert(burstT, tostring(p or "")) end
+            _G.SendAddonMessage = function(p) table.insert(burstT, tostring(p or "")) end
+            _G._TIME = _G._TIME + 10
+            assert(TTP.serverCtrl and type(TTP.serverCtrl.RequestAllStates) == "function", "40.18b0: RequestAllStates must exist")
+            TTP.serverCtrl:RequestAllStates(true)
+            assert(#burstT == 0,
+                "40.18b1: TalorianTP SC:RequestAllStates must pace queries via queueDriver (0 synchronous burst)! got=" .. tostring(#burstT))
+            _G.SendServerMessage, _G.SendAddonMessage = oSSM18b, oSAM18b
         end
         ''')
 

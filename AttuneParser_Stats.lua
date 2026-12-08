@@ -832,8 +832,15 @@ end
 local function CollectParagonData()
     local sd = rawget(_G, "serverData")
     local pst = rawget(_G, "ParagonStats")
+    local sdHasData = (type(sd) == "table") and (
+        (tonumber(sd.level) or 0) > 0
+        or (tonumber(sd.availablePoints) or 0) > 0
+        or (tonumber(sd.dlvl) or 0) > 0
+        or sd.lvlBonus ~= nil
+        or sd.resBonus ~= nil
+    )
     local res = {
-        available = (type(sd) == "table"),
+        available = sdHasData,
         level = 0,
         lvlBonusPct = 0,
         lvlPctStep = 2.5,
@@ -853,9 +860,9 @@ local function CollectParagonData()
         resists = {},
         mods = NewModBucket(),
     }
-    if type(sd) ~= "table" then
+    if not sdHasData then
         local pi = (type(AP.GetParagonInfo) == "function") and AP:GetParagonInfo() or nil
-        if pi and pi.loaded then
+        if pi and pi.loaded and (tonumber(pi.level) or 0) > 0 then
             res.available = true
             res.level = tonumber(pi.level) or 0
             res.lvlBonusPct = math_min(25.0, math_floor(res.level / 100) * 2.5)
@@ -863,8 +870,11 @@ local function CollectParagonData()
             res.mods.allStatsPct = res.lvlBonusPct
             res.mods.spPct = res.lvlBonusPct
             res.mods.healPct = res.lvlBonusPct
+            return res
         end
-        return res
+        if type(sd) ~= "table" then
+            return res
+        end
     end
     res.level = tonumber(sd.level) or 0
     res.lvlStep = tonumber(sd.lvlStep) or 100
@@ -916,6 +926,7 @@ local function CollectParagonData()
         if pts <= 0 then return end
 
         res.spentPoints = res.spentPoints + pts
+        res.available = true
         local fb = PARAGON_FALLBACK_DEF[i]
         local per100 = 0
         local lim = (fb and fb.lim) or 0
@@ -1239,6 +1250,7 @@ local function RequestSlotSocketsSync(force)
     if (now - (slotSocketsState.lastSyncAt or 0)) < 3.0 then return false end
     slotSocketsState.lastSyncAt = now
     if type(SendServerMessage) == "function" then
+        if type(GetTime) == "function" then AP._lastAddonWhispAt = GetTime() end
         return pcall(SendServerMessage, "ACMSG_SSOCK_SYNC", "")
     elseif type(AP.SendServerWhisp) == "function" then
         return AP.SendServerWhisp("ACMSG_SSOCK_SYNC", "")
@@ -1803,12 +1815,15 @@ local function CollectLiveHeroStats()
         for i = 1, 5 do
             local b, e, p, n = UnitStat("player", i)
             b, e, p, n = tonumber(b) or 0, tonumber(e) or 0, tonumber(p) or 0, tonumber(n) or 0
+            -- WoW Prime client quirk (PaperDollFrame.lua): 2nd return `e` double-counts posBuff+negBuff;
+            -- 1st return `b` (UNIT_FIELD_STAT) is the true server effective stat, and `b - p - n` is class base.
+            local trueEff = (b > 0) and b or e
             live.primary[i] = {
                 base = b,
-                eff = e,
+                eff = trueEff,
                 pos = p,
                 neg = n,
-                naked = math_max(0, e - p + math.abs(n)),
+                naked = math_max(0, trueEff - p - n),
             }
         end
     else
@@ -1899,8 +1914,14 @@ function AP:CollectHeroStatsBreakdown(simOpts)
         local _, cf = UnitClass("player")
         classFile = cf or ""
     end
-    local isCaster = (classFile == "MAGE" or classFile == "WARLOCK" or classFile == "PRIEST")
-    local isStrClass = (classFile == "WARRIOR" or classFile == "PALADIN" or classFile == "DEATHKNIGHT")
+    local pStr = live.primary[1] and live.primary[1].eff or 0
+    local pAgi = live.primary[2] and live.primary[2].eff or 0
+    local pInt = live.primary[4] and live.primary[4].eff or 0
+    local isPureCaster = (classFile == "MAGE" or classFile == "WARLOCK" or classFile == "PRIEST")
+    local isHybridCaster = (classFile == "PALADIN" or classFile == "DRUID" or classFile == "SHAMAN")
+        and (pInt > pStr and pInt > pAgi) and (live.sp > live.ap * 0.6)
+    local isCaster = isPureCaster or isHybridCaster
+    local isStrClass = (classFile == "WARRIOR" or classFile == "DEATHKNIGHT" or (classFile == "PALADIN" and not isCaster))
 
     local addKings = (simOpts.kings == true) and (not buffs.hasKings)
     local addMotW = (simOpts.motw == true) and (not buffs.hasMotW)
@@ -2070,7 +2091,7 @@ function AP:CollectHeroStatsBreakdown(simOpts)
             + dAP * ((convSum.ap_sp or 0) / 100)
             + dStr * ((convSum.str_sp or 0) / 100)
             + dSta * ((convSum.sta_sp or 0) / 100) + 0.5)
-    elseif classFile == "PALADIN" then
+    elseif classFile == "PALADIN" and (not isCaster) then
         spFromConv = math_floor(dAP * 0.30 + 0.5)
     end
     local spAddFlat = addProcs and (allProcFlat.sp or 0) or 0
@@ -2272,7 +2293,7 @@ do
         lines[#lines + 1] = " "
         lines[#lines + 1] = { "Известный множитель:", "|cff38bdf8" .. FmtMult(ch.mKnown) .. "|r" }
         if ch.knownFlat > 0 and math.abs(ch.residualMult - 1.0) >= 0.015 then
-            lines[#lines + 1] = { "Прочее (очки Paragon/ауры/чары вещей):", "|cfffbbf24" .. FmtMult(ch.residualMult) .. "|r" }
+            lines[#lines + 1] = { "Прочее (ауры/чары вещей/расовые):", "|cfffbbf24" .. FmtMult(ch.residualMult) .. "|r" }
         end
         return lines
     end
@@ -2510,8 +2531,13 @@ do
             FmtMult(s.critDmgMult), FmtPct(s.critDmgSlot, true), FmtPct(s.critDmgPara or 0, true), FmtPct(s.critDmgPerk, true), FmtPct((s.critDmgGear or 0) + (s.critDmgTalent or 0), true))
         lines[#lines + 1] = string.format("  Лечение: |cffffffff%s|r | Вампиризм: |cffc084fc%s|r | Бег: |cff40ff40%s|r",
             FmtMult(s.healMultTotal), FmtPct(s.leechTotal, false), FmtPct(s.runTotal, true))
-        local pMain = d.isCaster and d.primary.int or (d.classFile == "ROGUE" or d.classFile == "HUNTER" or d.classFile == "DRUID") and d.primary.agi or d.primary.str
-        local pMainLbl = d.isCaster and "Интеллект" or (d.classFile == "ROGUE" or d.classFile == "HUNTER" or d.classFile == "DRUID") and "Ловкость" or "Сила"
+        local pMain, pMainLbl = d.primary.str, "Сила"
+        if d.isCaster or (d.primary.int.live > d.primary.str.live and d.primary.int.live > d.primary.agi.live) then
+            pMain, pMainLbl = d.primary.int, "Интеллект"
+        elseif (d.primary.agi.live > d.primary.str.live)
+            or (d.primary.agi.live == d.primary.str.live and (d.classFile == "ROGUE" or d.classFile == "HUNTER" or d.classFile == "DRUID")) then
+            pMain, pMainLbl = d.primary.agi, "Ловкость"
+        end
         lines[#lines + 1] = string.format("  Множ. %s (все корзины): |cff40ff40%s|r (остаток сервера: %s)",
             pMainLbl, FmtMult(pMain.mKnown), FmtMult(pMain.residualMult))
         return tconcat(lines, "\n")
