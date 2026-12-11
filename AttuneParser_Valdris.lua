@@ -2541,7 +2541,8 @@ do
                 vp.absorbedMaxSession = vp.absorbedMaxSession or {}
                 vp.absorbedMaxSession[entryNum .. ":" .. sfxN] = true
             elseif st == IPROG_ST.REFUND_LOCKED then
-                _, refLblInfo = MarkValdrisRefundBlocked(rBag, rSlot, nil, linkHere, entryNum)
+                local _, rl = MarkValdrisRefundBlocked(rBag, rSlot, nil, linkHere, entryNum)
+                refLblInfo = rl
                 if vp.activeEquippedRestore and vp.activeEquippedRestore.entry == entryNum then
                     MarkValdrisRefundBlocked(nil, nil, vp.activeEquippedRestore.invSlot, linkHere, entryNum)
                 end

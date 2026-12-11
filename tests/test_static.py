@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import struct
 import sys
 import time
 
@@ -384,6 +385,142 @@ def read_toc_lua_files(root, toc_name):
     return out
 
 
+ALLOWED_GLOBALS = {
+    "AttuneParser": {
+        "AttuneParser", "AttuneParserDB",
+        "SLASH_ATTUNEPARSER1", "SLASH_ATTUNEPARSER2",
+    },
+    "TalorianTP": {
+        "TalorianTP", "TalorianTP_DB", "TalorianLootDB",
+        "SLASH_TALORIANTP1", "SLASH_TALORIANTP2",
+        "BINDING_HEADER_TALORIAN_HEADER",
+        "BINDING_NAME_TALORIAN_TP_CURRENT", "BINDING_NAME_TALORIAN_TP_ICC",
+        "BINDING_NAME_TALORIAN_TP_TOC", "BINDING_NAME_TALORIAN_TP_RS",
+        "BINDING_NAME_TALORIAN_TP_NAXX", "BINDING_NAME_TALORIAN_RESET_CD",
+        "BINDING_NAME_TALORIAN_MODE_BUFF", "BINDING_NAME_TALORIAN_MODE_BANK",
+        "TalorianTP_ToggleMacroForDest", "TalorianTP_CreateMacro_TopRaids",
+        "TalorianTP_Delete_TopRaids", "TalorianTP_CreateMacro_Buffer",
+        "TalorianTP_DeleteAllTalorianMacros", "TalorianTP_SetTarget",
+        "TalorianTP_SetMode", "TalorianTP_SetAndGo", "TalorianTP_SetModeAndGo",
+        "TalorianTP_SetRaidDiff", "TalorianTP_SetDungeonDiff",
+        "TalorianTP_ResetAllCD", "TalorianTP_StartKeyCapture",
+        "TalorianTP_GetItemForgeInfo", "TalorianTP_ScanAbsorbedItems",
+        "TalorianTP_PrintAnalysisToChat", "TalorianTP_RefreshAnalysisLive",
+        "TalorianTP_OpenAnalysisForZone", "TalorianTP_ToggleAnalysisWindow",
+        "TalorianTP_SelectZone", "TalorianTP_RefreshTopLive",
+        "TalorianTP_ToggleTopWindow", "TalorianTP_RefreshAuctionHelper",
+        "TalorianTP_ResetAuctionPos",
+    },
+}
+
+_LUA51_DUMPER = None
+_LUA51_DUMPER_INIT = False
+
+
+def _get_lua51_dumper():
+    global _LUA51_DUMPER, _LUA51_DUMPER_INIT
+    if _LUA51_DUMPER_INIT:
+        return _LUA51_DUMPER
+    _LUA51_DUMPER_INIT = True
+    try:
+        from lupa import lua51
+        rt = lua51.LuaRuntime(encoding=None)
+        _LUA51_DUMPER = rt.eval(
+            b"function(s) local fn, err = loadstring(s); if not fn then error(err) end; return string.dump(fn) end"
+        )
+    except Exception:
+        _LUA51_DUMPER = None
+    return _LUA51_DUMPER
+
+
+def _scan_lua51_setglobals(bc):
+    assert bc[:4] == b"\x1bLua"
+    pos = 12
+    int_sz, size_t, num_sz = bc[7], bc[8], bc[10]
+
+    def read_int():
+        nonlocal pos
+        v = struct.unpack_from("<I", bc, pos)[0]
+        pos += int_sz
+        return v
+
+    def read_str():
+        nonlocal pos
+        sz = struct.unpack_from("<Q" if size_t == 8 else "<I", bc, pos)[0]
+        pos += size_t
+        if sz == 0:
+            return None
+        s = bc[pos : pos + sz - 1].decode("utf-8", errors="replace")
+        pos += sz
+        return s
+
+    sets = []
+
+    def read_proto():
+        nonlocal pos
+        read_str()
+        line_def = read_int()
+        read_int()
+        pos += 4
+        ncode = read_int()
+        code = [struct.unpack_from("<I", bc, pos + i * 4)[0] for i in range(ncode)]
+        pos += ncode * 4
+        nk = read_int()
+        consts = []
+        for _ in range(nk):
+            t = bc[pos]
+            pos += 1
+            if t == 0:
+                consts.append(None)
+            elif t == 1:
+                consts.append(bool(bc[pos]))
+                pos += 1
+            elif t == 3:
+                consts.append(struct.unpack_from("<d", bc, pos)[0])
+                pos += num_sz
+            elif t == 4:
+                consts.append(read_str())
+            else:
+                raise ValueError(f"Unknown Lua 5.1 const type {t}")
+        for _ in range(read_int()):
+            read_proto()
+        nlines = read_int()
+        lines = [struct.unpack_from("<I", bc, pos + i * 4)[0] for i in range(nlines)]
+        pos += nlines * 4
+        for _ in range(read_int()):
+            read_str()
+            read_int()
+            read_int()
+        for _ in range(read_int()):
+            read_str()
+        for idx, ins in enumerate(code):
+            if (ins & 0x3F) == 7:  # OP_SETGLOBAL
+                bx = (ins >> 14) & 0x3FFFF
+                ln = lines[idx] if idx < len(lines) else line_def
+                sets.append((ln, consts[bx]))
+
+    read_proto()
+    return sets
+
+
+def check_global_leaks(raw_bytes, text, label, addon_name):
+    dumper = _get_lua51_dumper()
+    if dumper is None:
+        # Fallback heuristic when lupa.lua51 is absent: catch bare `_, ... =` without outer `local _`
+        for li, line in enumerate(text.splitlines(), 1):
+            s = line.strip()
+            if not s or s.startswith("--") or s.startswith(("local ", "for ", "if ", "elseif ", "while ", "return ")):
+                continue
+            if re.match(r"^_(?:\s*,\s*[A-Za-z_]\w*)*\s*=(?!=)", s):
+                raise AssertionError(f"Global `_` taint leak (missing `local`) at {label}:{li}: {s[:90]}")
+        return
+    allowed = ALLOWED_GLOBALS.get(addon_name, set())
+    bc = dumper(raw_bytes)
+    bad = [(ln, gname) for ln, gname in _scan_lua51_setglobals(bc) if gname not in allowed]
+    if bad:
+        raise AssertionError(f"Undeclared global write (taint risk) in {label}: {bad[:6]}")
+
+
 def audit_addon(root, name, check_lua_files, quiet=False):
     module_peaks = {}
     for fn in sorted(os.listdir(root)):
@@ -417,6 +554,7 @@ def audit_addon(root, name, check_lua_files, quiet=False):
                 check_lua_ternary_traps(txt, f"{name}/{fn}")
                 check_shadowed_top_locals(txt, f"{name}/{fn}")
                 check_undefined_local_aliases(txt, f"{name}/{fn}")
+                check_global_leaks(raw, txt, f"{name}/{fn}", name)
     for fn in check_lua_files:
         fp = os.path.join(root, fn)
         peaks = lua51_top_locals(fp)

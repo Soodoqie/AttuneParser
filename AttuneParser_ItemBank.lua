@@ -1686,9 +1686,10 @@ do
         return (type(f) == "table" and type(f.IsShown) == "function" and f:IsShown()) and true or false
     end
 
+    local hookedHideFrames = {}
     local function HookCloseResume(frame)
-        if type(frame) == "table" and not frame._apPutHideHooked and type(frame.HookScript) == "function" then
-            frame._apPutHideHooked = true
+        if type(frame) == "table" and not hookedHideFrames[frame] and type(frame.HookScript) == "function" then
+            hookedHideFrames[frame] = true
             pcall(frame.HookScript, frame, "OnHide", function()
                 if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
                     AP:ScheduleItemBankAutoPut(0.30)

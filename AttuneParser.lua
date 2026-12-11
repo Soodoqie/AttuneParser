@@ -9,7 +9,7 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.5.2"
+AP.VERSION = "1.5.3"
 AP.GITHUB_URL = "https://github.com/Soodoqie/AttuneParser/releases/latest"
 AP.RELEASES_URL = AP.GITHUB_URL
 AP.TELEGRAM_URL = "https://t.me/sodooqie"
@@ -988,7 +988,8 @@ do
                     local rec0 = AP.ParseItemRecord and AP.ParseItemRecord(eid) or nil
                     local giQ, giIlvl, giEq
                     if type(GetItemInfo) == "function" then
-                        _, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(eid)
+                        local _, _, q, il, _, _, _, _, eq = GetItemInfo(eid)
+                        giQ, giIlvl, giEq = q, il, eq
                     end
                     parts[9] = tostring(AP.EstimateRandomSuffixFactor(
                         (giIlvl and giIlvl > 0 and giIlvl) or (rec0 and rec0.ilvl) or 0,
@@ -1003,7 +1004,8 @@ do
                     local rec0 = AP.ParseItemRecord and AP.ParseItemRecord(eid) or nil
                     local giQ, giIlvl, giEq
                     if type(GetItemInfo) == "function" then
-                        _, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(eid)
+                        local _, _, q, il, _, _, _, _, eq = GetItemInfo(eid)
+                        giQ, giIlvl, giEq = q, il, eq
                     end
                     uidOut = AP.EstimateRandomSuffixFactor(
                         (giIlvl and giIlvl > 0 and giIlvl) or (rec0 and rec0.ilvl) or 0,
@@ -1802,7 +1804,8 @@ do
                     local rec0 = AP.ParseItemRecord(eid)
                     local giQ, giIlvl, giEq
                     if type(GetItemInfo) == "function" then
-                        _, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(eid)
+                        local _, _, q, il, _, _, _, _, eq = GetItemInfo(eid)
+                        giQ, giIlvl, giEq = q, il, eq
                     end
                     local il = tonumber((giIlvl and giIlvl > 0 and giIlvl) or (metaHint and metaHint.ilvl) or (rec0 and rec0.ilvl)) or 0
                     local ql = tonumber((giQ and giQ > 0 and giQ) or (metaHint and metaHint.quality) or (rec0 and rec0.quality)) or 2
@@ -2392,7 +2395,8 @@ do
         if type(GetItemInfo) == "function" then
             if sfx ~= 0 then
                 local sLink = (type(sfxOrLink) == "string" and sfxOrLink:find("item:", 1, true)) and sfxOrLink or ("item:" .. eid .. ":0:0:0:0:0:" .. sfx .. ":0")
-                sfxName, _, giQ, giIlvl, giReq = GetItemInfo(sLink)
+                local sn, _, gq, gil, greq = GetItemInfo(sLink)
+                sfxName, giQ, giIlvl, giReq = sn, gq, gil, greq
             end
             if not sfxName then
                 local gn, _, gq, gil, greq = GetItemInfo(eid)
@@ -3953,7 +3957,8 @@ do
         if (not (extra and extra.link)) and randProp < 0 and uidPart == 0 then
             local giQ, giIlvl, giEq
             if type(GetItemInfo) == "function" then
-                _, _, giQ, giIlvl, _, _, _, _, giEq = GetItemInfo(eid)
+                local _, _, q, il, _, _, _, _, eq = GetItemInfo(eid)
+                giQ, giIlvl, giEq = q, il, eq
             end
             uidPart = AP.EstimateRandomSuffixFactor(
                 (giIlvl and giIlvl > 0 and giIlvl) or ilvlHint,

@@ -1238,10 +1238,11 @@ do
         end, "ap_para_sync")
     end
 
+    local hookedParagonFrames = {}
     local function TryHookParagonShow()
         local pf = rawget(_G, "ParagonFrame")
-        if type(pf) ~= "table" or pf._apParagonHooked or type(pf.HookScript) ~= "function" then return end
-        pf._apParagonHooked = true
+        if type(pf) ~= "table" or hookedParagonFrames[pf] or type(pf.HookScript) ~= "function" then return end
+        hookedParagonFrames[pf] = true
         pcall(pf.HookScript, pf, "OnShow", function()
             if type(GetTime) == "function" then
                 local now = GetTime()

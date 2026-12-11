@@ -1,5 +1,12 @@
 # История изменений AttuneParser
 
+## [v1.5.3] - 2026-12-11
+
+- **Исправлено окно «Модификация AttuneParser заблокирована…» (`ADDON_ACTION_FORBIDDEN`) при двойном прыжке Пепе (`AttuneParser.lua`, `AttuneParser_Valdris.lua`, `AttuneParser_ItemBank.lua`, `AttuneParser_ServerSync.lua`):**
+  - Устранены 6 утечек в глобальную переменную `_G["_"]` (множественное присваивание `_, _, q, ilvl, ... = GetItemInfo(...)` без `local`), которые помечали глобал как taint аддона и ломали защищённые функции движения во FrameXML Пепе.
+  - Флаги хуков (`_apPutHideHooked`, `_apParagonHooked`) больше не записываются в Blizzard-фреймы, а хранятся в локальных таблицах.
+- **Защита от регрессий (`tests/test_static.py`):** добавлена проверка всех `OP_SETGLOBAL` по байткоду Lua 5.1 со строгим белым списком глобалов.
+
 ## [v1.5.2] - 2026-12-08
 
 - **Исправлено отображение уровня Paragon после входа и `/reload` (антифлуд серверных запросов, `AttuneParser.lua`, `AttuneParser_ServerSync.lua`, `AttuneParser_ItemBank.lua`, `AttuneParser_Valdris.lua`, `AttuneParser_Stats.lua`):**
