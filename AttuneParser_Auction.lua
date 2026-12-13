@@ -124,7 +124,9 @@ do
     end
 
     local function NextSafeSendAt()
-        return math_max(eng.lastSendAt or 0, AP._lastAddonWhispAt or 0) + AH_GAP
+        local base = math_max(eng.lastSendAt or 0, AP._lastAddonWhispAt or 0) + AH_GAP
+        local hold = AP._whisperHoldUntil or 0
+        return (hold > base) and hold or base
     end
 
     local function SendAH(op, ...)
@@ -1431,7 +1433,9 @@ do
                 -- advance lastSendAt so our next packet respects the server 250ms anti-flood gap.
                 local pah = rawget(_G, "PrimeAH")
                 if ok and pah and pah.panels and pah.panels.itemBuy and pah.panels.itemBuy:IsShown() then
-                    eng.lastSendAt = GetTime() + 0.10
+                    local nextPahAt = GetTime() + 0.12
+                    eng.lastSendAt = nextPahAt
+                    AP._lastAddonWhispAt = math_max(AP._lastAddonWhispAt or 0, nextPahAt)
                 end
                 if ok then
                     local dkey = pb.item.dedupKey or tostring(pb.item.itemId)

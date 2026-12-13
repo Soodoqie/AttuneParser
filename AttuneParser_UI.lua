@@ -113,7 +113,7 @@ local function RefreshHeaderAndFooter()
     local showHeaderLinks = (type(AP.IsBlockEnabled) ~= "function") or AP:IsBlockEnabled("blkHeaderLinks")
     if showHeaderLinks then
         if ms.claimable and ms.claimable > 0 then
-            mainFrame.claimBtn:SetWidth(98)
+            mainFrame.claimBtn:SetWidth(104)
             mainFrame.claimBtn.label:SetText("Вехи (+" .. ms.claimable .. ")")
             PS.PaintBtn(mainFrame.claimBtn, "green")
         else
@@ -383,6 +383,8 @@ local function FindZoneMatchingItems(zoneId, qNorm, diffF, scope)
     local seen = {}
     local count, firstId, firstName = 0, nil, nil
 
+    local exclGreen = (AP:GetSetting("excludeGreen") == true)
+
     local function checkItem(eid)
         if not eid or seen[eid] then return end
         seen[eid] = true
@@ -390,6 +392,7 @@ local function FindZoneMatchingItems(zoneId, qNorm, diffF, scope)
         local allowed = (scope == "account") and accOk or usable
         if not allowed then return end
         local rec = AP.ParseItemRecord(eid)
+        if exclGreen and AP.IsItemGreenQuality and AP.IsItemGreenQuality(eid, rec) then return end
         local srv = srvItems and srvItems[eid]
         if needBit then
             local dMask = (srv and srv.modeMask and srv.modeMask > 0) and srv.modeMask or rec.diffMask
@@ -759,8 +762,8 @@ function TopTab.BuildFilterBar(box)
     end)
     scopeBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    -- Строка 2: Категория + Эра + Сложность/Локация + КД + Квесты + Сорт + Поиск
-    local kindBtn = PS.MakeBtn(filterBar, 92, 20, "Тип: Все", "dark")
+    -- Строка 2: Категория + Эра + Сложность/Локация + КД + Квесты + Зелень + Сорт + Поиск
+    local kindBtn = PS.MakeBtn(filterBar, 84, 20, "Тип: Все", "dark")
     box._kindBtn = kindBtn
     kindBtn:SetPoint("TOPLEFT", filterBar, "TOPLEFT", 8, -32)
     kindBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -785,8 +788,8 @@ function TopTab.BuildFilterBar(box)
         box.RefreshData()
     end)
 
-    local eraBtn = PS.MakeBtn(filterBar, 88, 20, "Эра: Все", "dark")
-    eraBtn:SetPoint("LEFT", kindBtn, "RIGHT", 4, 0)
+    local eraBtn = PS.MakeBtn(filterBar, 80, 20, "Эра: Все", "dark")
+    eraBtn:SetPoint("LEFT", kindBtn, "RIGHT", 3, 0)
     eraBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     eraBtn:SetScript("OnClick", function(_, mBtn)
         if mBtn == "RightButton" then
@@ -800,9 +803,9 @@ function TopTab.BuildFilterBar(box)
         box.RefreshData()
     end)
 
-    local diffBtn = PS.MakeBtn(filterBar, 110, 20, "Слож.: Все", "dark")
+    local diffBtn = PS.MakeBtn(filterBar, 98, 20, "Слож.: Все", "dark")
     box._diffBtn = diffBtn
-    diffBtn:SetPoint("LEFT", eraBtn, "RIGHT", 4, 0)
+    diffBtn:SetPoint("LEFT", eraBtn, "RIGHT", 3, 0)
     diffBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     diffBtn:SetScript("OnClick", function(_, mBtn)
         if mBtn == "RightButton" then
@@ -816,9 +819,9 @@ function TopTab.BuildFilterBar(box)
         box.RefreshData()
     end)
 
-    local locBtn = PS.MakeBtn(filterBar, 110, 20, "Локация: Все", "dark")
-    locBtn:SetPoint("LEFT", eraBtn, "RIGHT", 4, 0)
-    locBtn.label:SetWidth(98)
+    local locBtn = PS.MakeBtn(filterBar, 98, 20, "Локация: Все", "dark")
+    locBtn:SetPoint("LEFT", eraBtn, "RIGHT", 3, 0)
+    locBtn.label:SetWidth(86)
     if locBtn.label.SetWordWrap then locBtn.label:SetWordWrap(false) end
     locBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     locBtn:Hide()
@@ -858,8 +861,8 @@ function TopTab.BuildFilterBar(box)
         locMenu:OpenEntries(items)
     end)
 
-    local cdBtn = PS.MakeBtn(filterBar, 64, 20, "Без КД", "dark")
-    cdBtn:SetPoint("LEFT", diffBtn, "RIGHT", 4, 0)
+    local cdBtn = PS.MakeBtn(filterBar, 56, 20, "Без КД", "dark")
+    cdBtn:SetPoint("LEFT", diffBtn, "RIGHT", 3, 0)
     cdBtn:SetScript("OnClick", function()
         AP:SetSetting("onlyUnlocked", not AP:GetSetting("onlyUnlocked"))
         box.RefreshData()
@@ -872,8 +875,8 @@ function TopTab.BuildFilterBar(box)
     end)
     cdBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    local hqBtn = PS.MakeBtn(filterBar, 68, 20, "Без кв.", "dark")
-    hqBtn:SetPoint("LEFT", cdBtn, "RIGHT", 4, 0)
+    local hqBtn = PS.MakeBtn(filterBar, 58, 20, "Без кв.", "dark")
+    hqBtn:SetPoint("LEFT", cdBtn, "RIGHT", 3, 0)
     hqBtn:SetScript("OnClick", function()
         AP:SetSetting("excludeHeavyQuests", not AP:GetSetting("excludeHeavyQuests"))
         box.RefreshData()
@@ -886,8 +889,22 @@ function TopTab.BuildFilterBar(box)
     end)
     hqBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    local sortBtn = PS.MakeBtn(filterBar, 102, 20, "Сорт: Рейтинг", "dark")
-    sortBtn:SetPoint("LEFT", hqBtn, "RIGHT", 4, 0)
+    local grnBtn = PS.MakeBtn(filterBar, 66, 20, "Без зел.", "dark")
+    grnBtn:SetPoint("LEFT", hqBtn, "RIGHT", 3, 0)
+    grnBtn:SetScript("OnClick", function()
+        AP:SetSetting("excludeGreen", not (AP:GetSetting("excludeGreen") == true))
+        box.RefreshData()
+    end)
+    grnBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText("|cffffd200Скрыть зелень (Необычные)|r")
+        GameTooltip:AddLine("Исключает зеленые предметы необычного качества из списка и счетчиков добычи инстов (в т.ч. мировую зелень с треша рейдов).", 0.9, 0.9, 0.9, true)
+        GameTooltip:Show()
+    end)
+    grnBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    local sortBtn = PS.MakeBtn(filterBar, 94, 20, "Сорт: Рейтинг", "dark")
+    sortBtn:SetPoint("LEFT", grnBtn, "RIGHT", 3, 0)
     sortBtn:SetScript("OnClick", function()
         local c = AP:GetSetting("sortBy")
         AP:SetSetting("sortBy", (c == "default" and "count") or (c == "count" and "stats") or "default")
@@ -901,7 +918,7 @@ function TopTab.BuildFilterBar(box)
     end)
     sortBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    for _, pb in ipairs({ kindBtn, eraBtn, diffBtn, locBtn, cdBtn, hqBtn, sortBtn }) do
+    for _, pb in ipairs({ kindBtn, eraBtn, diffBtn, locBtn, cdBtn, hqBtn, grnBtn, sortBtn }) do
         PS.StylePill(pb, "dark")
     end
 
@@ -992,6 +1009,7 @@ function TopTab.BuildFilterBar(box)
         locMenu = locMenu,
         cdBtn = cdBtn,
         hqBtn = hqBtn,
+        grnBtn = grnBtn,
         sortBtn = sortBtn,
         resetBtn = resetBtn,
     }
@@ -1014,6 +1032,7 @@ function TopTab.SyncFilterButtons(box, ctrls, st)
     PS.PaintBtn(ctrls.eraBtn, (st.eraF ~= "All") and "gold" or "dark")
     PS.PaintBtn(ctrls.cdBtn, st.onlyUnl and "green" or "dark")
     PS.PaintBtn(ctrls.hqBtn, st.exclHeavy and "green" or "dark")
+    if ctrls.grnBtn then PS.PaintBtn(ctrls.grnBtn, st.exclGreen and "green" or "dark") end
     ctrls.sortBtn.label:SetText("Сорт: " .. (st.sortBy == "count" and "Кол-во" or (st.sortBy == "stats" and "Статы" or "Рейтинг")))
 
     if st.topMode == "noreq" then
@@ -1035,7 +1054,7 @@ function TopTab.BuildNoReqRows(box, st, rows, zoneCounts, statusFoot)
         scope = st.scope, exp = st.expOpt, isRaid = st.isRaidOpt,
         onlyWorld = (st.kindF == "World"),
         lockedZones = st.lockedMap, unlockedOnly = st.onlyUnl,
-        excludeHeavyQuests = st.exclHeavy,
+        excludeHeavyQuests = st.exclHeavy, excludeGreen = st.exclGreen,
     }) or {}
     local allItems = {}
     for _, it in ipairs(nr.newItems or {}) do
@@ -1101,7 +1120,7 @@ function TopTab.BuildZoneRows(box, st, rows, zoneCounts, statusFoot)
         isRaid = st.isRaidOpt, exp = st.expOpt,
         diffId = (st.diffF > 0) and st.diffF or nil,
         lockedZones = st.lockedMap, unlockedOnly = st.onlyUnl,
-        excludeHeavyQuests = st.exclHeavy, limit = 80,
+        excludeHeavyQuests = st.exclHeavy, excludeGreen = st.exclGreen, limit = 80,
     })
     if st.sortBy == "count" then
         table.sort(list, function(a, b)
@@ -1272,6 +1291,7 @@ local function BuildTopTab(parent)
             diffF = diffF,
             onlyUnl = AP:GetSetting("onlyUnlocked") == true,
             exclHeavy = AP:GetSetting("excludeHeavyQuests") ~= false,
+            exclGreen = AP:GetSetting("excludeGreen") == true,
             sortBy = AP:GetSetting("sortBy"),
             gift = gift,
             lockedMap = AP:GetLockedZonesMap(),
@@ -1298,7 +1318,7 @@ local function BuildTopTab(parent)
 
         local filterKey = table.concat({
             tostring(topMode), tostring(st.scope), tostring(kindF), tostring(st.eraF),
-            tostring(diffF), tostring(st.onlyUnl), tostring(st.exclHeavy), tostring(st.sortBy),
+            tostring(diffF), tostring(st.onlyUnl), tostring(st.exclHeavy), tostring(st.exclGreen), tostring(st.sortBy),
             tostring(box.locMode or ""), tostring(box.locZoneId or ""), tostring(st.searchQ or ""),
         }, "|")
         local keepOff = (box._lastFilterKey == filterKey)
@@ -1349,6 +1369,7 @@ local function BuildSummaryTab(parent)
     end
 
     local c1 = MakeCard(0, 0, 368, 224, "Прогресс, Вехи и Талориан")
+    if c1.body and c1.body.SetSpacing then c1.body:SetSpacing(2.0) end
     local c2 = MakeCard(376, 0, 368, 224, "Бонус дня, Опыт и Пыль")
     if c2.body and c2.body.SetSpacing then c2.body:SetSpacing(2.0) end
     local c3 = MakeCard(0, -232, 368, 212, "Доп. уровень, Спек и Помощники")
@@ -1599,13 +1620,37 @@ local function BuildSummaryTab(parent)
     box._c2 = c2
     box._c3 = c3
 
-    local claimBtn2 = PS.MakeBtn(c1, 134, 22, "Забрать вехи", "green")
+    local claimBtn2 = PS.MakeBtn(c1, 134, 22, "Вехи и награды", "dark")
     PS.AttachBtnIcon(claimBtn2, "ii_perks", "Interface\\Icons\\Achievement_General_StayClassy", 13)
     claimBtn2:SetPoint("BOTTOMLEFT", c1, "BOTTOMLEFT", 10, 6)
-    claimBtn2:SetScript("OnClick", function()
-        AP:ClaimAllMilestones()
+    if claimBtn2.RegisterForClicks then claimBtn2:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
+    claimBtn2:SetScript("OnClick", function(_, mouseBtn)
+        local ms = AP:GetMilestonesSummary()
+        if mouseBtn == "RightButton" or (ms.claimable or 0) <= 0 then
+            if type(AP.OpenMilestonesFrame) == "function" then
+                AP:OpenMilestonesFrame()
+            end
+            return
+        end
+        local n = AP:ClaimAllMilestones()
+        if n > 0 then
+            AP.Chat("|cff40ff40[AttuneParser]|r Отправлено запросов на награды вех и разделов: " .. n)
+        end
         AP.After(0.6, function() box.RefreshData() end, "ap_ui_claim2")
     end)
+    claimBtn2:SetScript("OnEnter", function(self)
+        local ms = AP:GetMilestonesSummary()
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("|cffffd200Вехи и награды разделов|r")
+        if (ms.claimable or 0) > 0 then
+            GameTooltip:AddLine("ЛКМ: забрать все доступные награды (с учетом недельного лимита Эмблем льда).", 0.9, 0.9, 0.9, true)
+            GameTooltip:AddLine("ПКМ: открыть подробный список вех и закрытых разделов.", 0.65, 0.85, 1.0, true)
+        else
+            GameTooltip:AddLine("ЛКМ/ПКМ: открыть список вех поглощения, вех в титане и наград за разделы.", 0.9, 0.9, 0.9, true)
+        end
+        GameTooltip:Show()
+    end)
+    claimBtn2:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     local scanBtn = PS.MakeBtn(c1, 146, 22, "Проверить вещи", "dark")
     PS.AttachBtnIcon(scanBtn, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", 13)
@@ -1723,20 +1768,37 @@ local function BuildSummaryTab(parent)
             or (hasPet and "|cffffd200Питомец есть, модуль телепорта не загружен|r" or "|cff94a3b8Спутник не найден - автономный режим|r")
         local catLbl = cat.v2 and "Коллекция класса" or "Коллекция"
 
+        local atzLine = ""
+        if ms.atzOn then
+            local capTag = (ms.capBlockedZone or 0) > 0 and (" |cfffbbf24(лимит: " .. ms.capBlockedZone .. ")|r") or ""
+            atzLine = string.format("\nТитан: |cff2dd4bf%d|r  |  Лед (нед.): |cff38bdf8%d/%d|r%s",
+                ms.titanDone or 0, ms.atzWeek or 0, ms.atzCap or 0, capTag)
+        end
+        local nextLine = ""
+        if ms.nextNeed then
+            nextLine = string.format("\nСлед. веха: %d (ост. %d)", ms.nextNeed, ms.nextRemain or 0)
+            if ms.atzOn and ms.nextTitNeed then
+                nextLine = nextLine .. string.format(" | Титан: %d", ms.nextTitNeed)
+            end
+        elseif ms.atzOn and ms.nextTitNeed then
+            nextLine = string.format("\nСлед. веха в титане: %d (ост. %d)", ms.nextTitNeed, ms.nextTitRemain or 0)
+        end
         c1.body:SetText(string.format(
-            "%s  |cffffffff%d / %d|r (%d%%)\nПоглощено аккаунтом: |cff4ade80%d|r  |  Героем: |cff38bdf8%d|r\n\nВехи: всего |cffffffff%d|r  |  Наград ждет: %s%d|r%s\n\nПроверка базы: %s (%d/%d)\nТалориан: %s",
+            "%s  |cffffffff%d / %d|r (%d%%)\nАккаунт: |cff4ade80%d|r  |  Герой: |cff38bdf8%d|r\nВехи: |cffffffff%d|r  |  Наград ждет: %s%d|r%s%s\nБаза: %s (%d/%d)\nТалориан: %s",
             catLbl, cat.doneBase or 0, cat.totalBase or 0, cat.pctBase or 0,
             cat.acc or 0, cat.hero or 0,
             ms.done or 0,
             (ms.claimable or 0) > 0 and "|cff4ade80" or "|cff94a3b8", ms.claimable or 0,
-            ms.nextNeed and string.format("\nСледующая веха на %d (ост. %d)", ms.nextNeed, ms.nextRemain or 0) or "",
+            atzLine, nextLine,
             active and "идет" or "готова", done or 0, tot or 0,
             talTxt
         ))
         if (ms.claimable or 0) > 0 then
+            if claimBtn2.label then claimBtn2.label:SetText("Забрать (+" .. ms.claimable .. ")") end
             PS.PaintBtn(claimBtn2, "green")
         else
-            PS.PaintBtn(claimBtn2, "gray")
+            if claimBtn2.label then claimBtn2.label:SetText("Вехи и награды") end
+            PS.PaintBtn(claimBtn2, "dark")
         end
 
         local g = AP:GetActiveDailyGift(false)
@@ -3094,7 +3156,8 @@ local function BuildSettingsTab(parent)
     tabBlkBtn:SetScript("OnClick", function() box.subTab = "blocks"; UpdateSubTabs() end)
 
     AddToggle(rightCard, 10, -37, 344, 21, "wedAuto", "Приоритет ковки по средам", "По средам (в день скидки на ковку) сразу открывает список недокованных вещей.")
-    AddToggle(rightCard, 10, -60, 344, 21, "excludeHeavyQuests", "Скрывать долгие квест-цепочки", "Убирает из рейтинга подземелий предметы из слишком длинных квестовых цепочек.")
+    AddToggle(rightCard, 10,  -60, 174, 21, "excludeHeavyQuests", "Без долгих квестов", "Убирает из рейтинга подземелий предметы из слишком длинных квестовых цепочек.")
+    AddToggle(rightCard, 188, -60, 166, 21, "excludeGreen", "Скрывать зелень", "Скрывает зеленые предметы (необычного качества) из списков добычи и счетчиков инстов.")
     AddToggle(rightCard, 10, -83, 344, 21, "autoWarmStats", "Тихая дозагрузка характеристик", "Плавно подгружает редкие вещи в фоне после входа в игру, чтобы интерфейс не тормозил.")
 
     local vdLbl = PS.MakeText(rightCard, "R", 11.5)
@@ -3442,7 +3505,8 @@ do
         local zMeta = (AP.Data and AP.Data.Zones and AP.Data.Zones[topId]) or {}
         local maxDiffs = (type(AP.GetZoneMaxDiffs) == "function") and AP:GetZoneMaxDiffs(topId, zMeta.isRaid, zMeta.exp) or 1
         local effDiffId = (maxDiffs > 1 and st.diffId and st.diffId > 0 and st.diffId <= maxDiffs) and st.diffId or nil
-        local za = AP:GetZoneAnalysis(topId, { scope = "hero", diffId = effDiffId, excludeHeavyQuests = false })
+        local hideGreen = (AP:GetSetting("excludeGreen") == true)
+        local za = AP:GetZoneAnalysis(topId, { scope = "hero", diffId = effDiffId, excludeHeavyQuests = false, excludeGreen = hideGreen })
         local poolSet = {}
         local staticList = AP.Data and AP.Data.ZoneItems and AP.Data.ZoneItems[topId]
         if staticList then
@@ -3465,9 +3529,10 @@ do
                 local srv = srvItems and srvItems[eid]
                 local sfx = (srv and srv.suffix) or 0
                 local rec = AP.ParseItemRecord(eid)
+                local skipGreen = hideGreen and AP.IsItemGreenQuality and AP.IsItemGreenQuality(eid, rec)
                 local dMask = (srv and srv.modeMask and srv.modeMask > 0 and srv.modeMask) or rec.diffMask or 0
-                local diffOk = true
-                if needBit then
+                local diffOk = not skipGreen
+                if diffOk and needBit then
                     if dMask == 0 and zMeta.exp and zMeta.exp > 0 and rec.ilvl and rec.ilvl > 0 and type(AP.InferRuntimeDiffMask) == "function" then
                         dMask = AP.InferRuntimeDiffMask(topId, eid, rec.ilvl, zMeta.isRaid, zMeta.exp)
                     end
@@ -3659,8 +3724,25 @@ do
             local done = (za and za.completedCount) or sel.completedCount or 0
             local tot = (za and za.totalPool) or sel.totalPool or 0
             local pct = (tot > 0) and math.floor((done / tot) * 100 + 0.5) or 0
-            instFrame.selSub:SetText(string.format("Освоено |cff4ade80%d/%d (%d%%)|r  |cff475569-|r  Новых |cff4ade80%d|r  |cff475569-|r  Ковка |cfffbbf24%d|r  |cff475569-|r  Показано |cffffffff%d|r",
-                done, tot, pct, (za and za.newCount) or sel.newCount or 0, (za and za.forgeCount) or sel.forgeCount or 0, #items))
+            local atzTag = ""
+            if type(AP.GetZoneAtzReward) == "function" then
+                local zr = AP:GetZoneAtzReward(sel.zoneId)
+                if zr then
+                    if zr.claimableN or zr.claimableT then
+                        if (zr.claimableN and not zr.overCapN) or (zr.claimableT and not zr.overCapT) then
+                            atzTag = "  |cff475569-|r  |cff4ade80Награда раздела!|r"
+                        else
+                            atzTag = "  |cff475569-|r  |cfffbbf24Лимит льда|r"
+                        end
+                    elseif zr.closedT then
+                        atzTag = "  |cff475569-|r  |cff2dd4bfВ титане|r"
+                    elseif zr.closedN then
+                        atzTag = "  |cff475569-|r  |cff4ade80Закрыт|r"
+                    end
+                end
+            end
+            instFrame.selSub:SetText(string.format("Освоено |cff4ade80%d/%d (%d%%)|r  |cff475569-|r  Новых |cff4ade80%d|r  |cff475569-|r  Ковка |cfffbbf24%d|r  |cff475569-|r  Показано |cffffffff%d|r%s",
+                done, tot, pct, (za and za.newCount) or sel.newCount or 0, (za and za.forgeCount) or sel.forgeCount or 0, #items, atzTag))
         else
             instFrame.selIcon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
             instFrame.selTitle:SetText("|cff94a3b8Нет подходящих инстов|r")
@@ -3700,11 +3782,12 @@ do
         local lockedMap = AP:GetLockedZonesMap()
         local raw = {}
         local seenZ = {}
+        local hideGreen = (AP:GetSetting("excludeGreen") == true)
         local function AddZoneCandidate(zid)
             if not zid or seenZ[zid] then return end
             if type(AP.IsZoneInstance) == "function" and not AP:IsZoneInstance(zid) then return end
             seenZ[zid] = true
-            local za = AP:GetZoneAnalysis(zid, { scope = "hero", excludeHeavyQuests = false })
+            local za = AP:GetZoneAnalysis(zid, { scope = "hero", excludeHeavyQuests = false, excludeGreen = hideGreen })
             if za and (za.totalPool or 0) > 0 then
                 za.isLocked = (lockedMap and lockedMap[zid]) and true or false
                 table.insert(raw, za)
@@ -3770,6 +3853,9 @@ do
         st.zones = zones
         for _, b in ipairs(instFrame.statusBtns or {}) do
             PS.PaintBtn(b, (b.id == st.status) and "gold" or "dark")
+        end
+        if instFrame.noGreenBtn then
+            PS.PaintBtn(instFrame.noGreenBtn, hideGreen and "green" or "dark")
         end
         local zsf = instFrame.zoneScroll
         local zRows = instFrame.zoneRows or {}
@@ -3840,8 +3926,26 @@ do
         end
         f.statusBtns = stBtns
 
+        local noGreenBtn = PS.MakeBtn(f, 78, 20, "Без зелени", "dark")
+        PS.StylePill(noGreenBtn, "dark")
+        noGreenBtn:SetPoint("TOPLEFT", sx + 4, -52)
+        noGreenBtn:SetScript("OnClick", function()
+            AP:SetSetting("excludeGreen", not (AP:GetSetting("excludeGreen") == true))
+            if f.itemScroll then f.itemScroll.offset = 0 end
+            RefreshStandaloneAll()
+        end)
+        noGreenBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+            GameTooltip:SetText("|cffffd200Фильтр зелени (Необычные)|r")
+            GameTooltip:AddLine("Скрывает зеленые предметы необычного качества из списка добычи и счетчиков инстов (например, мировую зелень с треша в рейдах).", 0.9, 0.9, 0.9, true)
+            GameTooltip:Show()
+        end)
+        noGreenBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        f.noGreenBtn = noGreenBtn
+        sx = sx + 78 + 8
+
         local sWrap = CreateFrame("Frame", nil, f)
-        sWrap:SetPoint("TOPLEFT", sx + 4, -52)
+        sWrap:SetPoint("TOPLEFT", sx, -52)
         sWrap:SetPoint("RIGHT", f, "RIGHT", -16, 0)
         sWrap:SetHeight(20)
         PS.StyleInput(sWrap)
@@ -4259,57 +4363,74 @@ local function CreateMainWindow()
     f.claimBtn:SetScript("OnClick", function(_, mouseBtn)
         local ms = AP:GetMilestonesSummary()
         if mouseBtn == "RightButton" then
-            AP:RequestServerSync(true)
-            AP.Print("Запрошено обновление вех и прогресса с сервера.")
-            AP.After(0.5, function() AP:RefreshUI() end, "ap_ui_claim_hdr")
+            if type(AP.RequestMilestonesSync) == "function" then
+                AP:RequestMilestonesSync(true)
+            else
+                AP:RequestServerSync(true)
+            end
+            AP.Print("Запрошено обновление вех и наград разделов с сервера.")
+            AP.After(0.5, function()
+                AP:RefreshUI()
+                if AP._RefreshMilestonesFrame then AP._RefreshMilestonesFrame() end
+            end, "ap_ui_claim_hdr")
             return
         end
-        if (ms.claimable or 0) > 0 then
+        if IsShiftKeyDown and IsShiftKeyDown() and (ms.claimable or 0) > 0 then
+            local n = AP:ClaimAllMilestones()
+            AP.Chat("|cff40ff40[AttuneParser]|r Отправлено запросов на награды вех и разделов: " .. n)
+            AP.After(0.6, function() AP:RefreshUI() end, "ap_ui_claim_hdr")
+            return
+        end
+        if type(AP.ToggleMilestonesFrame) == "function" then
+            AP:ToggleMilestonesFrame()
+        elseif (ms.claimable or 0) > 0 then
             local n = AP:ClaimAllMilestones()
             AP.Chat("|cff40ff40[AttuneParser]|r Отправлено запросов на награды вех: " .. n)
-            AP.After(0.6, function() AP:RefreshUI() end, "ap_ui_claim_hdr")
         else
-            AP:RequestServerSync(false)
             AP:OpenUI("summary")
-            if not ms.loaded then
-                AP.Print("Вехи загружаются с сервера... Открыт «Обзор и Дары».")
-            else
-                AP.Print(string.format("Вехи: поглощено %d | доступно наград: 0%s",
-                    ms.done or 0, ms.nextNeed and (" | след. веха на " .. ms.nextNeed .. " (ост. " .. (ms.nextRemain or 0) .. ")") or ""))
-            end
         end
     end)
     f.claimBtn:SetScript("OnEnter", function(self)
         local ms = AP:GetMilestonesSummary()
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-        GameTooltip:SetText("|cffffd200Вехи поглощения|r")
+        GameTooltip:SetText("|cffffd200Вехи и награды разделов|r")
         if not ms.loaded then
             GameTooltip:AddLine("Данные вех еще не загружены с сервера.", 0.9, 0.9, 0.9)
         else
-            GameTooltip:AddLine(string.format("Поглощено: |cffffffff%d|r | Доступно наград: %s%d|r",
-                ms.done or 0, (ms.claimable or 0) > 0 and "|cff40ff40" or "|cff94a3b8", ms.claimable or 0), 1, 1, 1)
-            local list = (AP.serverMilestones and AP.serverMilestones.list) or {}
+            GameTooltip:AddLine(string.format("Поглощено: |cffffffff%d|r%s | К сбору: %s%d|r",
+                ms.done or 0,
+                ms.atzOn and (" | В титане: |cff2dd4bf" .. tostring(ms.titanDone or 0) .. "|r") or "",
+                (ms.claimable or 0) > 0 and "|cff40ff40" or "|cff94a3b8", ms.claimable or 0), 1, 1, 1)
+            if ms.atzOn then
+                GameTooltip:AddLine(string.format("Эмблемы льда за разделы (неделя): |cff38bdf8%d / %d|r (ост. %d)%s",
+                    ms.atzWeek or 0, ms.atzCap or 0, ms.atzLeft or 0,
+                    (ms.capBlockedZone or 0) > 0 and (" |cfffbbf24[лимит: " .. ms.capBlockedZone .. "]|r") or ""), 0.9, 0.92, 0.96)
+            end
+            local all = (type(AP.GetAllRewardsList) == "function") and AP:GetAllRewardsList() or {}
             local shown = 0
-            for _, m in ipairs(list) do
-                if m.state == 1 or (m.state == 0 and (m.need or 0) > (ms.done or 0)) then
-                    local rew = {}
-                    if (m.elixir or 0) > 0 then table.insert(rew, m.elixir .. " эликс.") end
-                    if (m.epic or 0) > 0 then table.insert(rew, m.epic .. " эпик") end
-                    if (m.leg or 0) > 0 then table.insert(rew, m.leg .. " лег") end
-                    if (m.tit or 0) > 0 then table.insert(rew, m.tit .. " титан") end
-                    local rStr = #rew > 0 and table.concat(rew, ", ") or "награда"
+            for _, m in ipairs(all) do
+                if m.state == 1 or m.state == 4 or (m.state == 0 and m.t == "atm" and (m.need or 0) > (ms.done or 0)) or (m.state == 0 and m.t == "tit" and (m.need or 0) > (ms.titanDone or 0)) then
+                    local rStr = m.rewText or (AP.FormatRewardItemsSummary and AP.FormatRewardItemsSummary(m)) or "награда"
                     if m.state == 1 then
-                        GameTooltip:AddLine(string.format("  |cff40ff40[Готово]|r %d предм. -> %s", m.need or 0, rStr), 1, 1, 1)
+                        local lbl = (m.t == "zt" and ("Титан: " .. (m.zoneName or "?")))
+                            or (m.t == "zn" and ("Раздел: " .. (m.zoneName or "?")))
+                            or (m.t == "tit" and ("Веха титан " .. tostring(m.need or 0)))
+                            or (tostring(m.need or 0) .. " предм.")
+                        GameTooltip:AddLine(string.format("  |cff40ff40[Готово]|r %s -> %s", lbl, rStr), 1, 1, 1)
+                    elseif m.state == 4 then
+                        GameTooltip:AddLine(string.format("  |cfffbbf24[Лимит]|r %s -> %s", m.zoneName or "Раздел", rStr), 0.95, 0.85, 0.55)
+                    elseif m.t == "tit" then
+                        GameTooltip:AddLine(string.format("  |cff2dd4bf[Титан %d]|r ост. %d -> %s", m.need or 0, math.max(0, (m.need or 0) - (ms.titanDone or 0)), rStr), 0.82, 0.88, 0.92)
                     else
                         GameTooltip:AddLine(string.format("  |cffffd200[%d]|r ост. %d -> %s", m.need or 0, math.max(0, (m.need or 0) - (ms.done or 0)), rStr), 0.85, 0.85, 0.85)
                     end
                     shown = shown + 1
-                    if shown >= 4 then break end
+                    if shown >= 5 then break end
                 end
             end
         end
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine("|cff94a3b8ЛКМ: забрать доступные вехи / открыть «Обзор и Дары»\nПКМ: обновить данные с сервера|r", 1, 1, 1)
+        GameTooltip:AddLine("|cff94a3b8ЛКМ: открыть окно вех и наград\nShift+ЛКМ: забрать все доступные\nПКМ: обновить с сервера|r", 1, 1, 1)
         GameTooltip:Show()
     end)
     f.claimBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -4686,6 +4807,17 @@ function AP:OpenUI(tabKey)
     local wasShown = f:IsShown()
     f:Show()
     RaiseFrameFront(f)
+    if not wasShown and (not AP.serverZonesLive or not AP.serverSummaryLive) and type(AP.RequestServerSync) == "function" then
+        if type(AP.After) == "function" then
+            AP.After(0.35, function()
+                if f:IsShown() and (not AP.serverZonesLive or not AP.serverSummaryLive) then
+                    AP:RequestServerSync(false)
+                end
+            end, "ap_ui_lazy_sync")
+        else
+            AP:RequestServerSync(false)
+        end
+    end
     if wasShown then
         AP:RefreshUI()
     end
@@ -4861,7 +4993,15 @@ do
             GameTooltip:AddLine(string.format("Освоено в коллекции: |cffffffff%d / %d|r (%d%%) | Вехи: %d",
                 cat.doneBase or 0, cat.totalBase or 0, cat.pctBase or 0, ms.done or 0), 0.92, 0.94, 0.97)
             if (ms.claimable or 0) > 0 then
-                GameTooltip:AddLine("Ждут награды за вехи: |cff40ff40+" .. ms.claimable .. "|r (кнопка «Вехи» внутри)", 1, 1, 1)
+                local bd = {}
+                if (ms.claimableMs or 0) > 0 then table.insert(bd, "вехи: " .. ms.claimableMs) end
+                if (ms.claimableTit or 0) > 0 then table.insert(bd, "титан: " .. ms.claimableTit) end
+                if (ms.claimableZone or 0) > 0 then table.insert(bd, "разделы: " .. ms.claimableZone) end
+                local bdTxt = (#bd > 0) and (" (" .. table.concat(bd, ", ") .. ")") or ""
+                GameTooltip:AddLine("Ждут награды: |cff40ff40+" .. ms.claimable .. "|r" .. bdTxt, 1, 1, 1)
+            elseif (ms.capBlockedZone or 0) > 0 then
+                GameTooltip:AddLine(string.format("Закрытые разделы ждут понедельника: |cfffbbf24%d|r (лед %d/%d)",
+                    ms.capBlockedZone, ms.atzWeek or 0, ms.atzCap or 0), 1, 1, 1)
             end
             if gift.active then
                 GameTooltip:AddLine("Дар дня: |cffa855f7" .. (gift.name or "?") .. "|r (" .. (gift.remText or "?") .. ")", 1, 1, 1)
@@ -4948,6 +5088,428 @@ do
         end
     end
 
+-- ---------------------------------------------------------------------------
+-- 9b. Окно «Вехи и награды разделов» (ATREW_1129: вехи, титан, закрытые разделы)
+-- ---------------------------------------------------------------------------
+do
+    local msFrame = nil
+    local msFilter = nil
+    local msItems = {}
+    local MS_VIS = 7
+    local MS_ROWH = 46
+
+    local function CollectFilteredRewards()
+        local all = (type(AP.GetAllRewardsList) == "function") and AP:GetAllRewardsList() or {}
+        local out = {}
+        local cntReady, cntZones, cntAtm, cntTit = 0, 0, 0, 0
+        for _, m in ipairs(all) do
+            if m.state == 1 or m.state == 4 then cntReady = cntReady + 1 end
+            if m.t == "zn" or m.t == "zt" then cntZones = cntZones + 1
+            elseif m.t == "tit" then cntTit = cntTit + 1
+            else cntAtm = cntAtm + 1 end
+        end
+        local flt = msFilter
+        if not flt then
+            flt = (cntReady > 0) and "ready" or "all"
+            msFilter = flt
+        end
+        for _, m in ipairs(all) do
+            local ok = false
+            if flt == "all" then ok = true
+            elseif flt == "ready" then ok = (m.state == 1 or m.state == 4)
+            elseif flt == "zones" then ok = (m.t == "zn" or m.t == "zt")
+            elseif flt == "atm" then ok = (m.t == "atm")
+            elseif flt == "tit" then ok = (m.t == "tit") end
+            if ok then table.insert(out, m) end
+        end
+        return out, { all = #all, ready = cntReady, zones = cntZones, atm = cntAtm, tit = cntTit }
+    end
+
+    local function RefreshMilestonesRows()
+        if not msFrame or not msFrame:IsShown() then return end
+        local ms = AP:GetMilestonesSummary()
+        local n = #msItems
+        FauxScrollFrame_Update(msFrame.scroll, n, MS_VIS, MS_ROWH)
+        local off = FauxScrollFrame_GetOffset(msFrame.scroll) or 0
+        local pending = (type(AP.GetPendingClaimCount) == "function") and AP:GetPendingClaimCount() or 0
+
+        if msFrame.emptyTxt then
+            if n == 0 then
+                if not ms.loaded then
+                    msFrame.emptyTxt:SetText("Загрузка вех и наград с сервера...")
+                elseif msFilter == "ready" then
+                    msFrame.emptyTxt:SetText("Нет наград, готовых к получению.\nПереключите фильтр на «Все» для просмотра прогресса.")
+                elseif msFilter == "zones" then
+                    msFrame.emptyTxt:SetText("Закрытых разделов с доступной наградой сейчас нет.")
+                else
+                    msFrame.emptyTxt:SetText("Список наград пуст.")
+                end
+                msFrame.emptyTxt:Show()
+            else
+                msFrame.emptyTxt:Hide()
+            end
+        end
+
+        for i = 1, MS_VIS do
+            local r = msFrame.rows[i]
+            local m = msItems[i + off]
+            if m then
+                r._rec = m
+                local cur = (m.t == "tit") and (ms.titanDone or 0) or (ms.done or 0)
+                local target = (m.t == "zn" or m.t == "zt") and (m.total or 0) or (m.need or 0)
+                r.numTxt:SetText(tostring(target))
+                if m.t == "zt" then
+                    r.numSub:SetText("титан")
+                    r.titleTxt:SetText("|cff2dd4bfЗакрыт в титане:|r " .. (m.zoneName or "Раздел"))
+                    r.subTxt:SetText("|cfffbbf24" .. (m.rewText or "награда") .. "|r  |cff64748b-|r  " .. (m.catName or "Раздел"))
+                elseif m.t == "zn" then
+                    r.numSub:SetText("раздел")
+                    r.titleTxt:SetText("|cff4ade80Раздел закрыт:|r " .. (m.zoneName or "Раздел"))
+                    r.subTxt:SetText("|cff38bdf8" .. (m.rewText or "награда") .. "|r  |cff64748b-|r  " .. (m.catName or "Раздел"))
+                elseif m.t == "tit" then
+                    r.numSub:SetText("в титане")
+                    r.titleTxt:SetText("Веха в титане: |cff2dd4bf" .. tostring(target) .. " предм.|r")
+                    local shownCur = math.min(cur, target)
+                    r.subTxt:SetText("|cfffbbf24" .. (m.rewText or "награда") .. "|r  |cff64748b-|r  " .. shownCur .. " / " .. target)
+                else
+                    r.numSub:SetText("предм.")
+                    r.titleTxt:SetText("Веха поглощения: |cffffffff" .. tostring(target) .. " предм.|r")
+                    local shownCur = math.min(cur, target)
+                    r.subTxt:SetText("|cfffbbf24" .. (m.rewText or "награда") .. "|r  |cff64748b-|r  " .. shownCur .. " / " .. target)
+                end
+
+                if m.state == 1 then
+                    r.accent:SetVertexColor(0.28, 0.88, 0.48, 0.95)
+                    r.bg:SetVertexColor(0.06, 0.16, 0.10, 0.68)
+                    r.numTxt:SetTextColor(0.35, 1.0, 0.55)
+                    if pending > 0 then
+                        r.actBtn.label:SetText("В очереди...")
+                        PS.PaintBtn(r.actBtn, "gray")
+                    else
+                        r.actBtn.label:SetText("Забрать")
+                        PS.PaintBtn(r.actBtn, "green")
+                    end
+                elseif m.state == 4 then
+                    r.accent:SetVertexColor(0.95, 0.72, 0.22, 0.95)
+                    r.bg:SetVertexColor(0.16, 0.12, 0.05, 0.60)
+                    r.numTxt:SetTextColor(0.98, 0.80, 0.32)
+                    r.actBtn.label:SetText("Лимит недели")
+                    PS.PaintBtn(r.actBtn, "gray")
+                elseif m.state == 2 or m.state == 3 then
+                    r.accent:SetVertexColor(0.36, 0.40, 0.48, 0.65)
+                    r.bg:SetVertexColor(0.05, 0.06, 0.08, (i % 2 == 1) and 0.34 or 0.18)
+                    r.numTxt:SetTextColor(0.55, 0.60, 0.68)
+                    r.actBtn.label:SetText(m.state == 2 and "Получено" or "До запуска")
+                    PS.PaintBtn(r.actBtn, "gray")
+                else
+                    r.accent:SetVertexColor(0.76, 0.62, 0.32, 0.75)
+                    r.bg:SetVertexColor(0.055, 0.062, 0.085, (i % 2 == 1) and 0.46 or 0.20)
+                    r.numTxt:SetTextColor(0.96, 0.88, 0.68)
+                    local rem = math.max(0, target - cur)
+                    r.actBtn.label:SetText("Еще " .. tostring(rem))
+                    PS.PaintBtn(r.actBtn, "dark")
+                end
+                r:Show()
+            else
+                r._rec = nil
+                r:Hide()
+            end
+        end
+    end
+
+    local function RefreshMilestonesFrame()
+        if not msFrame or not msFrame:IsShown() then return end
+        local ms = AP:GetMilestonesSummary()
+        local list, counts = CollectFilteredRewards()
+        msItems = list
+        local pending = (type(AP.GetPendingClaimCount) == "function") and AP:GetPendingClaimCount() or 0
+
+        local capTxt = (ms.capBlockedZone or 0) > 0
+            and ("  |cff475569-|r  Лимит недели: |cfffbbf24" .. ms.capBlockedZone .. "|r") or ""
+        msFrame.sum1:SetText(string.format(
+            "Поглощено: |cffffffff%d|r  |cff475569-|r  В титане: |cff2dd4bf%d|r  |cff475569-|r  К сбору: %s%d|r%s",
+            ms.done or 0, ms.titanDone or 0,
+            (ms.claimable or 0) > 0 and "|cff4ade80" or "|cff94a3b8", ms.claimable or 0, capTxt
+        ))
+        local s2Parts = {}
+        if ms.atzOn then
+            table.insert(s2Parts, string.format("Эмблемы льда за разделы (неделя): |cff38bdf8%d / %d|r (ост. %d)",
+                ms.atzWeek or 0, ms.atzCap or 0, ms.atzLeft or 0))
+        end
+        if ms.nextNeed then
+            table.insert(s2Parts, string.format("След. веха: %d (ост. %d)", ms.nextNeed, ms.nextRemain or 0))
+        elseif ms.loaded and (ms.totalMilestones or 0) > 0 and (ms.claimableMs or 0) == 0 then
+            table.insert(s2Parts, "Все обычные вехи пройдены")
+        end
+        if ms.atzOn and ms.nextTitNeed then
+            table.insert(s2Parts, string.format("Титан: %d (ост. %d)", ms.nextTitNeed, ms.nextTitRemain or 0))
+        end
+        msFrame.sum2:SetText(#s2Parts > 0 and table.concat(s2Parts, "  |cff475569-|r  ") or "Нажмите «Обновить» для синхронизации с сервером.")
+
+        if pending > 0 then
+            msFrame.claimAllBtn.label:SetText("Забираю (" .. pending .. ")...")
+            PS.PaintBtn(msFrame.claimAllBtn, "gray")
+        elseif (ms.claimable or 0) > 0 then
+            msFrame.claimAllBtn.label:SetText("Забрать все (" .. ms.claimable .. ")")
+            PS.PaintBtn(msFrame.claimAllBtn, "green")
+        else
+            msFrame.claimAllBtn.label:SetText("Забрать все")
+            PS.PaintBtn(msFrame.claimAllBtn, "gray")
+        end
+
+        local pillLabels = {
+            ready = "Готовые (" .. counts.ready .. ")",
+            all = "Все (" .. counts.all .. ")",
+            zones = "Разделы (" .. counts.zones .. ")",
+            atm = "Вехи (" .. counts.atm .. ")",
+            tit = "В титане (" .. counts.tit .. ")",
+        }
+        for key, btn in pairs(msFrame.filterBtns) do
+            if btn.label then btn.label:SetText(pillLabels[key] or key) end
+            PS.PaintBtn(btn, msFilter == key and "gold" or "dark")
+        end
+        RefreshMilestonesRows()
+    end
+
+    local function BuildMilestonesFrame()
+        if msFrame then return msFrame end
+        local f = CreateFrame("Frame", "AttuneParserMilestonesFrame", UIParent)
+        f:SetSize(690, 476)
+        f:SetPoint("CENTER", 0, 20)
+        f:SetFrameStrata("DIALOG")
+        f:SetToplevel(true)
+        f:SetMovable(true)
+        f:EnableMouse(true)
+        f:SetClampedToScreen(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", f.StartMoving)
+        f:SetScript("OnDragStop", f.StopMovingOrSizing)
+        PS.ApplyWindow(f, 44)
+        if type(UISpecialFrames) == "table" then
+            table.insert(UISpecialFrames, "AttuneParserMilestonesFrame")
+        end
+
+        local hdrEmblem = PS.MakeMedallion(f, 24, "ii_perks", "Interface\\Icons\\Achievement_General_StayClassy", false)
+        hdrEmblem:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -12)
+
+        local title = PS.MakeText(f, "H", 15)
+        title:SetPoint("LEFT", hdrEmblem, "RIGHT", 8, 0)
+        title:SetText("|cfffce08cВехи и награды разделов|r")
+
+        local closeBtn = CreateFrame("Button", nil, f)
+        closeBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -10)
+        PS.StyleClose(closeBtn, 24)
+        closeBtn:SetScript("OnClick", function() f:Hide() end)
+
+        local syncBtn = PS.MakeBtn(f, 92, 22, "Обновить", "dark")
+        syncBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
+        syncBtn:SetScript("OnClick", function()
+            if type(AP.RequestMilestonesSync) == "function" then
+                AP:RequestMilestonesSync(true)
+            end
+            AP.After(0.5, RefreshMilestonesFrame, "ap_ms_ui_sync")
+        end)
+
+        -- KPI summary box
+        local sumBox = CreateFrame("Frame", nil, f)
+        sumBox:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -44)
+        sumBox:SetPoint("TOPRIGHT", f, "TOPRIGHT", -14, -44)
+        sumBox:SetHeight(54)
+        PS.StyleBox(sumBox, 0.50, false)
+
+        f.sum1 = PS.MakeText(sumBox, "B", 12)
+        f.sum1:SetPoint("TOPLEFT", sumBox, "TOPLEFT", 10, -8)
+        f.sum1:SetPoint("TOPRIGHT", sumBox, "TOPRIGHT", -166, -8)
+        f.sum1:SetJustifyH("LEFT")
+
+        f.sum2 = PS.MakeText(sumBox, "R", 11)
+        f.sum2:SetPoint("TOPLEFT", sumBox, "TOPLEFT", 10, -28)
+        f.sum2:SetPoint("TOPRIGHT", sumBox, "TOPRIGHT", -166, -28)
+        f.sum2:SetJustifyH("LEFT")
+        f.sum2:SetTextColor(0.76, 0.80, 0.88)
+
+        f.claimAllBtn = PS.MakeBtn(sumBox, 150, 26, "Забрать все", "green")
+        f.claimAllBtn:SetPoint("RIGHT", sumBox, "RIGHT", -10, 0)
+        f.claimAllBtn:SetScript("OnClick", function()
+            local ms = AP:GetMilestonesSummary()
+            if (ms.claimable or 0) <= 0 then return end
+            local n = AP:ClaimAllMilestones()
+            if n > 0 then
+                AP.Chat("|cff40ff40[AttuneParser]|r Отправлено запросов на награды вех и разделов: " .. n)
+            end
+            RefreshMilestonesFrame()
+        end)
+        f.claimAllBtn:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText("|cffffd200Забрать все доступные награды|r")
+            GameTooltip:AddLine("Поочередно забирает вехи поглощения, вехи в титане и награды за закрытые разделы (интервал 1.75с).", 0.9, 0.9, 0.9, true)
+            GameTooltip:AddLine("Разделы, не влезающие в недельный лимит Эмблем льда, пропускаются автоматически.", 0.65, 0.85, 1.0, true)
+            GameTooltip:Show()
+        end)
+        f.claimAllBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+        -- Filter pills
+        f.filterBtns = {}
+        local defs = {
+            { k = "ready", lbl = "Готовые", w = 108 },
+            { k = "all",   lbl = "Все",     w = 88 },
+            { k = "zones", lbl = "Разделы", w = 108 },
+            { k = "atm",   lbl = "Вехи",    w = 96 },
+            { k = "tit",   lbl = "В титане", w = 112 },
+        }
+        local px = 14
+        for _, d in ipairs(defs) do
+            local pb = PS.MakeBtn(f, d.w, 22, d.lbl, "dark")
+            PS.StylePill(pb, "dark")
+            pb:SetPoint("TOPLEFT", f, "TOPLEFT", px, -104)
+            pb:SetScript("OnClick", function()
+                msFilter = d.k
+                if FauxScrollFrame_SetOffset then FauxScrollFrame_SetOffset(f.scroll, 0) end
+                RefreshMilestonesFrame()
+            end)
+            f.filterBtns[d.k] = pb
+            px = px + d.w + 6
+        end
+
+        -- Scrollable list box
+        local listBox = CreateFrame("Frame", nil, f)
+        listBox:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -132)
+        listBox:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 14)
+        PS.StyleBox(listBox, 0.36, false)
+
+        local sf = CreateFrame("ScrollFrame", "AttuneParserMilestonesScroll", listBox, "FauxScrollFrameTemplate")
+        sf:SetPoint("TOPLEFT", listBox, "TOPLEFT", 4, -4)
+        sf:SetPoint("BOTTOMRIGHT", listBox, "BOTTOMRIGHT", -24, 4)
+        sf:SetScript("OnVerticalScroll", function(self, off)
+            FauxScrollFrame_OnVerticalScroll(self, off, MS_ROWH, RefreshMilestonesRows)
+        end)
+        sf:EnableMouseWheel(true)
+        sf:SetScript("OnMouseWheel", function(_, d)
+            local cur = (FauxScrollFrame_GetOffset(sf) or 0) - d
+            local maxOff = math.max(0, #msItems - MS_VIS)
+            if cur < 0 then cur = 0 elseif cur > maxOff then cur = maxOff end
+            if FauxScrollFrame_SetOffset then FauxScrollFrame_SetOffset(sf, cur) end
+            RefreshMilestonesRows()
+        end)
+        f.scroll = sf
+
+        f.emptyTxt = PS.MakeText(listBox, "R", 12)
+        f.emptyTxt:SetPoint("CENTER", listBox, "CENTER", 0, 0)
+        f.emptyTxt:SetTextColor(0.60, 0.65, 0.72)
+        f.emptyTxt:Hide()
+
+        f.rows = {}
+        for i = 1, MS_VIS do
+            local r = CreateFrame("Frame", nil, listBox)
+            r:SetHeight(MS_ROWH - 3)
+            r:SetPoint("TOPLEFT", listBox, "TOPLEFT", 6, -5 - (i - 1) * MS_ROWH)
+            r:SetPoint("TOPRIGHT", listBox, "TOPRIGHT", -26, -5 - (i - 1) * MS_ROWH)
+            PS.StyleScrollRow(r, (i % 2) == 1)
+            if r._psFlatBg then
+                r.bg = r._psFlatBg
+            else
+                r.bg = r:CreateTexture(nil, "BACKGROUND")
+                r.bg:SetAllPoints(r)
+                r.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
+            end
+
+            r.accent = r:CreateTexture(nil, "ARTWORK")
+            r.accent:SetTexture("Interface\\Buttons\\WHITE8x8")
+            r.accent:SetPoint("TOPLEFT", r, "TOPLEFT", 0, 0)
+            r.accent:SetPoint("BOTTOMLEFT", r, "BOTTOMLEFT", 0, 0)
+            r.accent:SetWidth(3)
+
+            r.numTxt = PS.MakeText(r, "H", 15)
+            r.numTxt:SetPoint("TOPLEFT", r, "TOPLEFT", 8, -5)
+            r.numTxt:SetWidth(60)
+            r.numTxt:SetJustifyH("CENTER")
+
+            r.numSub = PS.MakeText(r, "R", 9.5)
+            r.numSub:SetPoint("TOP", r.numTxt, "BOTTOM", 0, -1)
+            r.numSub:SetWidth(60)
+            r.numSub:SetJustifyH("CENTER")
+            r.numSub:SetTextColor(0.62, 0.66, 0.74)
+
+            r.titleTxt = PS.MakeText(r, "B", 12)
+            r.titleTxt:SetPoint("TOPLEFT", r, "TOPLEFT", 76, -6)
+            r.titleTxt:SetPoint("TOPRIGHT", r, "TOPRIGHT", -126, -6)
+            r.titleTxt:SetJustifyH("LEFT")
+            if r.titleTxt.SetWordWrap then r.titleTxt:SetWordWrap(false) end
+
+            r.subTxt = PS.MakeText(r, "R", 11)
+            r.subTxt:SetPoint("TOPLEFT", r, "TOPLEFT", 76, -24)
+            r.subTxt:SetPoint("TOPRIGHT", r, "TOPRIGHT", -126, -24)
+            r.subTxt:SetJustifyH("LEFT")
+            r.subTxt:SetTextColor(0.74, 0.78, 0.85)
+            if r.subTxt.SetWordWrap then r.subTxt:SetWordWrap(false) end
+
+            r.actBtn = PS.MakeBtn(r, 114, 24, "Забрать", "green")
+            r.actBtn:SetPoint("RIGHT", r, "RIGHT", -8, 0)
+            r.actBtn:SetScript("OnClick", function(self)
+                local rec = self:GetParent()._rec
+                if not rec or rec.state ~= 1 then return end
+                if AP:ClaimReward(rec) then
+                    RefreshMilestonesFrame()
+                end
+            end)
+            r.actBtn:SetScript("OnEnter", function(self)
+                local rec = self:GetParent()._rec
+                if not rec then return end
+                local ms = AP:GetMilestonesSummary()
+                GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+                if rec.state == 1 then
+                    GameTooltip:SetText("|cff40ff40Забрать награду|r")
+                    GameTooltip:AddLine("Получит текущий персонаж. Если не хватит места в сумках, остаток придет почтой.", 0.9, 0.9, 0.9, true)
+                elseif rec.state == 4 then
+                    GameTooltip:SetText("|cfffbbf24Недельный лимит Эмблем льда|r")
+                    GameTooltip:AddLine(string.format("Получено %d из %d Эмблем льда за разделы на этой неделе. Награда откроется с понедельника.",
+                        ms.atzWeek or 0, ms.atzCap or 0), 0.95, 0.85, 0.55, true)
+                elseif rec.state == 2 then
+                    GameTooltip:SetText("|cff94a3b8Награда уже получена|r")
+                elseif rec.state == 3 then
+                    GameTooltip:SetText("|cff94a3b8Веха пройдена до запуска наград|r")
+                else
+                    local cur = (rec.t == "tit") and (ms.titanDone or 0) or (ms.done or 0)
+                    local rem = math.max(0, (rec.need or 0) - cur)
+                    GameTooltip:SetText("|cffffd200Еще не достигнуто|r")
+                    GameTooltip:AddLine(string.format("Осталось поглотить %s: %d предм.",
+                        rec.t == "tit" and "в титане" or "на аккаунт", rem), 0.9, 0.9, 0.9)
+                end
+                GameTooltip:Show()
+            end)
+            r.actBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+            r:Hide()
+            f.rows[i] = r
+        end
+
+        f:Hide()
+        msFrame = f
+        return f
+    end
+
+    function AP:OpenMilestonesFrame(filterKey)
+        local f = BuildMilestonesFrame()
+        if filterKey then msFilter = filterKey else msFilter = nil end
+        if type(AP.RequestMilestonesSync) == "function" then
+            AP:RequestMilestonesSync(false)
+        end
+        f:Show()
+        if type(f.Raise) == "function" then pcall(f.Raise, f) end
+        RefreshMilestonesFrame()
+    end
+
+    function AP:ToggleMilestonesFrame()
+        if msFrame and msFrame:IsShown() then
+            msFrame:Hide()
+        else
+            AP:OpenMilestonesFrame()
+        end
+    end
+
+    AP._RefreshMilestonesFrame = RefreshMilestonesFrame
+end
+
     local function OnLiveEvent(ev, a1)
         if ev == "SETTINGS_UPDATED" then
             if a1 == "showMinimap" or a1 == "minimapAngle" then
@@ -4965,16 +5527,29 @@ do
                 return
             end
         end
-        UpdateMinimapBadge()
-        if ev == "MILESTONES_UPDATED" or ev == "ATTUNE_UPDATED" or ev == "SERVER_SYNC_UPDATED" then
-            AP.After(0.25, RefreshPrimeHubLive, "ap_ph_refresh")
+        local isFrequentSync = (ev == "SERVER_SYNC_UPDATED") and (
+            a1 == "IB_AUTO_EQUIP" or a1 == "IB_AUTO_PUT" or a1 == "ASMSG_IB_RES"
+            or a1 == "ASMSG_IB_ADD" or a1 == "ASMSG_IB_DEL"
+            or a1 == "ASMSG_WV2_WBOSS" or a1 == "ASMSG_MORKEL_SET"
+            or a1 == "ASMSG_WH_SET" or a1 == "ASMSG_WH_IBG"
+            or (type(a1) == "string" and a1:sub(1, 8) == "VALDRIS_")
+        )
+        if not isFrequentSync then
+            UpdateMinimapBadge()
+        end
+        if ev == "MILESTONES_UPDATED" or ev == "ATTUNE_UPDATED"
+           or (ev == "SERVER_SYNC_UPDATED" and (a1 == "ASMSG_MPLUS_VAULT_END" or a1 == "ASMSG_MPLUS_M_VAULT" or a1 == "ASMSG_MKEY_STATE")) then
+            AP.After(0.30, RefreshPrimeHubLive, "ap_ph_refresh")
         end
         if AP._RefreshOnboardingWizard then AP._RefreshOnboardingWizard() end
         if mainFrame and mainFrame:IsShown() then
-            AP.After(0.08, function() AP:RefreshUI() end, "ap_ui_debounced_refresh")
+            AP.After(isFrequentSync and 0.20 or 0.08, function() AP:RefreshUI() end, "ap_ui_debounced_refresh")
         end
-        if AP._RefreshStandaloneInstance and (ev == "ATTUNE_UPDATED" or ev == "ZONE_UPDATED" or ev == "FORGE_UPDATED" or ev == "ITEM_SOURCES_UPDATED") then
+        if AP._RefreshStandaloneInstance and (ev == "ATTUNE_UPDATED" or ev == "ZONE_UPDATED" or ev == "FORGE_UPDATED" or ev == "ITEM_SOURCES_UPDATED" or ev == "MILESTONES_UPDATED" or (ev == "SETTINGS_UPDATED" and (a1 == "excludeGreen" or a1 == "excludeHeavyQuests"))) then
             AP.After(0.12, AP._RefreshStandaloneInstance, "ap_inst_live_ref")
+        end
+        if AP._RefreshMilestonesFrame and (ev == "MILESTONES_UPDATED" or ev == "ATTUNE_UPDATED") then
+            AP.After(0.10, AP._RefreshMilestonesFrame, "ap_ms_live_ref")
         end
     end
 

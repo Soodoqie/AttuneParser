@@ -669,22 +669,43 @@ end
 local function MapSlotEnchantSummaryToBucket(key, label, val, bucket)
     val = tonumber(val) or 0
     if val == 0 then return end
+    -- Exact Custom_SlotEnchant SE.SUM_ORDER keys (12.12.2026 client):
+    -- S1..S5 primary, S7 AP, S8 SP, S9 HP, S10 Mana, S11 Armor,
+    -- H1 AllDmg, H2 CritDmg, H3 DmgTaken (defensive, NEVER outgoing dmgPct!),
+    -- H4 Leech, H5 Threat, H6 Block, H7 AttackSpeed, H8 SpellSpeed, RUN RunSpeed
+    if key == "S1" then bucket.strPct = bucket.strPct + val; return
+    elseif key == "S2" then bucket.agiPct = bucket.agiPct + val; return
+    elseif key == "S3" then bucket.staPct = bucket.staPct + val; return
+    elseif key == "S4" then bucket.intPct = bucket.intPct + val; return
+    elseif key == "S5" then bucket.spiPct = bucket.spiPct + val; return
+    elseif key == "S6" then bucket.allStatsPct = bucket.allStatsPct + val; return
+    elseif key == "S7" then bucket.apPct = bucket.apPct + val; return
+    elseif key == "S8" then bucket.spPct = bucket.spPct + val; return
+    elseif key == "S9" then bucket.hpPct = bucket.hpPct + val; return
+    elseif key == "S11" then bucket.armorPct = bucket.armorPct + val; return
+    elseif key == "H1" then bucket.dmgPct = bucket.dmgPct + val; return
+    elseif key == "H2" then bucket.critDmgPct = bucket.critDmgPct + val; return
+    elseif key == "H4" then bucket.leechPct = bucket.leechPct + val; return
+    elseif key == "H7" or key == "H8" then bucket.hastePct = bucket.hastePct + val; return
+    elseif key == "RUN" then bucket.runPct = bucket.runPct + val; return
+    elseif key == "S10" or key == "H3" or key == "H5" or key == "H6" then return
+    end
     local low = NormLow(tostring(label or ""))
-    if key == "S1" or low == "сила" then bucket.strPct = bucket.strPct + val
-    elseif key == "S2" or low == "ловкость" then bucket.agiPct = bucket.agiPct + val
-    elseif key == "S3" or low == "выносливость" then bucket.staPct = bucket.staPct + val
-    elseif key == "S4" or low == "интеллект" then bucket.intPct = bucket.intPct + val
-    elseif key == "S5" or low == "дух" then bucket.spiPct = bucket.spiPct + val
-    elseif key == "S7" or low:find("сила атаки", 1, true) then bucket.apPct = bucket.apPct + val
-    elseif key == "S6" or low:find("сила заклинан", 1, true) then bucket.spPct = bucket.spPct + val
-    elseif key == "H2" or (low:find("крит", 1, true) and low:find("урон", 1, true)) then bucket.critDmgPct = bucket.critDmgPct + val
-    elseif key == "H4" or low:find("вампир", 1, true) then bucket.leechPct = bucket.leechPct + val
-    elseif key == "RUN" or low:find("бег", 1, true) then bucket.runPct = bucket.runPct + val
+    if low == "сила" then bucket.strPct = bucket.strPct + val
+    elseif low == "ловкость" then bucket.agiPct = bucket.agiPct + val
+    elseif low == "выносливость" then bucket.staPct = bucket.staPct + val
+    elseif low == "интеллект" then bucket.intPct = bucket.intPct + val
+    elseif low == "дух" then bucket.spiPct = bucket.spiPct + val
+    elseif low:find("сила атаки", 1, true) then bucket.apPct = bucket.apPct + val
+    elseif low:find("сила заклинан", 1, true) then bucket.spPct = bucket.spPct + val
+    elseif low:find("крит", 1, true) and low:find("урон", 1, true) then bucket.critDmgPct = bucket.critDmgPct + val
+    elseif low:find("вампир", 1, true) then bucket.leechPct = bucket.leechPct + val
+    elseif low:find("бег", 1, true) then bucket.runPct = bucket.runPct + val
     elseif low:find("крит", 1, true) then bucket.critPct = bucket.critPct + val
     elseif low:find("скорост", 1, true) then bucket.hastePct = bucket.hastePct + val
     elseif low:find("брон", 1, true) then bucket.armorPct = bucket.armorPct + val
     elseif low:find("здоров", 1, true) then bucket.hpPct = bucket.hpPct + val
-    elseif low:find("урон", 1, true) then bucket.dmgPct = bucket.dmgPct + val
+    elseif low:find("урон", 1, true) and not low:find("получаем", 1, true) and not low:find("taken", 1, true) then bucket.dmgPct = bucket.dmgPct + val
     elseif low:find("лечен", 1, true) or low:find("исцел", 1, true) then bucket.healPct = bucket.healPct + val
     elseif low:find("все харак", 1, true) then bucket.allStatsPct = bucket.allStatsPct + val
     end

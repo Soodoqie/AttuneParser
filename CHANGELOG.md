@@ -1,5 +1,27 @@
 # История изменений AttuneParser
 
+## [v1.6.0] - 2026-12-13
+
+- **Быстрый `/reload` и устранение шторма серверных запросов (`AttuneParser.lua`, `AttuneParser_ServerSync.lua`, `AttuneParser_ItemBank.lua`, `AttuneParser_UI.lua`, `AttuneParser_Data2.lua`):**
+  - Пассивная логин-синхронизация (`{ login = true }`) и гидратация Атласа из `AttuneAtlasDB`: на входе/релоге больше не дублируются `ACMSG_ATZ_LIST`, `ACMSG_ATM_LIST`, `ACMSG_ATC_SUMMARY`/`ZONES`, `ACMSG_WB_CD`, `ACMSG_WH_SYNC`, `ACMSG_FORGE_SYNC` и `QueryQuestsCompleted()` — живой Атлас и мировые боссы догружаются лениво при открытии `/ap`.
+  - Убран фоновый автозапуск `AP:StartZonePrewarm()` на `/reload` (устранил `13 742` вызова `GetItemInfo` / `CMSG_ITEM_QUERY_SINGLE` в первые секунды после релога); `StartBackgroundScan(true)` больше не шлёт `SetHyperlink`, пропускает кастомные `eid > 56000` и мгновенно выходит при совпадении `warmDoneVer`, а `AP:IsStoreCacheBusy()` учитывает `PrimeCacheWarmer.Busy()`.
+  - Компактный однострочный формат `AttuneParserDB.itemStats` с одноразовой автомиграцией `AP.CompactItemStatsDB()` на `ADDON_LOADED`: очищает битые пустые заглушки и дубли из базы (сокращая размер `SavedVariables\AttuneParser.lua` в десятки раз с сохранением обратной совместимости).
+- **Обновлённые вехи и награды разделов `ATREW_1129` (`AttuneParser.lua`, `AttuneParser_UI.lua`):**
+  - Добавлена полная поддержка протокола `ACMSG_ATZ_LIST` / `ACMSG_ATZ_CLAIM` / `ASMSG_ATZ_HEAD`/`TIT`/`LIST`/`RESULT`, пассивная гидрация из `_G.AttuneAtz`, учёт недельного лимита Эмблем льда и титанических вех.
+  - Реализовано отдельное окно «Вехи и награды разделов» (`AttuneParserMilestonesFrame`) с фильтрами, получением наград в 1 клик и интеграцией индикаторов в шапку, Сводку, миникарту и окно инстов.
+- **Свежая оффлайн-база клиента 12.12.2026 (`AttuneParser_Data.lua`, `AttuneParser_Data2.lua`):**
+  - Пересобрана база по `ATLASGEN_1204`: `20 937` предметов, `20 827` русских названий, `10 717` верифицированных профилей статов, `3 500` классовых масок и `3 419` меток случайных суффиксов.
+  - Из `ZoneItems` исключён перелив мирового дропа `st == 9` (`AAW`) и добавлено чанкование по 20 зон (`115 327 -> 41 753` записей, инсты `39 798 -> 11 051`, `-420 КБ`).
+- **Фильтр «Без зелени» (`AttuneParser.lua`, `AttuneParser_UI.lua`):**
+  - Добавлена опция скрытия зелёных предметов необычного качества из списков добычи и счётчиков инстов (общая настройка `excludeGreen`, синхронизирована с `TalorianTP`).
+- **Прогрессия Вальдриса и Банк предметов (`AttuneParser_Valdris.lua`, `AttuneParser_ItemBank.lua`, `AttuneParser_ServerSync.lua`):**
+  - Исправлено залипание возврата BoE-предметов (`(не наделось в слот)`): автоматическое подтверждение `EQUIP_BIND_CONFIRM` / `AUTOEQUIP_BIND_CONFIRM` (`EquipPendingItem` + `StaticPopup`), пауза стабилизации `0.12с` после `ASMSG_IPROG_RESULT`, перехват `UI_ERROR_MESSAGE`, резервный `EquipItemByName` и инвалидация кэша привязки при апе.
+  - Устранены фризы и падение FPS при автонадевании, синхронизация реальных тиров с клиентом `12.12.2026` и переключение на единый однопроходный сканер тултипов в Банке вещей.
+- **Исправления модулей (`AttuneParser_Stats.lua`, `AttuneParser_Integrations.lua`, `AttuneParser_Auction.lua`, `AttuneParser_MorKel.lua`):**
+  - Точный маппинг ключей `Custom_SlotEnchant` (`S1..S11`, `H1..H8`, `RUN`) в калькуляторе характеристик без ошибочного смешивания защитного `H3` с исходящим уроном.
+  - Мемоизация бейджей в `EncounterJournal`, дебаунс `ASMSG_MORKEL_SET`, уважение `AP._whisperHoldUntil` в очереди `PrimeAuctionHouse`.
+- **Тесты (`tests/test_hardmode_tracks.py`):** расширено покрытие регрессий (`40.28`–`40.35`, все 17/17 integrated и 18/18 standalone сьютов зелёные).
+
 ## [v1.5.6] - 2026-12-13
 
 - **Прогрессия Вальдриса (`AttuneParser_Valdris.lua`):**

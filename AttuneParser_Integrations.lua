@@ -914,6 +914,7 @@ do
         if not btn or not btn:IsShown() then return end
         if AP:GetSetting("showEJBadges") == false then
             if btn._apBadge then btn._apBadge:Hide() end
+            btn._apBadgeSig = nil
             return
         end
         local itemId = tonumber(btn.itemID or btn.itemId)
@@ -925,6 +926,19 @@ do
         end
         if not itemId then
             if btn._apBadge then btn._apBadge:Hide() end
+            btn._apBadgeSig = nil
+            return
+        end
+        local link = btn.link or btn.itemLink
+        local bl = AP:IsItemBlacklisted(itemId, nil) and 1 or 0
+        local isCached = (type(GetItemInfo) == "function" and GetItemInfo(itemId) ~= nil) and 1 or 0
+        local sig = tostring(itemId) .. ":" .. tostring(link or "") .. ":" .. tostring(AP._dataEpoch or 0) .. ":" .. bl .. ":" .. isCached
+        if btn._apBadge and btn._apBadgeSig == sig then
+            if btn._apBadgeTxt and btn._apBadgeTxt ~= "" then
+                btn._apBadge:Show()
+            else
+                btn._apBadge:Hide()
+            end
             return
         end
         if not btn._apBadge then
@@ -933,10 +947,11 @@ do
             fs:SetJustifyH("RIGHT")
             btn._apBadge = fs
         end
-        local link = btn.link or btn.itemLink
         local usable, accOk = AP:CanHeroAbsorb(itemId, link)
         local info = AP:GetItemInfo(itemId, link)
         if not info or info.noAttune then
+            btn._apBadgeSig = sig
+            btn._apBadgeTxt = ""
             btn._apBadge:Hide()
             return
         end
@@ -949,12 +964,14 @@ do
             elseif info.needsForge then
                 txt = "|cffffd200Ков " .. (info.curPct or 0) .. "%->90%|r"
             end
-            if AP:IsItemBlacklisted(itemId, nil) then
+            if bl == 1 then
                 txt = txt .. " |cffff5050[ЧС]|r"
             end
         elseif accOk then
             txt = "|cff38bdf8Твин|r"
         end
+        btn._apBadgeSig = sig
+        btn._apBadgeTxt = txt
         if txt ~= "" then
             btn._apBadge:SetText(txt)
             btn._apBadge:Show()
@@ -963,9 +980,18 @@ do
         end
     end
 
+    local function UpdateLootChildren(...)
+        for i = 1, select("#", ...) do
+            pcall(UpdateSingleLootButton, select(i, ...))
+        end
+    end
+
     UpdateEJLootBadges = function()
         local ej = rawget(_G, "EncounterJournal")
         if not ej or not ej:IsShown() then return end
+        if ej.encounter and ej.encounter.IsShown and not ej.encounter:IsShown() then
+            return
+        end
         local scrollChild = rawget(_G, "EncounterJournalEncounterFrameInfoLootScrollFrameScrollChild")
         if (not scrollChild) and ej.encounter and ej.encounter.info and ej.encounter.info.lootScroll then
             local ls = ej.encounter.info.lootScroll
@@ -978,9 +1004,7 @@ do
             scrollChild = ls.scrollChild
         end
         if scrollChild and scrollChild.GetChildren then
-            for _, child in ipairs({ scrollChild:GetChildren() }) do
-                pcall(UpdateSingleLootButton, child)
-            end
+            UpdateLootChildren(scrollChild:GetChildren())
         end
     end
 
@@ -1482,13 +1506,23 @@ do
         end)
     end
 
-    AP:RegisterCallback("ATTUNE_UPDATED", function() AP:RefreshEJOverlay() end)
+    AP:RegisterCallback("ATTUNE_UPDATED", function()
+        local ej = rawget(_G, "EncounterJournal")
+        if ej and ej:IsShown() then
+            AP.After(0.12, function() AP:RefreshEJOverlay() end, "ap_ej_live")
+        end
+    end)
     AP:RegisterCallback("SETTINGS_UPDATED", function(_, k)
-        if k == "showEJOverlay" or k == "ejOverlaySide" or k == "ejDocked" or k == "showEJBadges" or k == "scope" or k == "excludeHeavyQuests" or k == "talorianMode" then
+        if k == "showEJOverlay" or k == "ejOverlaySide" or k == "ejDocked" or k == "showEJBadges" or k == "scope" or k == "excludeHeavyQuests" or k == "excludeGreen" or k == "talorianMode" then
             AP:RefreshEJOverlay()
         end
     end)
-    AP:RegisterCallback("TALORIAN_BRIDGE_UPDATED", function() AP:RefreshEJOverlay() end)
+    AP:RegisterCallback("TALORIAN_BRIDGE_UPDATED", function()
+        local ej = rawget(_G, "EncounterJournal")
+        if ej and ej:IsShown() then
+            AP.After(0.08, function() AP:RefreshEJOverlay() end, "ap_ej_live")
+        end
+    end)
 
     local ejEv = CreateFrame("Frame")
     ejEv:RegisterEvent("PLAYER_LOGIN")
@@ -1522,7 +1556,7 @@ do
             local it = list[i]
             if it.canGainNow or it.isNew then
                 totalGain = totalGain + (it.gainNowStats or 0)
-                sigParts[#sigParts + 1] = tostring(it.itemId or 0) .. ":" .. tostring(it.sfx or 0) .. ":" .. tostring(it.lotTier or 0)
+                sigParts[#sigParts + 1] = tostring(it.itemId or 0) .. ":" .. tostring(it.sfx or 0) .. ":" .. tostring(it.instanceTier or it.lotTier or 0)
                 if #parts < 4 then
                     parts[#parts + 1] = string.format("%s (+%d%%, +%d стат)", ItemColorName(it), it.gainNowPct or 0, it.gainNowStats or 0)
                 else

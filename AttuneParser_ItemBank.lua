@@ -78,7 +78,9 @@ do
 
     local boeCache = {}
     local canEquipCache = {}
+    local bagBindCache = {}
     local recentEquipTier = {}
+    local lastCacheCharSig = nil
 
     local function ScanBindFromTip(t)
         local n = (t.NumLines and t:NumLines()) or 0
@@ -139,83 +141,114 @@ do
             or low:find("skilled enough", 1, true) ~= nil
     end
 
-    local function CanPlayerEquipTip(eid, link, bag, slot)
-        if not link and bag == nil then return true end
-        if eid and canEquipCache[eid] ~= nil then
-            return canEquipCache[eid]
+    -- Unified single-pass tooltip scanner: populates BOTH canEquipCache[eid] and boeCache/bagBindCache in 1 SetBagItem/SetHyperlink!
+    local function ScanItemEquipAndBindTip(eid, link, bag, slot, needBoE, tipBudget)
+        local canEq = eid and canEquipCache[eid]
+        local isBoE = nil
+        local bagKey = (bag ~= nil and slot ~= nil) and (bag * 100 + slot) or nil
+        if not needBoE then
+            isBoE = false
+        elseif eid and boeCache[eid] == false then
+            isBoE = false
+        elseif bagKey and link then
+            local bc = bagBindCache[bagKey]
+            if bc and bc.link == link then
+                isBoE = bc.isBoE
+            end
+        elseif eid and boeCache[eid] ~= nil then
+            isBoE = boeCache[eid]
         end
+
+        if canEq ~= nil and isBoE ~= nil then
+            return canEq, isBoE, nil
+        end
+
         local t = EnsureScanTip()
-        if not t then return true end
+        if not t then
+            return (canEq ~= nil) and canEq or true, (isBoE == true), nil
+        end
         local hasBagApi = (bag ~= nil and slot ~= nil and type(t.SetBagItem) == "function")
         local hasLinkApi = (link and type(t.SetHyperlink) == "function")
         if not hasBagApi and not hasLinkApi then
-            return true
+            return (canEq ~= nil) and canEq or true, (isBoE == true), nil
         end
+
+        if tipBudget and tipBudget.max and (tipBudget.n or 0) >= tipBudget.max then
+            return nil, nil, "budget"
+        end
+        if tipBudget then
+            tipBudget.n = (tipBudget.n or 0) + 1
+        end
+
         t:SetOwner(UIParent, "ANCHOR_NONE")
         if t.ClearLines then t:ClearLines() end
-        local ok = false
+        local ok, usedBag = false, false
         if hasBagApi then
             ok = pcall(t.SetBagItem, t, bag, slot)
+            usedBag = ok and ((t.NumLines and t:NumLines()) or 0) >= 2
         end
-        if (not ok or ((t.NumLines and t:NumLines()) or 0) == 0) and hasLinkApi then
+        if not usedBag and hasLinkApi then
             if t.ClearLines then t:ClearLines() end
             ok = pcall(t.SetHyperlink, t, link)
         end
         if not ok then
             if t.Hide then t:Hide() end
-            return nil, "warm"
+            if canEq == nil then return nil, false, "warm" end
+            return canEq, (isBoE == true), nil
         end
         local n = (t.NumLines and t:NumLines()) or 0
         if n < 2 then
             if t.Hide then t:Hide() end
-            return nil, "warm"
+            if canEq == nil then return nil, false, "warm" end
+            return canEq, (isBoE == true), nil
         end
-        local res = true
-        for i = 2, n do
-            if IsTipLineRed(rawget(_G, "AP_IBAutoScanTipTextLeft" .. i))
-               or IsTipLineRed(rawget(_G, "AP_IBAutoScanTipTextRight" .. i)) then
-                res = false
-                break
+
+        if canEq == nil then
+            local res = true
+            for i = 2, n do
+                if IsTipLineRed(rawget(_G, "AP_IBAutoScanTipTextLeft" .. i))
+                   or IsTipLineRed(rawget(_G, "AP_IBAutoScanTipTextRight" .. i)) then
+                    res = false
+                    break
+                end
             end
+            canEq = res
+            if eid then canEquipCache[eid] = res end
         end
-        if eid then canEquipCache[eid] = res end
+
+        local isB, _, isBoP = ScanBindFromTip(t)
         if t.Hide then t:Hide() end
-        return res
+        if usedBag then
+            if eid and isBoP then boeCache[eid] = false end
+            if bagKey and link then bagBindCache[bagKey] = { link = link, isBoE = isB } end
+            isBoE = isB
+        else
+            if eid then boeCache[eid] = isB end
+            isBoE = isB
+        end
+        return canEq, (isBoE == true), nil
+    end
+
+    local function CanPlayerEquipTip(eid, link, bag, slot)
+        if not link and bag == nil then return true end
+        local canEq, _, st = ScanItemEquipAndBindTip(eid, link, bag, slot, false, nil)
+        if st == "warm" then return nil, "warm" end
+        return canEq
     end
 
     local function IsItemBoE(link, bag, slot, eid)
         if not link and not bag then return false end
-        -- Verified BoP / non-BoE base template never becomes BoE in bags: skip SetBagItem scan
-        if eid and boeCache[eid] == false then
-            return false
+        if eid and boeCache[eid] == false then return false end
+        local bagKey = (bag ~= nil and slot ~= nil) and (bag * 100 + slot) or nil
+        if bagKey and link then
+            local bc = bagBindCache[bagKey]
+            if bc and bc.link == link then return bc.isBoE end
         end
-        local t = EnsureScanTip()
-        if not t then return false end
-        if bag and slot and type(t.SetBagItem) == "function" then
-            t:SetOwner(UIParent, "ANCHOR_NONE")
-            if t.ClearLines then t:ClearLines() end
-            local ok = pcall(t.SetBagItem, t, bag, slot)
-            if ok then
-                local isB, n, isBoP = ScanBindFromTip(t)
-                if n >= 2 then
-                    if eid and isBoP then boeCache[eid] = false end
-                    if t.Hide then t:Hide() end
-                    return isB
-                end
-            end
-        end
-        if eid and boeCache[eid] ~= nil then
+        if (not bagKey) and eid and boeCache[eid] ~= nil then
             return boeCache[eid]
         end
-        if type(t.SetHyperlink) ~= "function" or not link then return false end
-        t:SetOwner(UIParent, "ANCHOR_NONE")
-        if t.ClearLines then t:ClearLines() end
-        local ok = pcall(t.SetHyperlink, t, link)
-        if not ok then return false end
-        local isB, n = ScanBindFromTip(t)
-        if t.Hide then t:Hide() end
-        if eid and n >= 2 then boeCache[eid] = isB end
-        return isB
+        local _, isB = ScanItemEquipAndBindTip(eid, link, bag, slot, true, nil)
+        return isB == true
     end
     SS._ibIsBoE = IsItemBoE
     SS._ibCanEquip = CanPlayerEquipTip
@@ -318,7 +351,9 @@ do
         if not eid then return false end
         local curSfx = AP.ExtractSuffix and AP.ExtractSuffix(curLink) or 0
         local pib = rawget(_G, "PRIME_ItemBank")
-        local curForge = (AP.forgeEquip and AP.forgeEquip[slotId])
+        local eqEid = (slotId and AP.forgeEquipEid) and AP.forgeEquipEid[slotId] or nil
+        local forgeEquipOk = (eqEid == nil) or (eqEid == eid)
+        local curForge = (forgeEquipOk and AP.forgeEquip and AP.forgeEquip[slotId])
             or (SS.ib.worn and SS.ib.worn[slotId])
             or (type(pib) == "table" and type(pib.worn) == "table" and slotId and pib.worn[slotId - 1])
             or 0
@@ -344,7 +379,7 @@ do
         return false
     end
 
-    local function GetIBCandidateMeta(it, now, plvl, qualMask, boeAllowed, usedKeys, seenWarm)
+    local function GetIBCandidateMeta(it, now, plvl, qualMask, boeAllowed, usedKeys, seenWarm, openLocs, tipBudget, allowWarm)
         local guid = tonumber(it and it.guid)
         local eid = tonumber(it and it.entry)
         if not guid or not eid or eid <= 0 then return nil end
@@ -360,8 +395,37 @@ do
         local forge = tonumber(it.forge) or 0
         local sfx = tonumber(it.suffix) or 0
         local link = it.link or ("item:" .. eid)
+        local fnNoAtt = rawget(_G, "ATC_NoAttune")
+        if type(fnNoAtt) == "function" then
+            local okNo, isNo = pcall(fnNoAtt, link, eid)
+            if okNo and isNo then return nil, "not_usable" end
+        end
+        local key = eid .. ":" .. sfx
+        if usedKeys[key] then return nil, "dup_equipped" end
         if type(AP.IsItemBlacklisted) == "function" and AP:IsItemBlacklisted(eid, forge) then
             return nil, "blacklist"
+        end
+
+        -- Fast-path slot/level/quality filter BEFORE server status & tooltip scans when openLocs is active
+        local name, fullLink, q, ilvl, minLevel, _, subType, _, equipLoc
+        if type(GetItemInfo) == "function" then
+            name, fullLink, q, ilvl, minLevel, _, subType, _, equipLoc = GetItemInfo(link)
+            if not equipLoc or equipLoc == "" then
+                name, fullLink, q, ilvl, minLevel, _, subType, _, equipLoc = GetItemInfo(eid)
+            end
+        end
+        if openLocs then
+            if not equipLoc or equipLoc == "" then
+                if allowWarm ~= false and seenWarm.n < 3 then
+                    seenWarm.n = seenWarm.n + 1
+                    WarmItemCache("item:" .. eid)
+                end
+                return "warm"
+            end
+            if not openLocs[equipLoc] then return nil, "closed_slot" end
+            if (minLevel or 0) > plvl then return nil, "level" end
+            q = tonumber(q) or tonumber(it.q) or 0
+            if not HasBit(qualMask, q) then return nil, "quality" end
         end
 
         local fnSrv = rawget(_G, "CustomAttuneItemStatus")
@@ -391,30 +455,24 @@ do
             end
         end
 
-        local key = eid .. ":" .. sfx
-        if usedKeys[key] then return nil, "dup_equipped" end
-
-        local name, fullLink, q, ilvl, minLevel, _, subType, _, equipLoc
-        if type(GetItemInfo) == "function" then
-            name, fullLink, q, ilvl, minLevel, _, subType, _, equipLoc = GetItemInfo(link)
+        if not openLocs then
             if not equipLoc or equipLoc == "" then
-                name, fullLink, q, ilvl, minLevel, _, subType, _, equipLoc = GetItemInfo(eid)
+                if allowWarm ~= false and seenWarm.n < 5 then
+                    seenWarm.n = seenWarm.n + 1
+                    WarmItemCache("item:" .. eid)
+                end
+                return "warm"
             end
+            if (minLevel or 0) > plvl then return nil, "level" end
+            q = tonumber(q) or tonumber(it.q) or 0
+            if not HasBit(qualMask, q) then return nil, "quality" end
         end
-        if not equipLoc or equipLoc == "" then
-            if seenWarm.n < 5 then
-                seenWarm.n = seenWarm.n + 1
-                WarmItemCache("item:" .. eid)
-            end
-            return "warm"
-        end
-        if (minLevel or 0) > plvl then return nil, "level" end
 
-        q = tonumber(q) or tonumber(it.q) or 0
-        if not HasBit(qualMask, q) then return nil, "quality" end
-        local canEq, eqWarm = CanPlayerEquipTip(eid, fullLink or link, it.bag, it.slot)
-        if eqWarm == "warm" then
-            if seenWarm.n < 5 then
+        local canEq, isBoE, tipSt = ScanItemEquipAndBindTip(eid, fullLink or link, it.bag, it.slot, not boeAllowed, tipBudget)
+        if tipSt == "budget" then
+            return "budget"
+        elseif tipSt == "warm" then
+            if allowWarm ~= false and seenWarm.n < 3 then
                 seenWarm.n = seenWarm.n + 1
                 WarmItemCache(fullLink or link)
             end
@@ -423,7 +481,7 @@ do
         if not canEq then
             return nil, "not_usable"
         end
-        if not boeAllowed and IsItemBoE(fullLink or link, it.bag, it.slot, eid) then return nil, "boe" end
+        if not boeAllowed and isBoE then return nil, "boe" end
 
         return {
             guid = guid,
@@ -548,7 +606,7 @@ do
         return pairId and (replaceableById[pairId] == true)
     end
 
-    local function EvaluateIBPlan()
+    local function EvaluateIBPlan(wantFullStats, inCombat)
         local now = GetTime()
         local items, loaded = GetIBItems()
         local as = (type(AP.GetAutoSwapSummary) == "function" and AP:GetAutoSwapSummary()) or {}
@@ -587,6 +645,52 @@ do
             end
         end
 
+        local canDW = CanPlayerDW()
+        local canTG = CanPlayerTG()
+        local blockOH2H = mh2h and (not replaceableById[SLOT_ID_BY_INV.MainHandSlot]) and not (canTG and IsTGTwoHandSubType(mhSub))
+
+        local openLocs = {}
+        local hasAnyOpenSlot = false
+        for _, d in ipairs(IB_SLOT_DEFS) do
+            local grpOk = ((math_floor(groupMask / d.grp) % 2) == 1)
+            local handOk = not (d.inv == "SecondaryHandSlot" and blockOH2H)
+            if grpOk and handOk and replaceableById[d.id] then
+                hasAnyOpenSlot = true
+                for loc in pairs(d.loc) do openLocs[loc] = true end
+                if d.inv == "SecondaryHandSlot" and canTG then
+                    openLocs["INVTYPE_2HWEAPON"] = true
+                end
+            end
+        end
+
+        -- O(17) fast-exit when all enabled slots hold unabsorbed items (zero IB/bag/tooltip scan during combat & looting!)
+        if not hasAnyOpenSlot and not wantFullStats then
+            return {
+                loaded = loaded,
+                itemCount = #items,
+                eligibleCount = 0,
+                needsWarm = false,
+                budgetHit = false,
+                cand = nil,
+                slotDef = nil,
+                bestBySlot = {},
+                stats = { qual = 0, boe = 0, absorbed = 0, blockedSlot = 0, busySlot = 0 },
+                openLocs = openLocs,
+                hasAnyOpenSlot = false,
+                replaceableById = replaceableById,
+                equippedEntryBySlot = equippedEntryBySlot,
+                usedKeys = usedKeys,
+                groupMask = groupMask,
+                qualMask = qualMask,
+                orderWorst = orderWorst,
+                boeAllowed = boeAllowed,
+                mh2h = mh2h,
+                canDW = canDW,
+                canTG = canTG,
+                blockOH2H = blockOH2H,
+            }
+        end
+
         local PAIR_INV_MAP = {
             Finger0Slot = "Finger1Slot", Finger1Slot = "Finger0Slot",
             Trinket0Slot = "Trinket1Slot", Trinket1Slot = "Trinket0Slot",
@@ -601,12 +705,17 @@ do
 
         local cands = {}
         local seenWarm = { n = 0 }
-        local needsWarm = false
+        local tipBudget = (not wantFullStats) and { n = 0, max = inCombat and 6 or 16 } or nil
+        local needsWarm, budgetHit = false, false
         local stats = { qual = 0, boe = 0, absorbed = 0, blockedSlot = 0, busySlot = 0 }
+        local filterLocs = (not wantFullStats) and openLocs or nil
+        local allowWarm = (not inCombat)
         for _, it in ipairs(items) do
-            local meta, skipWhy = GetIBCandidateMeta(it, now, plvl, qualMask, boeAllowed, usedKeys, seenWarm)
+            local meta, skipWhy = GetIBCandidateMeta(it, now, plvl, qualMask, boeAllowed, usedKeys, seenWarm, filterLocs, tipBudget, allowWarm)
             if meta == "warm" then
                 needsWarm = true
+            elseif meta == "budget" then
+                budgetHit = true
             elseif type(meta) == "table" then
                 cands[#cands + 1] = meta
             elseif skipWhy == "quality" then
@@ -618,9 +727,6 @@ do
             end
         end
 
-        local canDW = CanPlayerDW()
-        local canTG = CanPlayerTG()
-        local blockOH2H = mh2h and (not replaceableById[SLOT_ID_BY_INV.MainHandSlot]) and not (canTG and IsTGTwoHandSubType(mhSub))
         local firstCand, firstSlot = nil, nil
         local bestBySlot = {}
         local eligibleCands = {}
@@ -648,7 +754,7 @@ do
                         firstCand, firstSlot = best, d
                     end
                 end
-            elseif handOk then
+            elseif handOk and wantFullStats then
                 for _, c in ipairs(cands) do
                     local locOk = d.loc[c.loc] or (d.inv == "SecondaryHandSlot" and canTG and c.loc == "INVTYPE_2HWEAPON" and IsTGTwoHandSubType(c.subType))
                     if locOk and not (d.inv == "SecondaryHandSlot" and c.loc == "INVTYPE_WEAPON" and not canDW) then
@@ -664,21 +770,26 @@ do
 
         local eligibleCount = 0
         for _ in pairs(eligibleCands) do eligibleCount = eligibleCount + 1 end
-        for g in pairs(blockedMaskCands) do
-            if not eligibleCands[g] then stats.blockedSlot = stats.blockedSlot + 1 end
-        end
-        for g in pairs(busyCands) do
-            if not eligibleCands[g] and not blockedMaskCands[g] then stats.busySlot = stats.busySlot + 1 end
+        if wantFullStats then
+            for g in pairs(blockedMaskCands) do
+                if not eligibleCands[g] then stats.blockedSlot = stats.blockedSlot + 1 end
+            end
+            for g in pairs(busyCands) do
+                if not eligibleCands[g] and not blockedMaskCands[g] then stats.busySlot = stats.busySlot + 1 end
+            end
         end
         return {
             loaded = loaded,
             itemCount = #items,
             eligibleCount = eligibleCount,
             needsWarm = needsWarm,
+            budgetHit = budgetHit,
             cand = firstCand,
             slotDef = firstSlot,
             bestBySlot = bestBySlot,
             stats = stats,
+            openLocs = openLocs,
+            hasAnyOpenSlot = hasAnyOpenSlot,
             replaceableById = replaceableById,
             equippedEntryBySlot = equippedEntryBySlot,
             usedKeys = usedKeys,
@@ -694,6 +805,9 @@ do
     end
 
     local function ScanBagCandidatesPlan(basePlan, inCombat, manual)
+        if not manual and basePlan.hasAnyOpenSlot == false then
+            return { eligibleCount = 0, needsWarm = false, budgetHit = false, cand = nil, slotDef = nil, bestBySlot = {} }
+        end
         local now = GetTime()
         local plvl = (type(UnitLevel) == "function" and UnitLevel("player")) or 80
         local replaceableById = basePlan.replaceableById or {}
@@ -706,6 +820,7 @@ do
         local mh2h = (basePlan.mh2h == true)
         local canDW = (basePlan.canDW == true)
         local canTG = (basePlan.canTG == true)
+        local openLocs = basePlan.openLocs
         local blockOH2H
         if basePlan.blockOH2H ~= nil then
             blockOH2H = basePlan.blockOH2H
@@ -719,7 +834,9 @@ do
         }
         local cands = {}
         local seenWarm = { n = 0 }
-        local needsWarm = false
+        local tipBudget = (not manual) and { n = 0, max = inCombat and 6 or 16 } or nil
+        local needsWarm, budgetHit = false, false
+        local allowWarm = (not inCombat)
 
         for bag = 0, 4 do
             local nSlots = (type(GetContainerNumSlots) == "function" and GetContainerNumSlots(bag)) or 0
@@ -734,11 +851,11 @@ do
                     if not locked then
                         local eid = AP.ExtractItemId and AP.ExtractItemId(link)
                         local sfx = AP.ExtractSuffix and AP.ExtractSuffix(link) or 0
-                        local bagForge = (AP.forgeBag and AP.forgeBag[bag] and AP.forgeBag[bag][slot]) or 0
                         local key = eid and (eid .. ":" .. sfx) or nil
-                        local isTimedLocked = (not manual) and eid and (type(AP.GetItemBankLockRemaining) == "function")
-                            and AP:GetItemBankLockRemaining(bag, slot, link, eid)
-                        if eid and key and (not isTimedLocked) and (ibEq.bagFailUntil[key] or 0) <= now then
+                        if eid and key and (ibEq.bagFailUntil[key] or 0) <= now then
+                            local forgeEid = (AP.forgeBagEid and AP.forgeBagEid[bag] and AP.forgeBagEid[bag][slot]) or nil
+                            local bagForge = (forgeEid and forgeEid ~= eid) and 0
+                                or ((AP.forgeBag and AP.forgeBag[bag] and AP.forgeBag[bag][slot]) or 0)
                             local meta = GetIBCandidateMeta({
                                 guid = -(bag * 100 + slot + 1),
                                 entry = eid,
@@ -747,14 +864,21 @@ do
                                 link = link,
                                 bag = bag,
                                 slot = slot,
-                            }, now, plvl, qualMask, boeAllowed, usedKeys, seenWarm)
+                            }, now, plvl, qualMask, boeAllowed, usedKeys, seenWarm, openLocs, tipBudget, allowWarm)
                             if meta == "warm" then
                                 needsWarm = true
+                            elseif meta == "budget" then
+                                budgetHit = true
                             elseif type(meta) == "table" then
-                                meta.bag = bag
-                                meta.slot = slot
-                                meta.fromBag = true
-                                cands[#cands + 1] = meta
+                                -- Check timed refund/trade lock ONLY on actual qualifying bag candidates (never on all 120 bag slots!)
+                                local isTimedLocked = (not manual) and (type(AP.GetItemBankLockRemaining) == "function")
+                                    and AP:GetItemBankLockRemaining(bag, slot, link, eid)
+                                if not isTimedLocked then
+                                    meta.bag = bag
+                                    meta.slot = slot
+                                    meta.fromBag = true
+                                    cands[#cands + 1] = meta
+                                end
                             end
                         end
                     end
@@ -799,6 +923,7 @@ do
         return {
             eligibleCount = cnt,
             needsWarm = needsWarm,
+            budgetHit = budgetHit,
             cand = firstCand,
             slotDef = firstSlot,
             bestBySlot = bestBySlot,
@@ -820,6 +945,11 @@ do
                 return false
             end
         end
+        local prevEqLink = (type(GetInventoryItemLink) == "function") and GetInventoryItemLink("player", slotDef.id) or nil
+        local prevEqEid = prevEqLink and AP.ExtractItemId and AP.ExtractItemId(prevEqLink) or nil
+        local prevEqForge = (AP.forgeEquip and AP.forgeEquip[slotDef.id])
+            or (SS.ib and SS.ib.worn and SS.ib.worn[slotDef.id])
+            or nil
         if type(ClearCursor) == "function" then ClearCursor() end
         PickupContainerItem(cand.bag, cand.slot)
         if type(CursorHasItem) == "function" and not CursorHasItem() then
@@ -835,29 +965,54 @@ do
         ibEq.lastBagSwapEntry = cand.entry
         ibEq.lastBagSwapSlotId = slotDef.id
         ibEq.prevBagForgeEquip = (AP.forgeEquip and AP.forgeEquip[slotDef.id]) or nil
+        ibEq.prevBagForgeEquipEid = (AP.forgeEquipEid and AP.forgeEquipEid[slotDef.id]) or nil
         ibEq.prevBagIBWorn = (SS.ib and SS.ib.worn and SS.ib.worn[slotDef.id]) or nil
         ibEq.lastEquipped = cand.name
         ibEq.countSession = (ibEq.countSession or 0) + 1
         recentEquipTier[slotDef.id] = { eid = cand.entry, forge = cand.forge or 0, untilAt = now + 2.5 }
         AP.forgeEquip = AP.forgeEquip or {}
         AP.forgeEquip[slotDef.id] = cand.forge or 0
+        AP.forgeEquipEid = AP.forgeEquipEid or {}
+        AP.forgeEquipEid[slotDef.id] = cand.entry
         if SS.ib and SS.ib.worn then SS.ib.worn[slotDef.id] = cand.forge or 0 end
+        ibEq.lastBindConfirmSlot = nil
+        ibEq.lastBindConfirmAt = 0
         EquipCursorItem(slotDef.id)
-        if boeAllowed and _G.StaticPopupDialogs then
-            for i = 1, (_G.STATICPOPUP_NUMDIALOGS or 4) do
-                local d = _G["StaticPopup" .. i]
-                if d and d:IsShown() and (d.which == "AUTOEQUIP_BIND" or d.which == "EQUIP_BIND") then
-                    local okb = _G["StaticPopup" .. i .. "Button1"]
-                    if okb and okb.Click then okb:Click() end
+        if boeAllowed then
+            if _G.StaticPopupDialogs then
+                for i = 1, (_G.STATICPOPUP_NUMDIALOGS or 4) do
+                    local d = _G["StaticPopup" .. i]
+                    if d and d:IsShown() and (d.which == "AUTOEQUIP_BIND" or d.which == "EQUIP_BIND") then
+                        local okb = _G["StaticPopup" .. i .. "Button1"]
+                        if okb and okb.Click then pcall(okb.Click, okb) end
+                    end
+                end
+            end
+            if type(CursorHasItem) == "function" and CursorHasItem()
+               and ibEq.lastBindConfirmSlot ~= nil and type(_G.EquipPendingItem) == "function" then
+                pcall(_G.EquipPendingItem, ibEq.lastBindConfirmSlot)
+                if type(_G.StaticPopup_Hide) == "function" then
+                    pcall(_G.StaticPopup_Hide, "EQUIP_BIND")
+                    pcall(_G.StaticPopup_Hide, "AUTOEQUIP_BIND")
                 end
             end
         end
+        ibEq.lastBindConfirmSlot = nil
         if type(CursorHasItem) == "function" and CursorHasItem() then
             if type(ClearCursor) == "function" then ClearCursor() end
             if cand.key then ibEq.bagFailUntil[cand.key] = now + 15 end
             return false
         end
         if type(ClearCursor) == "function" then ClearCursor() end
+        -- Preserve displaced equipped item's forge tier into its new bag slot so Valdris & Auto-Put stay accurate!
+        if prevEqEid and cand.bag ~= nil and cand.slot ~= nil then
+            AP.forgeBag = AP.forgeBag or {}
+            AP.forgeBag[cand.bag] = AP.forgeBag[cand.bag] or {}
+            AP.forgeBag[cand.bag][cand.slot] = tonumber(prevEqForge) or 0
+            AP.forgeBagEid = AP.forgeBagEid or {}
+            AP.forgeBagEid[cand.bag] = AP.forgeBagEid[cand.bag] or {}
+            AP.forgeBagEid[cand.bag][cand.slot] = prevEqEid
+        end
         return true
     end
 
@@ -947,11 +1102,11 @@ do
         local fromBags = (AP:GetSetting("ibEquipFromBags") ~= false)
         local eligible, eligibleBag = 0, 0
         if withCounts then
-            local p = EvaluateIBPlan()
+            local inC = IsPlayerInCombat()
+            local p = EvaluateIBPlan(true, inC)
             eligible = p.eligibleCount or 0
             if fromBags then
-                local inC = IsPlayerInCombat()
-                local bp = ScanBagCandidatesPlan(p, inC, false)
+                local bp = ScanBagCandidatesPlan(p, inC, true)
                 eligibleBag = bp.eligibleCount or 0
             end
         end
@@ -1036,9 +1191,9 @@ do
         -- from bags in combat triggers [ADDON_ACTION_BLOCKED] taint!). In combat, only use
         -- server-side ItemBank ACMSG_IB_EQUIP; defer bag swaps cleanly until PLAYER_REGEN_ENABLED.
         local fromBags = (not combatLocked) and (AP:GetSetting("ibEquipFromBags") ~= false)
-        local plan = EvaluateIBPlan()
+        local plan = EvaluateIBPlan(manual == true, inCombat)
         local canUseIB = (not inCombat) or (not ibEq.ibCombatBlocked)
-        local bagPlan = fromBags and ScanBagCandidatesPlan(plan, inCombat, manual == true) or { eligibleCount = 0, needsWarm = false, cand = nil, slotDef = nil, bestBySlot = {} }
+        local bagPlan = fromBags and ScanBagCandidatesPlan(plan, inCombat, manual == true) or { eligibleCount = 0, needsWarm = false, budgetHit = false, cand = nil, slotDef = nil, bestBySlot = {} }
         if combatLocked and (AP:GetSetting("ibEquipFromBags") ~= false) then
             ibEq.combatWaitRegen = true
         end
@@ -1096,9 +1251,16 @@ do
 
         local function DoIBEquip()
             if not selIB then return nil end
-            if not manual and (now - (ibEq.lastIBTryAt or ibEq.lastTryAt or 0)) < 0.20 then
-                AP:ScheduleItemBankAutoEquip(0.22 - (now - (ibEq.lastIBTryAt or ibEq.lastTryAt or 0)))
-                return false, "rate_limit"
+            if not manual then
+                if now < (AP._whisperHoldUntil or 0) then
+                    AP:ScheduleItemBankAutoEquip(math_max(0.08, (AP._whisperHoldUntil or 0) - now + 0.04))
+                    return false, "whisper_hold"
+                end
+                local lastWhisp = math_max(ibEq.lastIBTryAt or 0, ibEq.lastTryAt or 0, AP._lastAddonWhispAt or 0)
+                if (now - lastWhisp) < 0.34 then
+                    AP:ScheduleItemBankAutoEquip(math_max(0.05, 0.36 - (now - lastWhisp)))
+                    return false, "rate_limit"
+                end
             end
             local cand = selIB
             local sent = SendAddonWhisp("ACMSG_IB_EQUIP", tostring(cand.guid))
@@ -1118,13 +1280,17 @@ do
                 if selSlot and selSlot.id then
                     local sid = selSlot.id
                     ibEq.prevForgeEquip = (AP.forgeEquip and AP.forgeEquip[sid]) or nil
+                    ibEq.prevForgeEquipEid = (AP.forgeEquipEid and AP.forgeEquipEid[sid]) or nil
                     ibEq.prevIBWorn = (SS.ib and SS.ib.worn and SS.ib.worn[sid]) or nil
                     recentEquipTier[sid] = { eid = cand.entry, forge = cand.forge or 0, untilAt = now + 2.5 }
                     AP.forgeEquip = AP.forgeEquip or {}
                     AP.forgeEquip[sid] = cand.forge or 0
+                    AP.forgeEquipEid = AP.forgeEquipEid or {}
+                    AP.forgeEquipEid[sid] = cand.entry
                     if SS.ib and SS.ib.worn then SS.ib.worn[sid] = cand.forge or 0 end
                 else
                     ibEq.prevForgeEquip = nil
+                    ibEq.prevForgeEquipEid = nil
                     ibEq.prevIBWorn = nil
                 end
                 if AP:GetSetting("ibAutoEquip") == true then
@@ -1154,13 +1320,20 @@ do
             end
         end
 
-        if (plan.needsWarm or bagPlan.needsWarm) and (ibEq.warmRetries or 0) < 3 and AP:GetSetting("ibAutoEquip") == true then
+        if (plan.budgetHit or bagPlan.budgetHit) and (ibEq.budgetRetries or 0) < 16 and AP:GetSetting("ibAutoEquip") == true then
+            ibEq.budgetRetries = (ibEq.budgetRetries or 0) + 1
+            AP:ScheduleItemBankAutoEquip(inCombat and 0.45 or 0.16)
+        elseif (plan.needsWarm or bagPlan.needsWarm) and (ibEq.warmRetries or 0) < 3 and AP:GetSetting("ibAutoEquip") == true then
+            ibEq.budgetRetries = 0
             ibEq.warmRetries = (ibEq.warmRetries or 0) + 1
             AP:ScheduleItemBankAutoEquip(0.8)
         elseif inCombat and AP:GetSetting("ibAutoEquip") == true and AP:GetSetting("ibEquipInCombat") == true
                and (not ibEq.ibCombatBlocked or (fromBags and not ibEq.bagAllCombatBlocked)) then
+            ibEq.budgetRetries = 0
             -- Keep periodic light scan alive during combat so any attunement completion flips immediately
             AP:ScheduleItemBankAutoEquip(1.2)
+        else
+            ibEq.budgetRetries = 0
         end
 
         if inCombat and ibEq.ibCombatBlocked and not bagPlan.cand then
@@ -1188,14 +1361,31 @@ do
         return false, "no_candidates"
     end
 
-    SS._ibClearCaches = function()
-        boeCache = {}
-        canEquipCache = {}
+    SS._ibClearCaches = function(keepStatic)
+        bagBindCache = {}
+        if not keepStatic then
+            boeCache = {}
+            canEquipCache = {}
+        end
     end
-    SS._ibClearRecentTier = function(slotId, prevForge, prevWorn)
+    SS._ibClearCanEquipCache = function(onlyFalse)
+        if onlyFalse then
+            for k, v in pairs(canEquipCache) do
+                if v == false then canEquipCache[k] = nil end
+            end
+            ibEq.failUntil = {}
+            ibEq.bagFailUntil = {}
+        else
+            canEquipCache = {}
+            ibEq.failUntil = {}
+            ibEq.bagFailUntil = {}
+        end
+    end
+    SS._ibClearRecentTier = function(slotId, prevForge, prevWorn, prevEid)
         if not slotId then return end
         recentEquipTier[slotId] = nil
         if AP.forgeEquip then AP.forgeEquip[slotId] = prevForge end
+        if AP.forgeEquipEid then AP.forgeEquipEid[slotId] = prevEid end
         if SS.ib and SS.ib.worn then SS.ib.worn[slotId] = prevWorn end
     end
 
@@ -1203,9 +1393,9 @@ do
         local val = (on == true)
         AP:SetSetting("ibAutoEquip", val)
         if val then
-            boeCache = {}
-            canEquipCache = {}
+            bagBindCache = {}
             ibEq.warmRetries = 0
+            ibEq.budgetRetries = 0
             ibEq.graceUntil = 0
             ibEq.loginGraceUntil = 0
             ibEq.combatWaitRegen = false
@@ -1258,8 +1448,8 @@ do
     function AP:DebugItemBankAuto()
         if not DEFAULT_CHAT_FRAME then return end
         local sum = AP:GetItemBankEquipSummary(true)
-        local plan = EvaluateIBPlan()
         local inC = AP.IsInCombat()
+        local plan = EvaluateIBPlan(true, inC)
         local bp = ScanBagCandidatesPlan(plan, inC, true)
         local sp = (type(AP.GetItemBankSplitPlan) == "function") and AP:GetItemBankSplitPlan(true) or nil
         AP.Chat(string.format(
@@ -1301,12 +1491,16 @@ do
     end)
 
     function SS.onIBUpdate()
-        if AP:GetSetting("ibAutoEquip") == true then
+        if AP:GetSetting("ibAutoEquip") == true and not AP.IsValdrisBusy(false, 0) then
             AP:ScheduleItemBankAutoEquip(0.10)
         end
-        if SS.valdris then
-            if type(SS.valdrisRefreshPicker) == "function" then SS.valdrisRefreshPicker() end
-            if type(SS.valdrisRefreshBar) == "function" then SS.valdrisRefreshBar() end
+        if SS.valdris and not SS.valdris.running then
+            if type(SS.valdrisRequestUiRefresh) == "function" then
+                SS.valdrisRequestUiRefresh()
+            else
+                if type(SS.valdrisRefreshPicker) == "function" then SS.valdrisRefreshPicker() end
+                if type(SS.valdrisRefreshBar) == "function" then SS.valdrisRefreshBar() end
+            end
         end
     end
 
@@ -1319,17 +1513,25 @@ do
                 SS.wh.ib[delEid] = (rem > 0) and rem or nil
             end
         end
-        if SS.valdris then
-            if type(SS.valdrisRefreshPicker) == "function" then SS.valdrisRefreshPicker() end
-            if type(SS.valdrisRefreshBar) == "function" then SS.valdrisRefreshBar() end
+        if SS.valdris and not SS.valdris.running then
+            if type(SS.valdrisRequestUiRefresh) == "function" then
+                SS.valdrisRequestUiRefresh()
+            else
+                if type(SS.valdrisRefreshPicker) == "function" then SS.valdrisRefreshPicker() end
+                if type(SS.valdrisRefreshBar) == "function" then SS.valdrisRefreshBar() end
+            end
         end
         if guid and ibEq.inFlightGuid == guid then
             ibEq.inFlightGuid = nil
             ibEq.inFlightEntry = nil
             ibEq.inFlightAt = 0
             ibEq.lastError = nil
-            if AP:GetSetting("ibAutoEquip") == true then
-                AP:ScheduleItemBankAutoEquip(0.06)
+            if AP:GetSetting("ibAutoEquip") == true and not AP.IsValdrisBusy(false, 0) then
+                local nowD = GetTime()
+                local lastW = math_max(ibEq.lastIBTryAt or 0, AP._lastAddonWhispAt or 0)
+                local holdD = math_max(0, (AP._whisperHoldUntil or 0) - nowD + 0.04)
+                local remD = math_max(0.08, holdD, 0.36 - (nowD - lastW))
+                AP:ScheduleItemBankAutoEquip(remD)
             end
         end
     end
@@ -1438,7 +1640,7 @@ do
             end
             if RouteNonEquipIBRes(code, text) then return end
             if ibEq.inFlightSlotId and type(SS._ibClearRecentTier) == "function" then
-                SS._ibClearRecentTier(ibEq.inFlightSlotId, ibEq.prevForgeEquip, ibEq.prevIBWorn)
+                SS._ibClearRecentTier(ibEq.inFlightSlotId, ibEq.prevForgeEquip, ibEq.prevIBWorn, ibEq.prevForgeEquipEid)
             end
             ibEq.inFlightSlotId = nil
             if AP.IsInCombat() and ibEq.inFlightGuid then
@@ -1535,32 +1737,54 @@ do
                 end
             end
         elseif event == "PLAYER_LEVEL_UP" or event == "SKILL_LINES_CHANGED" or event == "LEARNED_SPELL_IN_TAB" or event == "ACTIVE_TALENT_GROUP_CHANGED" then
-            if type(SS._ibClearCaches) == "function" then
-                SS._ibClearCaches()
-            end
-            if event ~= "SKILL_LINES_CHANGED" and type(AP.InvalidateCaches) == "function" then
-                AP:InvalidateCaches(false)
+            if event == "SKILL_LINES_CHANGED" then
+                -- Weapon skill ticks / gear swaps fire SKILL_LINES_CHANGED frequently; never wipe boeCache or already-equippable items!
+                -- Only clear negative canEquipCache[eid]==false entries out of combat (when visiting a weapon trainer).
+                if not AP.IsInCombat() and type(SS._ibClearCanEquipCache) == "function" then
+                    SS._ibClearCanEquipCache(true)
+                end
+            else
+                if type(SS._ibClearCanEquipCache) == "function" then
+                    SS._ibClearCanEquipCache(false)
+                end
+                if type(AP.InvalidateCaches) == "function" then
+                    AP:InvalidateCaches(false)
+                end
             end
             ibEq.bagNonWeaponCombatBlocked = false
             ibEq.bagAllCombatBlocked = false
-            if AP:GetSetting("ibAutoEquip") == true then
+            if AP:GetSetting("ibAutoEquip") == true and not (event == "SKILL_LINES_CHANGED" and AP.IsInCombat()) then
                 AP:ScheduleItemBankAutoEquip(0.25)
             end
         elseif event == "PLAYER_EQUIPMENT_CHANGED" then
             local now = GetTime()
             local slotId = tonumber(a1)
             local vpBusy = AP.IsValdrisBusy(false, 1.5)
-            if (now - (ibEq.lastSwapAt or 0)) < 2.5 then
+            local recentAutoSwap = ((now - (ibEq.lastSwapAt or 0)) < 2.5)
+            if slotId and not recentAutoSwap and not vpBusy then
+                local curLkChk = (type(GetInventoryItemLink) == "function") and GetInventoryItemLink("player", slotId) or nil
+                local curEidChk = curLkChk and AP.ExtractItemId and AP.ExtractItemId(curLkChk) or nil
+                local prevEqEid = AP.forgeEquipEid and AP.forgeEquipEid[slotId] or nil
+                if (not curEidChk) or (prevEqEid and prevEqEid ~= curEidChk) then
+                    if AP.forgeEquip then AP.forgeEquip[slotId] = nil end
+                    if AP.forgeEquipEid then AP.forgeEquipEid[slotId] = curEidChk end
+                    if SS.ib and SS.ib.worn then SS.ib.worn[slotId] = nil end
+                end
+            end
+            if recentAutoSwap then
                 if (not ibEq.inFlightSlotId) or (slotId == ibEq.inFlightSlotId) then
                     ibEq.inFlightGuid = nil
                     ibEq.inFlightEntry = nil
                     ibEq.inFlightSlotId = nil
                 end
                 if AP:GetSetting("ibAutoEquip") == true then
-                    AP:ScheduleItemBankAutoEquip(0.08)
+                    AP:ScheduleItemBankAutoEquip(0.10)
                 end
             elseif vpBusy then
-                -- Valdris unequip/restore swap: do not trigger 15s manual-swap grace lockout
+                -- Valdris unequip/restore swap: confirm restore immediately & never trigger 15s manual-swap grace lockout
+                if type(SS.onValdrisEquipChanged) == "function" then
+                    SS.onValdrisEquipChanged(slotId)
+                end
             else
                 -- If the changed slot now holds an UNABSORBED item (e.g. stock AutoSwap after combat or player equipping a leveling item),
                 -- do not freeze auto-equip for the other 16 slots for 15 seconds; only grace-pause when empty or absorbed gear was equipped.
@@ -1577,13 +1801,23 @@ do
                     end
                 end
             end
+        elseif event == "EQUIP_BIND_CONFIRM" or event == "AUTOEQUIP_BIND_CONFIRM" then
+            local bindSlot = tonumber(a1)
+            ibEq.lastBindConfirmSlot = bindSlot
+            ibEq.lastBindConfirmAt = GetTime()
+            if type(SS.onValdrisBindConfirm) == "function" then
+                SS.onValdrisBindConfirm(bindSlot)
+            end
         elseif event == "UI_ERROR_MESSAGE" then
             local now = GetTime()
             local msg = tostring(a1 or "")
             local isProfErr = IsEquipProficiencyError(msg)
+            if type(SS.onValdrisUiError) == "function" then
+                SS.onValdrisUiError(msg, isProfErr)
+            end
             if (now - (ibEq.lastBagSwapAt or 0)) < 0.6 then
                 if ibEq.lastBagSwapSlotId and type(SS._ibClearRecentTier) == "function" then
-                    SS._ibClearRecentTier(ibEq.lastBagSwapSlotId, ibEq.prevBagForgeEquip, ibEq.prevBagIBWorn)
+                    SS._ibClearRecentTier(ibEq.lastBagSwapSlotId, ibEq.prevBagForgeEquip, ibEq.prevBagIBWorn, ibEq.prevBagForgeEquipEid)
                     ibEq.lastBagSwapSlotId = nil
                 end
                 local msgLow = (AP.Norm and AP.Norm(msg)) or msg:lower()
@@ -1609,7 +1843,7 @@ do
                 if type(ClearCursor) == "function" then ClearCursor() end
             elseif isProfErr and ibEq.inFlightGuid and (now - (ibEq.inFlightAt or 0)) < 1.8 then
                 if ibEq.inFlightSlotId and type(SS._ibClearRecentTier) == "function" then
-                    SS._ibClearRecentTier(ibEq.inFlightSlotId, ibEq.prevForgeEquip, ibEq.prevIBWorn)
+                    SS._ibClearRecentTier(ibEq.inFlightSlotId, ibEq.prevForgeEquip, ibEq.prevIBWorn, ibEq.prevForgeEquipEid)
                 end
                 if ibEq.inFlightEntry then
                     canEquipCache[ibEq.inFlightEntry] = false
@@ -1621,30 +1855,32 @@ do
                 ibEq.inFlightSlotId = nil
             end
         elseif event == "BAG_UPDATE" then
-            if AP:GetSetting("ibAutoEquip") == true then
-                AP:ScheduleItemBankAutoEquip(0.15)
+            local vpBusy = AP.IsValdrisBusy(false, 0)
+            local ibInFlight = (ibEq.inFlightGuid ~= nil) and ((GetTime() - (ibEq.inFlightAt or 0)) < 3.0)
+            if AP:GetSetting("ibAutoEquip") == true and not vpBusy and not ibInFlight then
+                AP:ScheduleItemBankAutoEquip(0.18)
             end
             if type(SS.onIBBagUpdate) == "function" then
-                SS.onIBBagUpdate()
+                SS.onIBBagUpdate(a1)
             end
             if type(SS.onValdrisBagUpdate) == "function" then
                 SS.onValdrisBagUpdate()
             end
         elseif event == "PLAYER_ENTERING_WORLD" then
             if type(SS.tryHookValdris) == "function" then SS.tryHookValdris() end
-            if type(SS._ibClearCaches) == "function" then SS._ibClearCaches() end
+            local pNm = (type(UnitName) == "function" and UnitName("player")) or ""
+            local _, pCls = (type(UnitClass) == "function") and UnitClass("player") or nil, nil
+            local pLvl = (type(UnitLevel) == "function" and UnitLevel("player")) or 0
+            local cSig = tostring(pNm) .. ":" .. tostring(pCls) .. ":" .. tostring(pLvl)
+            local sameChar = (lastCacheCharSig == cSig)
+            lastCacheCharSig = cSig
+            if type(SS._ibClearCaches) == "function" then SS._ibClearCaches(sameChar) end
             ibEq.loginGraceUntil = GetTime() + 2.5
             ibEq.warmRetries = 0
-            if not SS.wh.loaded and type(AP.RequestWhereItemsSync) == "function" then
-                AP.After(6.5, function()
-                    if not SS.wh.loaded and not AP.IsInCombat() then
-                        AP:RequestWhereItemsSync(false)
-                    end
-                end, "ap_ib_wh_sync")
-            end
+            ibEq.budgetRetries = 0
             if AP:GetSetting("ibAutoEquip") == true then
                 if type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil then
-                    AP.After(2.8, function()
+                    AP.After(5.5, function()
                         if (type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil) and not AP.IsInCombat() then
                             if type(AP.QueueServerRequest) == "function" then
                                 AP:QueueServerRequest("ACMSG_IB_WORN", "")
@@ -1662,25 +1898,29 @@ do
         end
     end
 
-    AP:RegisterCallback("ATTUNE_UPDATED", function()
-        if AP:GetSetting("ibAutoEquip") == true then
+    AP:RegisterCallback("ATTUNE_UPDATED", function(_, prefix)
+        local vpBusy = AP.IsValdrisBusy(false, 0)
+        if not vpBusy and AP:GetSetting("ibAutoEquip") == true and prefix ~= "ASMSG_IB_ADD" and prefix ~= "ASMSG_IB_DEL" then
             AP:ScheduleItemBankAutoEquip(0.12)
         end
-        if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
+        if not vpBusy and AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function"
+           and prefix ~= "ASMSG_IB_ADD" and prefix ~= "ASMSG_IB_DEL" and prefix ~= "ASMSG_WH_IBG" then
             AP:ScheduleItemBankAutoPut(0.30)
         end
     end)
     AP:RegisterCallback("AUTOSWAP_UPDATED", function()
-        if AP:GetSetting("ibAutoEquip") == true then
+        if AP:GetSetting("ibAutoEquip") == true and not AP.IsValdrisBusy(false, 0) then
             AP:ScheduleItemBankAutoEquip(0.25)
         end
     end)
     AP:RegisterCallback("FORGE_UPDATED", function()
-        if AP:GetSetting("ibAutoEquip") == true then
-            AP:ScheduleItemBankAutoEquip(0.25)
-        end
-        if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
-            AP:ScheduleItemBankAutoPut(0.30)
+        if not AP.IsValdrisBusy(false, 0) then
+            if AP:GetSetting("ibAutoEquip") == true then
+                AP:ScheduleItemBankAutoEquip(0.25)
+            end
+            if AP:GetSetting("ibAutoPut") == true and type(AP.ScheduleItemBankAutoPut) == "function" then
+                AP:ScheduleItemBankAutoPut(0.30)
+            end
         end
     end)
     AP:RegisterCallback("SETTINGS_UPDATED", function(_, key, val)
@@ -1852,6 +2092,13 @@ do
         if eid >= 1702000 and eid <= 1702999 then
             return "cant", false
         end
+        local fnNoAtt = rawget(_G, "ATC_NoAttune")
+        if type(fnNoAtt) == "function" then
+            local okNo, isNo = pcall(fnNoAtt, link or ("item:" .. eid), eid)
+            if okNo and isNo then
+                return "cant", false
+            end
+        end
         local fnSrv = rawget(_G, "CustomAttuneItemStatus")
         if type(fnSrv) == "function" then
             local ok, done, cant, _, attun = pcall(fnSrv, eid, bagForge, sfx)
@@ -1862,10 +2109,18 @@ do
                         local ok3, done3 = pcall(fnSrv, eid, 3, sfx)
                         if ok3 and done3 == true then
                             isUpgrade = false
-                        elseif type(AP.GetItemServerStatus) == "function" then
-                            local st = AP:GetItemServerStatus(eid, link)
-                            if st and st.isCompleted == true then
-                                isUpgrade = false
+                        else
+                            local fnAT = rawget(_G, "CustomAttuneAbsorbedTier")
+                            if type(fnAT) == "function" then
+                                local okAT, at = pcall(fnAT, eid, sfx)
+                                if okAT and type(at) == "number" and at >= 3 then
+                                    isUpgrade = false
+                                end
+                            elseif type(AP.GetItemServerStatus) == "function" then
+                                local st = AP:GetItemServerStatus(eid, link)
+                                if st and st.isCompleted == true then
+                                    isUpgrade = false
+                                end
                             end
                         end
                     end
@@ -1874,16 +2129,20 @@ do
                 if attun == false or cant then
                     return "cant", false
                 end
-                if bagForge == 0 and sfx == 0 then
-                    local absSet = rawget(_G, "CustomAttuneAbsorbedSet")
-                    if (type(absSet) == "table" and absSet[eid]) or (AP.serverAbsorbedItems and AP.serverAbsorbedItems[eid]) then
-                        return "done", true
+                -- CustomAttuneItemStatus is authoritative; only allow suffix-exact CustomAttuneProgress /
+                -- CustomAttuneAbsorbedTier cross-check (NEVER entry-only absSet / serverAbsorbedItems!).
+                local fnProg = rawget(_G, "CustomAttuneProgress")
+                if type(fnProg) == "function" then
+                    local okP, dt = pcall(fnProg, eid, sfx)
+                    if okP and type(dt) == "number" and dt >= bagForge then
+                        return "done", (dt < 3)
                     end
                 end
-                if type(AP.GetItemServerStatus) == "function" then
-                    local st = AP:GetItemServerStatus(eid, link)
-                    if st and (st.isCompleted == true or (st.doneTier or -1) >= bagForge) then
-                        return "done", ((st.doneTier or bagForge) < 3 and not st.isCompleted)
+                local fnAT = rawget(_G, "CustomAttuneAbsorbedTier")
+                if type(fnAT) == "function" then
+                    local okAT, at = pcall(fnAT, eid, sfx)
+                    if okAT and type(at) == "number" and at >= bagForge then
+                        return "done", (at < 3)
                     end
                 end
                 return "need", false
@@ -1992,9 +2251,16 @@ do
                                     local slotFailKey = key .. "@" .. bag .. ":" .. slot
                                     if (ibPut.failUntil[key] or 0) <= now and (ibPut.failUntil[slotFailKey] or 0) <= now then
                                         q = tonumber(q) or 0
-                                        local forgeEid = (AP.forgeBagEid and AP.forgeBagEid[bag] and AP.forgeBagEid[bag][slot]) or nil
-                                        local bagForge = (forgeEid and forgeEid ~= eid) and 0
-                                            or ((AP.forgeBag and AP.forgeBag[bag] and AP.forgeBag[bag][slot]) or 0)
+                                        local bagForge = 0
+                                        if q >= 2 then
+                                            if type(AP.ResolveBagForgeTier) == "function" then
+                                                bagForge = AP:ResolveBagForgeTier(bag, slot, fullLink or link, eid)
+                                            else
+                                                local forgeEid = (AP.forgeBagEid and AP.forgeBagEid[bag] and AP.forgeBagEid[bag][slot]) or nil
+                                                bagForge = (forgeEid and forgeEid ~= eid) and 0
+                                                    or ((AP.forgeBag and AP.forgeBag[bag] and AP.forgeBag[bag][slot]) or 0)
+                                            end
+                                        end
                                         local kind, isUpgrade = ClassifyBagItem(eid, bagForge, sfx, fullLink or link)
                                         local isNonDeSet = (kind == "done")
                                             and IsNonDisenchantableSetItem(eid, fullLink or link, bag, slot) or false
@@ -2218,11 +2484,11 @@ do
             AP:ScheduleItemBankAutoPut(math_max(0.08, (AP._whisperHoldUntil or 0) - now + 0.04))
             return false, "whisper_hold"
         end
-        local minGap = tonumber(ibPut.minInterval) or 0.26
-        if minGap < 0.26 then minGap = 0.26 end
+        local minGap = tonumber(ibPut.minInterval) or 0.28
+        if minGap < 0.28 then minGap = 0.28 end
         local lastWhisp = math_max(ibPut.lastTryAt or 0, AP._lastAddonWhispAt or 0)
         if not manual and (now - lastWhisp) < minGap then
-            AP:ScheduleItemBankAutoPut(math_max(0.05, minGap - (now - lastWhisp) + 0.02))
+            AP:ScheduleItemBankAutoPut(math_max(0.05, minGap - (now - lastWhisp) + 0.01))
             return false, "rate_limit"
         end
 
@@ -2264,7 +2530,7 @@ do
         ibPut.countSession = (ibPut.countSession or 0) + 1
 
         if AP:GetSetting("ibAutoPut") == true then
-            AP:ScheduleItemBankAutoPut(math_max(0.32, (tonumber(ibPut.minInterval) or 0.26) + 0.06))
+            AP:ScheduleItemBankAutoPut(math_max(0.34, (tonumber(ibPut.minInterval) or 0.28) + 0.06))
         end
         AP:Fire("SERVER_SYNC_UPDATED", "IB_AUTO_PUT")
         return true, "put", cand
@@ -2279,7 +2545,7 @@ do
             ibPut.fullUntil = 0
             ibPut.cooldownUntil = 0
             ibPut.lastError = nil
-            ibPut.minInterval = 0.26
+            ibPut.minInterval = 0.28
             AP:ScheduleItemBankAutoPut(0.20)
         else
             ibPut.pending = false
@@ -2347,7 +2613,7 @@ do
             )
             if isThrErr and (ibPut.thrRetries or 0) < 4 then
                 ibPut.thrRetries = (ibPut.thrRetries or 0) + 1
-                ibPut.minInterval = math_min(0.60, math_max((ibPut.minInterval or 0.26) + 0.10, 0.38))
+                ibPut.minInterval = math_min(0.65, math_max((ibPut.minInterval or 0.28) + 0.10, 0.40))
                 ibPut.lastTryAt = now
                 local waitThr = (ibPut.thrRetries == 1) and 0.65 or ((ibPut.thrRetries == 2) and 1.25 or 2.20)
                 ibPut.cooldownUntil = now + waitThr
@@ -2396,7 +2662,7 @@ do
             ibPut.thrRetries = 0
             if ibPut.inFlightKey then
                 ibPut.recentPutKeys = ibPut.recentPutKeys or {}
-                ibPut.recentPutKeys[ibPut.inFlightKey] = now + 2.0
+                ibPut.recentPutKeys[ibPut.inFlightKey] = now + 8.0
                 if ibPut.failStrikes then
                     ibPut.failStrikes[ibPut.inFlightKey] = nil
                 end
@@ -2408,17 +2674,24 @@ do
             ibPut.inFlightEid = nil
             ibPut.lastError = nil
             if AP:GetSetting("ibAutoPut") == true then
-                local minGap = math_max(0.26, tonumber(ibPut.minInterval) or 0.26)
-                local rem = math_max(0.05, minGap - (now - (ibPut.lastTryAt or 0)) + 0.01)
+                local minGap = math_max(0.28, tonumber(ibPut.minInterval) or 0.28)
+                local rem = math_max(0.05, minGap - (now - math_max(ibPut.lastTryAt or 0, AP._lastAddonWhispAt or 0)) + 0.01)
                 AP:ScheduleItemBankAutoPut(rem)
             end
         end
         AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
     end
 
-    function SS.onIBBagUpdate()
+    function SS.onIBBagUpdate(bagArg)
         if AP.forgeBag and type(GetContainerNumSlots) == "function" and type(GetContainerItemLink) == "function" and AP.ExtractItemId then
-            for bg = 0, 4 do
+            local bMin, bMax = 0, 4
+            local bNum = tonumber(bagArg)
+            if bNum and bNum >= 0 and bNum <= 4 then
+                bMin, bMax = bNum, bNum
+            end
+            local recentUp = SS.valdris and SS.valdris.recentUpgradedSlot or nil
+            local nowT = GetTime()
+            for bg = bMin, bMax do
                 local fb = AP.forgeBag[bg]
                 local fe = AP.forgeBagEid and AP.forgeBagEid[bg]
                 if fb or fe then
@@ -2428,8 +2701,11 @@ do
                             local lk = GetContainerItemLink(bg, sl)
                             local curEid = lk and AP.ExtractItemId(lk)
                             if (not curEid) or (fe and fe[sl] and fe[sl] ~= curEid) then
-                                if fb then fb[sl] = nil end
-                                if fe then fe[sl] = nil end
+                                local ru = recentUp and recentUp[bg .. ":" .. sl] or nil
+                                if not (ru and (ru.untilAt or 0) > nowT and ((not curEid) or curEid == ru.eid)) then
+                                    if fb then fb[sl] = nil end
+                                    if fe then fe[sl] = nil end
+                                end
                             end
                         end
                     end
@@ -2449,11 +2725,11 @@ do
                 clearedInFlight = true
             end
         end
-        if AP:GetSetting("ibAutoPut") == true then
+        if AP:GetSetting("ibAutoPut") == true and not AP.IsValdrisBusy(false, 0) then
             local delay = 0.30
             if clearedInFlight then
-                local minGap = math_max(0.26, tonumber(ibPut.minInterval) or 0.26)
-                delay = math_max(0.08, minGap - (GetTime() - (ibPut.lastTryAt or 0)) + 0.02)
+                local minGap = math_max(0.28, tonumber(ibPut.minInterval) or 0.28)
+                delay = math_max(0.08, minGap - (GetTime() - math_max(ibPut.lastTryAt or 0, AP._lastAddonWhispAt or 0)) + 0.01)
             end
             AP:ScheduleItemBankAutoPut(delay)
         end
@@ -2489,6 +2765,11 @@ do
     end
 
     local function CheckIBCopyStatus(eid, forge, sfx)
+        local fnNoAtt = rawget(_G, "ATC_NoAttune")
+        if type(fnNoAtt) == "function" then
+            local okNo, isNo = pcall(fnNoAtt, "item:" .. tostring(eid), eid)
+            if okNo and isNo then return false, false end
+        end
         local fnSrv = rawget(_G, "CustomAttuneItemStatus")
         if type(fnSrv) == "function" then
             local ok, done, cant, _, attun = pcall(fnSrv, eid, forge, sfx)
@@ -2502,10 +2783,18 @@ do
                     local ok3, done3 = pcall(fnSrv, eid, 3, sfx)
                     if ok3 and done3 == true then
                         isCompleted = true
-                    elseif type(AP.GetItemServerStatus) == "function" then
-                        local st = AP:GetItemServerStatus(eid, sfx)
-                        if st and st.isCompleted == true then
-                            isCompleted = true
+                    else
+                        local fnAbsT = rawget(_G, "CustomAttuneAbsorbedTier")
+                        if type(fnAbsT) == "function" then
+                            local okT, tVal = pcall(fnAbsT, eid, sfx)
+                            if okT and tonumber(tVal) and tonumber(tVal) >= 3 then
+                                isCompleted = true
+                            end
+                        elseif type(AP.GetItemServerStatus) == "function" then
+                            local st = AP:GetItemServerStatus(eid, sfx)
+                            if st and st.isCompleted == true then
+                                isCompleted = true
+                            end
                         end
                     end
                 end
@@ -2774,6 +3063,20 @@ do
             ibSplit.inFlightCount = 0
         end
 
+        if now < (AP._whisperHoldUntil or 0) then
+            ibSplit.pending = true
+            ibSplit.scheduledAt = math.max(now + 0.08, (AP._whisperHoldUntil or 0) + 0.04)
+            splitDrv:Show()
+            return false, "whisper_hold"
+        end
+        local lastWhisp = math.max(ibSplit.lastTryAt or 0, AP._lastAddonWhispAt or 0)
+        if (now - lastWhisp) < 0.34 then
+            ibSplit.pending = true
+            ibSplit.scheduledAt = lastWhisp + 0.36
+            splitDrv:Show()
+            return false, "rate_limit"
+        end
+
         local sp = AP:GetItemBankSplitPlan(ibSplit.keepForgeCopy ~= false)
         if not sp.available or not sp.first then
             local cnt = ibSplit.doneCount or 0
@@ -2866,7 +3169,7 @@ do
             if isThrS and ibSplit.running and (ibSplit.thrRetries or 0) < 3 then
                 ibSplit.thrRetries = (ibSplit.thrRetries or 0) + 1
                 ibSplit.pending = true
-                ibSplit.scheduledAt = now + 0.28
+                ibSplit.scheduledAt = now + 0.55
                 splitDrv:Show()
                 AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
                 return
@@ -2894,7 +3197,7 @@ do
         ibSplit.lastError = nil
         if ibSplit.running then
             ibSplit.pending = true
-            ibSplit.scheduledAt = now + ((SS.ib and SS.ib.dspBatch) and 0.18 or 1.40)
+            ibSplit.scheduledAt = now + ((SS.ib and SS.ib.dspBatch) and 0.34 or 1.40)
             splitDrv:Show()
         end
         AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")

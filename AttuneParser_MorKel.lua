@@ -1229,7 +1229,13 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                 end
                 SS.morkelLive.updatedAt = (type(GetTime) == "function" and GetTime()) or 0
                 if changed then
-                    AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_MORKEL_SET")
+                    if AP.After then
+                        AP.After(0.08, function()
+                            AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_MORKEL_SET")
+                        end, "ap_morkel_set_fire")
+                    else
+                        AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_MORKEL_SET")
+                    end
                 end
             end
         end

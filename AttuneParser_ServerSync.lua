@@ -169,6 +169,17 @@ local SRV_HANDLERS = {
         local it = ParseIBToken(msg)
         if not it then return end
         UpsertIBItem(it)
+        if it.guid and it.entry and SS.wh and SS.wh.ibg and SS.wh.ib then
+            local prevEid = SS.wh.ibg[it.guid]
+            if prevEid ~= it.entry then
+                if prevEid and SS.wh.ib[prevEid] then
+                    local dec = SS.wh.ib[prevEid] - 1
+                    SS.wh.ib[prevEid] = (dec > 0) and dec or nil
+                end
+                SS.wh.ibg[it.guid] = it.entry
+                SS.wh.ib[it.entry] = (SS.wh.ib[it.entry] or 0) + 1
+            end
+        end
         SS.ib.loaded = true
         if type(SS.onIBUpdate) == "function" then SS.onIBUpdate(prefix) end
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
@@ -248,7 +259,13 @@ local SRV_HANDLERS = {
             if eid then dst[eid] = (cnt and cnt > 0) and cnt or nil end
         end
         SS.wh.loaded = true
-        AP:Fire("SERVER_SYNC_UPDATED", prefix)
+        if AP.After then
+            AP.After(0.08, function()
+                AP:Fire("SERVER_SYNC_UPDATED", prefix)
+            end, "ap_wh_set_fire")
+        else
+            AP:Fire("SERVER_SYNC_UPDATED", prefix)
+        end
     end,
 
     ASMSG_WH_IBG = function(msg, prefix)
@@ -268,8 +285,15 @@ local SRV_HANDLERS = {
             end
         end
         SS.wh.loaded = true
-        AP:Fire("SERVER_SYNC_UPDATED", prefix)
-        AP:Fire("ATTUNE_UPDATED", prefix)
+        if AP.After then
+            AP.After(0.10, function()
+                AP:Fire("SERVER_SYNC_UPDATED", prefix)
+                AP:Fire("ATTUNE_UPDATED", prefix)
+            end, "ap_wh_ibg_fire")
+        else
+            AP:Fire("SERVER_SYNC_UPDATED", prefix)
+            AP:Fire("ATTUNE_UPDATED", prefix)
+        end
     end,
 
     ASMSG_RB_RESET = function(msg)
@@ -422,7 +446,13 @@ local SRV_HANDLERS = {
                 if iconPath and not SS.wb.icons[mirrorE] then SS.wb.icons[mirrorE] = iconPath end
             end
         end
-        AP:Fire("SERVER_SYNC_UPDATED", prefix)
+        if AP.After then
+            AP.After(0.08, function()
+                AP:Fire("SERVER_SYNC_UPDATED", prefix)
+            end, "ap_wv2_wboss_fire")
+        else
+            AP:Fire("SERVER_SYNC_UPDATED", prefix)
+        end
     end,
 
     ASMSG_WV2_INFO_END = function(_, prefix)
@@ -501,6 +531,8 @@ evFrame:RegisterEvent("CHAT_MSG_ADDON")
 evFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
 evFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 evFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+evFrame:RegisterEvent("EQUIP_BIND_CONFIRM")
+evFrame:RegisterEvent("AUTOEQUIP_BIND_CONFIRM")
 evFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 evFrame:RegisterEvent("BAG_UPDATE")
 evFrame:RegisterEvent("UI_ERROR_MESSAGE")
@@ -521,6 +553,7 @@ evFrame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         LoadRBCacheFromDB()
     elseif event == "PLAYER_LOGIN" then
         LoadRBCacheFromDB()
+        if type(AP.InstallWhisperObserver) == "function" then AP.InstallWhisperObserver() end
         if type(SS.tryHookValdris) == "function" then SS.tryHookValdris() end
         if type(SS.tryHookParagon) == "function" then SS.tryHookParagon() end
         local wt = rawget(_G, "WaveTrial")
@@ -588,8 +621,18 @@ end
 
 function AP:RequestWhereItemsSync(force)
     local now = (type(GetTime) == "function" and GetTime()) or 0
-    if not force and (now - (SS.wh.lastReqAt or 0)) < 15 then
-        return false
+    if not force then
+        if (now - (SS.wh.lastReqAt or 0)) < 15 then
+            return false
+        end
+        local pwh = rawget(_G, "PRIME_WhereItems")
+        if type(pwh) == "table" and ((type(pwh.ib) == "table" and next(pwh.ib) ~= nil)
+           or (type(pwh.bk) == "table" and next(pwh.bk) ~= nil)
+           or (type(pwh.pl) == "table" and next(pwh.pl) ~= nil)) then
+            SS.wh.loaded = true
+            SS.wh.lastReqAt = now
+            return false
+        end
     end
     SS.wh.lastReqAt = now
     if type(AP.QueueServerRequest) == "function" then
@@ -1216,6 +1259,10 @@ do
             local pc = rawget(_G, "ParagonCore")
             if type(pc) ~= "table" or type(pc.RequestData) ~= "function" then return end
             local now = (type(GetTime) == "function" and GetTime()) or 0
+            if AP.IsValdrisBusy and AP.IsValdrisBusy(false, 0) then
+                ScheduleParagonSafeRequest(force, 2.0, attempt)
+                return
+            end
             local sinceW = now - (AP._lastAddonWhispAt or 0)
             if sinceW < 0.46 then
                 -- Hold background queues briefly so Paragon is never starved by srvReqQueue / ibAutoPut
@@ -1259,22 +1306,25 @@ do
 
     local origReqSync = AP.RequestServerSync
     if type(origReqSync) == "function" then
-        function AP:RequestServerSync(force)
-            if not origReqSync(self, force) then return false end
+        function AP:RequestServerSync(force, opts)
+            if not origReqSync(self, force, opts) then return false end
             TryHookParagonShow()
+            local isLogin = (type(opts) == "table" and opts.login == true) and not force
             -- Stagger secondary requests so they never collide with the server's 250ms whisper anti-flood
             -- (firing ACMSG_ATC_SUMMARY + ACMSG_WH_SYNC + ACMSG_WB_CD + ACMSG_PARAGON_DATA_REQUEST in 0ms
             -- caused the server to silently drop ACMSG_PARAGON_DATA_REQUEST on /reload!).
-            AP.After(2.0, function()
+            AP.After(isLogin and 6.0 or 2.0, function()
                 if not AP.IsInCombat() and (force or not SS.wh.loaded) then
                     AP:RequestWhereItemsSync(false)
                 end
             end, "ap_sync_wh")
-            AP.After(2.6, function()
-                if not AP.IsInCombat() and (force or not SS.wb.loaded) then
-                    AP:RequestWorldBossCD(force)
-                end
-            end, "ap_sync_wb")
+            if not isLogin then
+                AP.After(2.6, function()
+                    if not AP.IsInCombat() and (force or not SS.wb.loaded) then
+                        AP:RequestWorldBossCD(force)
+                    end
+                end, "ap_sync_wb")
+            end
             ScheduleParagonSafeRequest(force == true, force and 2.8 or 4.6, 1)
             return true
         end

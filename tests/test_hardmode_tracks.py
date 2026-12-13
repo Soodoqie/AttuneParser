@@ -884,7 +884,9 @@ def run_tests():
     assert(SC.tal.mask == 9, "Talorian buffs failed")
     assert(SC:CycleRetinueSlot(2) == 4, "Retinue cycle failed")
 
-    _G._TickAll(0.5)
+    -- Drain queued Test 5 server-tab sync before isolating Pepe's own 2-call throttle
+    _G._TickAll(0.6)
+    _G._TickAll(0.6)
     _G._SENT_ADDON = {}
     SC:SendPepeQueued("req")
     _G._TickAll(0.1)
@@ -1751,6 +1753,7 @@ def run_tests():
         "Candidates must exclude unabsorbed 62004 and sort tier ASC then ilvl DESC! got tot=" .. tostring(tot18))
 
     -- Step 1: StartValdrisAutoUpgrade queries 62002 (0:2) -> server returns 21 (Mor'Kel) -> skips & queries 62001 (0:1) -> status 0 -> sends DO!
+    _G._TIME = _G._TIME + 1.0
     _G._SENT_SRV = {}
     local okSt, rSt = AP:StartValdrisAutoUpgrade()
     assert(okSt == true and rSt == "query", "Start must query top candidate 0:2! got: " .. tostring(rSt))
@@ -1758,9 +1761,9 @@ def run_tests():
         "First query should be 0:2, got: " .. tostring(_G._SENT_SRV[1].body))
 
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:2:7702:62002:0:0:1:0:21\t\tПерчатки", "WHISPER", "TestHero")
-    _G._TickAll(0.10)
+    _G._TickAll(0.45)
     assert(_G._SENT_SRV[#_G._SENT_SRV].prefix == "ACMSG_IPROG_QUERY" and _G._SENT_SRV[#_G._SENT_SRV].body == "0:1",
-        "After Mor'Kel 21, must immediately query 0:1! got: " .. tostring(_G._SENT_SRV[#_G._SENT_SRV].body))
+        "After Mor'Kel 21, must query 0:1 after anti-flood gap! got: " .. tostring(_G._SENT_SRV[#_G._SENT_SRV].body))
 
     -- Server confirms 0:1 status 0 with guid 7701 -> immediately sends ACMSG_IPROG_DO "0:1:7701"!
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:1:7701:62001:0:0:1:10:0\t70017,5,10\tКольцо", "WHISPER", "TestHero")
@@ -1768,12 +1771,12 @@ def run_tests():
     assert(_G._SENT_SRV[#_G._SENT_SRV].prefix == "ACMSG_IPROG_DO" and _G._SENT_SRV[#_G._SENT_SRV].body == "0:1:7701",
         "Confirmed item must send ACMSG_IPROG_DO 0:1:7701! got: " .. tostring(_G._SENT_SRV[#_G._SENT_SRV].prefix) .. "=" .. tostring(_G._SENT_SRV[#_G._SENT_SRV].body))
 
-    -- Server returns success RESULT (0:0:1:62001:0:1:8801) -> eagerly sets forgeBag[0][1]=1 and queries 0:3 even during 3.1s DO cooldown!
+    -- Server returns success RESULT (0:0:1:62001:0:1:8801) -> eagerly sets forgeBag[0][1]=1 and queries 0:3 at metronome midpoint during 3.15s DO cooldown!
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "0:0:1:62001:0:1:8801\tГотово", "WHISPER", "TestHero")
     assert(AP.forgeBag[0][1] == 1 and AP:GetValdrisUpgradeSummary().doneCount == 1, "Success RESULT must bump forgeBag and doneCount!")
-    _G._TickAll(0.30)
+    _G._TickAll(0.90)
     assert(_G._SENT_SRV[#_G._SENT_SRV].prefix == "ACMSG_IPROG_QUERY" and _G._SENT_SRV[#_G._SENT_SRV].body == "0:3",
-        "During DO throttle cooldown, should already query next candidate 0:3! got: " .. tostring(_G._SENT_SRV[#_G._SENT_SRV].body))
+        "During DO throttle cooldown, should already query next candidate 0:3 at midpoint! got: " .. tostring(_G._SENT_SRV[#_G._SENT_SRV].body))
 
     -- Test tier target limit (maxTier=2) excludes forge>=2 items cleanly (while keeping persistent st=21 item 62002 excluded!)
     AP:StopValdrisAutoUpgrade()
@@ -2041,13 +2044,14 @@ def run_tests():
 
     -- Step 1: starts with 63022 -> server returns st=21 (Mor'Kel) -> persists valdrisKnownSkip[63022]=21, then pulls 63021 from IB!
     AP:SetValdrisMaxTier(1)
+    _G._TIME = _G._TIME + 1.0
     _G._SENT_SRV = {}
     _G._SENT_ADDON = {}
     AP:StartValdrisAutoUpgrade()
     assert(_G._SENT_SRV[1].prefix == "ACMSG_IPROG_QUERY" and _G._SENT_SRV[1].body == "0:1", "Expected query 0:1 first")
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:1:9022:63022:0:0:1:0:21\t\tПояс", "WHISPER", "TestHero")
     assert(AttuneParserDB.valdrisKnownSkip and AttuneParserDB.valdrisKnownSkip[63022] == 21, "st=21 must persist in valdrisKnownSkip!")
-    _G._TickAll(0.02)
+    _G._TickAll(0.45)
     -- Now Auto-Upgrade should have pulled 8802 (63021) via ACMSG_IB_TAKE!
     assert(_G._SENT_ADDON[#_G._SENT_ADDON].prefix == "ACMSG_IB_TAKE" and _G._SENT_ADDON[#_G._SENT_ADDON].body == "8802",
         "Auto-Upgrade must automatically take 8802 from Item Bank! got=" .. tostring(_G._SENT_ADDON[#_G._SENT_ADDON].prefix))
@@ -2055,9 +2059,9 @@ def run_tests():
     _G.PRIME_ItemBank.items = { { guid = 8801, entry = 48640, forge = 0, flags = 49, link = "item:48640:0:0:0:0:0:0" } }
     _bag19[0][2] = "item:63021:0:0:0:0:0:0"
     _G._FireEvent("BAG_UPDATE", 0)
-    _G._TickAll(0.02)
+    _G._TickAll(0.45)
     assert(_G._SENT_SRV[#_G._SENT_SRV].prefix == "ACMSG_IPROG_QUERY" and _G._SENT_SRV[#_G._SENT_SRV].body == "0:2",
-        "After IB item arrives in 0:2, must query 0:2! got=" .. tostring(_G._SENT_SRV[#_G._SENT_SRV].body))
+        "After IB item arrives in 0:2, must query 0:2 after anti-flood gap! got=" .. tostring(_G._SENT_SRV[#_G._SENT_SRV].body))
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:2:9021:63021:0:0:1:10:0\t\tНаручи", "WHISPER", "TestHero")
     assert(_G._SENT_SRV[#_G._SENT_SRV].prefix == "ACMSG_IPROG_DO" and _G._SENT_SRV[#_G._SENT_SRV].body == "0:2:9021",
         "When cooldown elapsed, INFO st=0 must immediately fire ACMSG_IPROG_DO without extra tick delay! got=" .. tostring(_G._SENT_SRV[#_G._SENT_SRV].prefix))
@@ -2067,9 +2071,9 @@ def run_tests():
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "0:0:2:63021:0:1:9099\tГотово", "WHISPER", "TestHero")
     assert(AP.serverSync.valdris.nextDoAt and math.abs(AP.serverSync.valdris.nextDoAt - (resultAt20 + 3.15)) < 0.05,
         "Cooldown nextDoAt must anchor to RESULT arrival time + safe margin (not DO send time)! got diff=" .. tostring((AP.serverSync.valdris.nextDoAt or 0) - resultAt20))
-    _G._TickAll(0.02)
+    _G._TickAll(0.35)
     assert(AP.forgeBag[0][2] == 1 and _G._SENT_ADDON[#_G._SENT_ADDON].prefix == "ACMSG_IB_PUT" and _G._SENT_ADDON[#_G._SENT_ADDON].body == "255:24",
-        "Done bank item 0:2 must return immediately via ACMSG_IB_PUT 255:24! got=" .. tostring(_G._SENT_ADDON[#_G._SENT_ADDON].prefix) .. ":" .. tostring(_G._SENT_ADDON[#_G._SENT_ADDON].body))
+        "Done bank item 0:2 must return via ACMSG_IB_PUT 255:24 after anti-flood gap! got=" .. tostring(_G._SENT_ADDON[#_G._SENT_ADDON].prefix) .. ":" .. tostring(_G._SENT_ADDON[#_G._SENT_ADDON].body))
 
     AP:SetValdrisMaxTier(3)
     AttuneParserDB.valdrisKnownSkip = nil
@@ -5891,14 +5895,14 @@ def run_suite_36_ibput_refund_and_valdris_perf():
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:1:1001:66001:0:0:1:101:13\t70017,800,500\tЭпик 277 дорогой", "WHISPER", UnitName("player"))
     assert(not AP.serverSync.valdris.blockedByTier[1] and AP.serverSync.valdris.blockedRules[101] == true,
         "36.3b: Partial-dust st=13 (have=500 > 0) must block rule 101 ONLY, NOT entire tier 1!")
-    fakeNow = fakeNow + 0.05
-    _G._TickAll(0.05)
+    fakeNow = fakeNow + 0.45
+    _G._TickAll(0.45)
     -- Next item is 66004 (ilvl 245 at 0:3) -> returns st=25 (already fully absorbed) -> moves on to 66002 (0:2)!
     assert(sentSrv[#sentSrv].p == "ACMSG_IPROG_QUERY" and sentSrv[#sentSrv].m == "0:3", "36.3c: Queries 66004 (0:3) next")
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:3:1004:66004:0:0:1:102:25\t\tУже поглощен 25", "WHISPER", UnitName("player"))
     assert(AP.serverSync.valdris.absorbedMaxSession["66004:0"] == true, "36.3d: st=25 must record absorbedMaxSession!")
-    fakeNow = fakeNow + 0.05
-    _G._TickAll(0.05)
+    fakeNow = fakeNow + 0.45
+    _G._TickAll(0.45)
     -- Now cheaper 66002 (0:2) MUST be queried and upgraded!
     assert(sentSrv[#sentSrv].p == "ACMSG_IPROG_QUERY" and sentSrv[#sentSrv].m == "0:2",
         "36.3e: Cheaper tier-1 item 66002 (0:2) must still be queried when player has 500 dust! got=" .. tostring(sentSrv[#sentSrv].m))
@@ -7434,6 +7438,7 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
 
         -- 40.10c: Unlock slot -> sends QUERY -> ASMSG_IPROG_INFO returns cur=1, nxt=2 (stale forgeBag 0 -> 1) -> must immediately send DO (not loop QUERY)!
         slotLocked = false
+        _G._TIME = _G._TIME + 1.0
         sentMsgs = {}
         local ok2, st2 = AP:RunValdrisStep()
         assert(ok2 == true and st2 == "query", "40.10c1: Unlocked active item must send ACMSG_IPROG_QUERY! got=" .. tostring(st2))
@@ -7688,7 +7693,7 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         assert(math.abs((vp.nextDoAt or 0) - (tMan + 2.15)) < 0.02,
             "40.12b: Manual RESULT OK must also set nextDoAt = now + effSec! got diff=" .. tostring((vp.nextDoAt or 0) - tMan))
 
-        -- 40.12c: THROTTLED bumps margin +0.15s beyond old 0.20s cap, uses >=0.50s retry backoff, and survives 3 clean forges without shrinking back
+        -- 40.12c: THROTTLED bumps margin +0.10s beyond old 0.20s cap (to 0.45s after 3x), uses >=0.50s retry backoff, and survives 3 clean forges without shrinking back
         vp.throttleMargin = 0.15
         vp.throttleStreak = 0
         vp.cleanStreak = 0
@@ -7701,8 +7706,8 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
                 assert((vp.nextDoAt or 0) >= tThr + 0.49, "40.12c1: 1st THROTTLED retry wait must be >=0.50s (not 0.25s)! got=" .. tostring((vp.nextDoAt or 0) - tThr))
             end
         end
-        assert((vp.throttleMargin or 0) >= 0.59,
-            "40.12c2: 3x THROTTLED must bump throttleMargin past old 0.20s cap to 0.60s! got=" .. tostring(vp.throttleMargin))
+        assert((vp.throttleMargin or 0) >= 0.44,
+            "40.12c2: 3x THROTTLED must bump throttleMargin past old 0.20s cap to 0.45s! got=" .. tostring(vp.throttleMargin))
         local bumpedM = vp.throttleMargin
         for _ = 1, 3 do
             _G._TIME = _G._TIME + 3.0
@@ -7734,7 +7739,7 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         assert(cyc1 > 0, "40.12d6: CycleValdrisDelaySec(1) from Auto must select first preset! got=" .. tostring(cyc1))
         AP:SetValdrisDelaySec(0)
 
-        -- 40.12e: ACMSG_IPROG_QUERY defers 0.25s after lastDoSentAt during DO cooldown (anti-flood protection)
+        -- 40.12e: ACMSG_IPROG_QUERY defers >=0.42s after lastDoSentAt (anti-flood protection) and fires cleanly during DO cooldown
         vp.running = true
         vp.inFlightQuery = nil
         vp.inFlightDo = nil
@@ -7744,20 +7749,23 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         AP.forgeBag[0] = { [1] = 0 }
         _G._TIME = _G._TIME + 5.0
         vp.lastDoSentAt = _G._TIME
+        vp.lastResultOkAt = _G._TIME
         vp.nextDoAt = _G._TIME + 2.15
-        _G._TIME = _G._TIME + 0.05
+        _G._TIME = _G._TIME + 0.30
         sentMsgs = {}
         local okQw, stQw = AP:RunValdrisStep()
         assert(okQw == false and stQw == "query_wait" and #sentMsgs == 0,
-            "40.12e1: Query <0.25s after lastDoSentAt during cooldown must return query_wait! got=" .. tostring(stQw))
-        _G._TIME = _G._TIME + 0.25
+            "40.12e1: Query at 0.30s after lastDoSentAt during cooldown must return query_wait! got=" .. tostring(stQw))
+        _G._TIME = _G._TIME + 0.60
         local okQ2, stQ2 = AP:RunValdrisStep()
         assert(okQ2 == true and stQ2 == "query" and #sentMsgs == 1 and sentMsgs[1].p == "ACMSG_IPROG_QUERY",
-            "40.12e2: After 0.25s gap, ACMSG_IPROG_QUERY must fire cleanly during cooldown! got=" .. tostring(stQ2))
+            "40.12e2: At metronome midpoint (0.90s), ACMSG_IPROG_QUERY must fire cleanly during cooldown! got=" .. tostring(stQ2))
 
         -- Cleanup 40.12
         vp.running = false
         vp.inFlightQuery, vp.inFlightDo = nil, nil
+        vp.whisperHoldAt = nil
+        AP._whisperHoldUntil = 0
         vp.hello, vp.throttleMargin, vp.nextDoAt, vp.doneCount = prevHello, prevMargin, prevNext, prevDone
         AP:SetValdrisDelaySec(prevDelay or 0)
         AP:SetSetting("valdrisIncludeBank", prevIncBank)
@@ -8801,6 +8809,10 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
             AttuneParserDB.itemClassMask = AttuneParserDB.itemClassMask or {}
             local prevSV51219 = AttuneParserDB.itemStats[51219]
             local prevCM51219 = AttuneParserDB.itemClassMask[51219]
+            local prevData51219 = AP.Data and AP.Data.Items and AP.Data.Items[51219]
+            if AP.Data and AP.Data.Items then
+                AP.Data.Items[51219] = "4|4|5|4|264|80|0|0|0|4812|-1|0||Освященная кираса имирьярского повелителя"
+            end
             AttuneParserDB.itemStats[51219] = { name = "Освященная кираса имирьярского повелителя", q = 4, ilvl = 264, inv = 5, eqLoc = "INVTYPE_CHEST", coreSum = 0, stats = {}, allowCls = -1 }
             AttuneParserDB.itemClassMask[51219] = nil
             AP:InvalidateCaches(false)
@@ -8897,6 +8909,9 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
                 oTip.SetHyperlink = oSetHL
                 oTip.NumLines = oNumL
                 oTip.ClearLines = oClearL
+            end
+            if AP.Data and AP.Data.Items then
+                AP.Data.Items[51219] = prevData51219
             end
             AttuneParserDB.itemStats[51219] = prevSV51219
             AttuneParserDB.itemClassMask[51219] = prevCM51219
@@ -9999,7 +10014,1319 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         _G.PickupContainerItem, _G.EquipCursorItem = oPCI, oECI
         vp.hookedFrame = shownHooked
     end
+
+    -- 40.28: Comprehensive Valdris Forging, Auto-Unequip, ItemBank & Auto-Equip FPS Audit Regressions
+    do
+        local AP = _G.AttuneParser
+        local vp = AP.serverSync.valdris
+        local oIPF = _G.ItemProgressFrame
+        local oGCNS, oGCIL, oGCII = _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo
+        local oGIL, oGII, oCAIS = _G.GetInventoryItemLink, _G.GetItemInfo, _G.CustomAttuneItemStatus
+        local oSSM, oSAM, oPCI, oECI = _G.SendServerMessage, _G.SendAddonMessage, _G.PickupContainerItem, _G.EquipCursorItem
+        local oIncB, oIncE = AP:GetSetting("valdrisIncludeBank"), AP:GetSetting("valdrisIncludeEquipped")
+        local oEqBags, oCHI4028 = AP:GetSetting("ibEquipFromBags"), _G.CursorHasItem
+        local oAbsSet = _G.CustomAttuneAbsorbedSet
+
+        -- 40.28a: st=9 (NOT_ELIGIBLE: zero-stat/transmog/artifact) and st=21 (UNSUPPORTED: Mor'Kel) MUST persist
+        --         in AttuneParserDB.valdrisKnownSkip, while st=10 (NO_RULE) is purged and tracked per-tier in sessionNoRule!
+        --         Also verify IPROG_TIER_KNOWN guard: st=26/9/2 with cur=0 must NEVER overwrite AP.forgeBag[0][1]=2!
+        AttuneParserDB = AttuneParserDB or {}
+        AttuneParserDB.valdrisKnownSkip = { [2265] = 9, [50015] = 10, [48640] = 21 }
+        _G.ItemProgressFrame = { IsShown = function() return true end }
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 3 or 0 end
+        _G.GetContainerItemLink = function(b, s)
+            if b == 0 and s == 1 then return "item:50015:0:0:0:0:0:0" end
+            if b == 0 and s == 2 then return "item:47099:0:0:0:0:0:0" end
+            if b == 0 and s == 3 then return "item:2265:0:0:0:0:0:0" end
+            return nil
+        end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+        _G.GetItemInfo = function(arg)
+            local s = tostring(arg or "")
+            if s:find("2265", 1, true) then return "Топор Камнедробов", "item:2265:0:0:0:0:0:0", 2, 13, 8, "Оружие", "Одноручные топоры", 1, "INVTYPE_WEAPON", "tex" end
+            if s:find("3196", 1, true) then return "Наточенный полуторный меч", "item:3196:0:0:0:0:0:589:0:80", 2, 18, 13, "Оружие", "Двуручные мечи", 1, "INVTYPE_2HWEAPON", "tex" end
+            if s:find("50015", 1, true) then return "Пояс кольца крови", "item:50015:0:0:0:0:0:0", 4, 264, 80, "Доспехи", "Кольчуга", 1, "INVTYPE_WAIST", "tex" end
+            if s:find("47099", 1, true) then return "Сапоги содрогающейся земли", "item:47099:0:0:0:0:0:0", 4, 258, 80, "Доспехи", "Кольчуга", 1, "INVTYPE_FEET", "tex" end
+            if s:find("60091", 1, true) then return "Кузнечный жар", "item:60091:0:0:0:0:0:0", 4, 200, 80, "Доспехи", "Аксессуар", 1, "INVTYPE_TRINKET", "tex" end
+            if s:find("60092", 1, true) then return "Тестовый шлем", "item:60092:0:0:0:0:0:0", 4, 232, 80, "Доспехи", "Ткань", 1, "INVTYPE_HEAD", "tex" end
+            return oGII(arg)
+        end
+        _G.CustomAttuneItemStatus = function(eid, forge, sfx)
+            if eid == 50015 or eid == 47099 or eid == 2265 then return (forge == 0), false, 0, true end
+            return false, false, 0, false
+        end
+        AP:SetSetting("valdrisIncludeBank", false)
+        AP:SetSetting("valdrisIncludeEquipped", false)
+        AP.forgeBag, AP.forgeBagEid = {}, {}
+        vp.running, vp.skip, vp.skipItem, vp.skipItemAny, vp.sessionNoRule = false, {}, {}, {}, {}
+        vp.blockedByTier, vp.blockedRules, vp.absorbedMaxSession = {}, {}, {}
+        local c4028a, t4028a = AP:GetValdrisCandidates(3)
+        assert(t4028a == 2, "40.28a1: Permanent st=9 (2265) must stay skipped while transient st=10 (50015) stays eligible! got=" .. tostring(t4028a))
+        AP.forgeBag = { [0] = { [1] = 2 } }
+        AP.forgeBagEid = { [0] = { [1] = 50015 } }
+        -- st=26 (REFUND_LOCKED) and st=9 (NOT_ELIGIBLE) are NOT in IPROG_TIER_KNOWN -> must NOT clobber AP.forgeBag[0][1]=2 to 0!
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:1:7001:50015:0:0:0:0:26\t\tВозврат", "WHISPER", UnitName("player"))
+        assert(AP.forgeBag[0][1] == 2, "40.28a1b: Non-TIER_KNOWN status (26) must NOT overwrite AP.forgeBag to 0! got=" .. tostring(AP.forgeBag[0][1]))
+        AP.forgeBag, AP.forgeBagEid = {}, {}
+        vp.refundBlocked, vp.refundBlockedByEntry = {}, {}
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:1:7001:50015:0:3:0:0:10\t\tНет правила", "WHISPER", UnitName("player"))
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:2:7002:47099:0:0:0:0:9\t\tНе улучшается", "WHISPER", UnitName("player"))
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:2:7003:60099:0:0:1:0:21\t\tМоркель", "WHISPER", UnitName("player"))
+        assert(AttuneParserDB.valdrisKnownSkip[60099] == 21 and AttuneParserDB.valdrisKnownSkip[47099] == 9,
+            "40.28a2: Both st=21 (Mor'Kel) and st=9 (NOT_ELIGIBLE) must persist in valdrisKnownSkip!")
+        assert(vp.sessionNoRule["50015:3"] == 10 and AP.forgeBag[0][1] == 3, "40.28a3: st=10 (NO_RULE) must be tracked per-tier in sessionNoRule and update forgeBag via IPROG_TIER_KNOWN!")
+        -- Now place a tier-0 copy of 50015 in 0:1: tier-3 NO_RULE on 50015 must NOT block tier-0 50015, while st=9 skips 47099/2265!
+        AP.forgeBag[0][1] = 0
+        local c4028a2, t4028a2 = AP:GetValdrisCandidates(3)
+        assert(t4028a2 == 1 and c4028a2[1].eid == 50015, "40.28a4: Tier-3 NO_RULE (10) on 50015 must NOT block tier-0 50015, while st=9 skips 47099/2265! got=" .. tostring(t4028a2))
+        AttuneParserDB.valdrisKnownSkip = nil
+
+        -- 40.28b: Zero hallucination — strict CustomAttuneItemStatus truth (no entry-only absSet/serverAbsorbedItems override),
+        --         PRIME_ItemBank it.flags (bit 0 usable + bit 4 attunable), ATC_NoAttune (ATTBL_1209), passive whisper observer,
+        --         and consecutive query-timeout circuit breaker!
+        local oNoAtt = _G.ATC_NoAttune
+        local oVarTot = _G.PrimeAttuneVarTotal
+        local oAbsTier = _G.CustomAttuneAbsorbedTier
+        local oSrvAbs = AP.serverAbsorbedItems
+        AP.forgeBag, AP.forgeBagEid = {}, {}
+        vp.refundBlocked, vp.sessionNoRule = {}, {}
+        _G.CustomAttuneAbsorbedSet = { [3196] = true, [60091] = true, [60092] = true }
+        AP.serverAbsorbedItems = { [3196] = true, [60091] = true, [60092] = true }
+        _G.PrimeAttuneVarTotal = { [3196] = 55 }
+        _G.CustomAttuneAbsorbedTier = function(eid, sfx)
+            if eid == 3196 and sfx == 589 then return nil end -- suffix 589 NOT absorbed!
+            return nil
+        end
+        _G.ATC_NoAttune = function(_, eid) return (eid == 60092) end
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 2 or 0 end
+        _G.GetContainerItemLink = function(b, s)
+            if b == 0 and s == 1 then return "item:3196:0:0:0:0:0:589:0:80" end -- unabsorbed suffix 589 despite absSet[3196]=true!
+            if b == 0 and s == 2 then return "item:60092:0:0:0:0:0:0" end -- ATTBL_1209 blacklisted!
+            return nil
+        end
+        _G.CustomAttuneItemStatus = function(eid, forge, sfx)
+            if eid == 3196 then return false, false, 0, true end -- unabsorbed copy!
+            if eid == 60091 then return (forge == 0), false, 0, true end -- absorbed tier 0!
+            if eid == 60092 then return true, false, 0, true end -- even if stub says true, ATC_NoAttune blocks!
+            return false, false, 0, false
+        end
+        local oPibB = _G.PRIME_ItemBank
+        _G.PRIME_ItemBank = { items = {
+            { guid = 71001, entry = 60091, forge = 0, suffix = 0, flags = 1,  link = "item:60091:0:0:0:0:0:0" }, -- missing bit 4 (not attunable!)
+            { guid = 71002, entry = 60091, forge = 0, suffix = 0, flags = 16, link = "item:60091:0:0:0:0:0:0" }, -- missing bit 0 (wrong class!)
+            { guid = 71003, entry = 60091, forge = 0, suffix = 0, flags = 17, link = "item:60091:0:0:0:0:0:0" }, -- bit 0 + bit 4 OK!
+        } }
+        AP:SetSetting("valdrisIncludeBank", true)
+        local c4028b, t4028b = AP:GetValdrisCandidates(3)
+        assert(t4028b == 1 and c4028b[1].ibGuid == 71003,
+            "40.28b1: Must reject unabsorbed 3196:589 (no absSet override!), ATC_NoAttune 60092, and bad IB flags (1,16), keeping only flags=17 (71003)! got tot=" .. tostring(t4028b))
+        -- Verify Auto-Put ClassifyBagItem also trusts CustomAttuneItemStatus (3196:589 is 'need', NOT falsely 'done'!)
+        AP:SetSetting("ibAutoPutMode", "unabsorbed")
+        local pSum4028b = AP:GetItemBankPutSummary(true)
+        assert((pSum4028b.eligibleCount or 0) == 1 and (pSum4028b.keptUpgrade or 0) == 0,
+            "40.28b2: Auto-Put must treat unabsorbed 3196:589 as 'need' (never override CustomAttuneItemStatus with absSet) and skip ATC_NoAttune 60092! elig=" .. tostring(pSum4028b.eligibleCount) .. " kept=" .. tostring(pSum4028b.keptUpgrade))
+
+        -- Verify passive SendServerMessage hook updates AP._lastAddonWhispAt so native Custom_Attune ACMSG_FORGE_SYNC paces Valdris!
+        AP:SetSetting("valdrisIncludeBank", false)
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end
+        _G.GetContainerItemLink = function(b, s) return (b == 0 and s == 1) and "item:60091:0:0:0:0:0:0" or nil end
+        local sent4028b = {}
+        _G.SendServerMessage = function(p, m) sent4028b[#sent4028b + 1] = { p = p, m = m } end
+        AP.InstallWhisperObserver()
+        _G._TIME = _G._TIME + 5.0
+        AP._lastAddonWhispAt = 0
+        vp.lastDoSentAt, vp.lastIbSendAt, vp.lastSyncAt, vp.bagForgeSyncExpectedAt = 0, 0, 0, 0
+        _G.SendServerMessage("ACMSG_FORGE_SYNC") -- simulates native Custom_Attune sync!
+        assert(math.abs((AP._lastAddonWhispAt or 0) - _G._TIME) < 0.01,
+            "40.28b3: Passive hooksecurefunc on SendServerMessage must record native client whisper timestamp!")
+        sent4028b = {}
+        vp.running = true
+        vp.skip, vp.skipItem, vp.skipItemAny, vp.readyInfo, vp.queryTimeouts = {}, {}, {}, {}, {}
+        vp.inFlightQuery, vp.inFlightDo, vp.consecQueryTimeouts = nil, nil, 0
+        vp.nextDoAt = 0
+        local okW40b, whyW40b = AP:RunValdrisStep()
+        assert(okW40b == false and whyW40b == "query_wait" and #sent4028b == 0,
+            "40.28b4: Immediately after native SendServerMessage(ACMSG_FORGE_SYNC), Valdris must return query_wait! got=" .. tostring(whyW40b))
+
+        -- Verify consecutive query-timeout circuit breaker sends resync at #2 and stops cleanly at #3!
+        vp.consecQueryTimeouts = 1
+        vp.queryTimeouts = { ["0:1:item:60091:0:0:0:0:0:0:0"] = 1 }
+        vp.inFlightQuery = { key = "0:1:item:60091:0:0:0:0:0:0:0", bag = 0, slot = 1, link = "item:60091:0:0:0:0:0:0", entry = 60091, sfx = 0, forge = 0, at = _G._TIME - 2.5 }
+        _G._TIME = _G._TIME + 1.0
+        sent4028b = {}
+        AP:RunValdrisStep()
+        assert(vp.consecQueryTimeouts == 2 and sent4028b[1] and sent4028b[1].p == "ACMSG_IPROG_SYNC",
+            "40.28b5: 2nd consecutive query timeout must send ACMSG_IPROG_SYNC resync probe! consec=" .. tostring(vp.consecQueryTimeouts))
+        vp.running = true
+        vp.queryTimeouts = { ["0:1:item:60091:0:0:0:0:0:0:0"] = 1 }
+        vp.inFlightQuery = { key = "0:1:item:60091:0:0:0:0:0:0:0", bag = 0, slot = 1, link = "item:60091:0:0:0:0:0:0", entry = 60091, sfx = 0, forge = 0, at = _G._TIME - 2.5 }
+        local okBrk, whyBrk = AP:RunValdrisStep()
+        assert(okBrk == false and whyBrk == "query_storm_stop" and vp.running == false,
+            "40.28b6: 3rd consecutive query timeout must trigger circuit breaker stop! why=" .. tostring(whyBrk))
+
+        _G.PRIME_ItemBank = oPibB
+        _G.ATC_NoAttune = oNoAtt
+        _G.PrimeAttuneVarTotal = oVarTot
+        _G.CustomAttuneAbsorbedTier = oAbsTier
+        _G.SendServerMessage = oSSM
+        AP.serverAbsorbedItems = oSrvAbs
+        _G.CustomAttuneAbsorbedSet = oAbsSet
+        vp.consecQueryTimeouts = 0
+        vp.bagForgeSyncExpectedAt = 0
+
+        -- 40.28c: Idle GetValdrisCandidates counts locked ItemProgressItemSlot item; endUnlockRetries waits >1 tick before stopping
+        _G.CustomAttuneItemStatus = function(eid, forge)
+            if eid == 60091 then return (forge == 2), false, 0, true end
+            return false, false, 0, false
+        end
+        AP.forgeBag = { [0] = { [1] = 2 } }
+        AP.forgeBagEid = { [0] = { [1] = 60091 } }
+        _G.GetContainerItemInfo = function() return nil, 1, true end -- locked!
+        vp.running = false
+        local cIdleLk, tIdleLk = AP:GetValdrisCandidates(3)
+        assert(tIdleLk == 1 and cIdleLk[1].eid == 60091,
+            "40.28c1: Idle Valdris count must include bag item locked in ItemProgressItemSlot! got=" .. tostring(tIdleLk))
+        -- During running, multi-tick unlock waits (endUnlockRetries 1..5) instead of stopping on 2nd tick if server takes 100ms to unlock
+        vp.running = true
+        vp.endUnlockRetries = 0
+        local okU1, whyU1 = AP:RunValdrisStep()
+        local okU2, whyU2 = AP:RunValdrisStep()
+        assert(okU1 == true and whyU1 == "unlock_retry" and okU2 == true and whyU2 == "unlock_retry" and vp.running == true,
+            "40.28c2: Locked bag slot must retry unlock across multiple ticks instead of premature done! w1=" .. tostring(whyU1) .. " w2=" .. tostring(whyU2))
+        vp.running = false
+
+        -- 40.28d: ResolvePendingRelocate resolves identical-link in-place item at 0.25s instead of 2.5s stall, and CheckPendingBankReturn retries on 1.5s timeout!
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+        vp.pendingRelocate = {
+            entry = 60091, sfx = 0, newGuid = 9001,
+            fromBag = 0, fromSlot = 1, rBag = 0, rSlot = 0, -- server sentinel 0:0
+            to = 3, beforeLinks = { [1] = "item:60091:0:0:0:0:0:0" }, at = _G._TIME - 0.30,
+        }
+        vp.running = true
+        local okRel, whyRel = AP:RunValdrisStep()
+        assert(vp.pendingRelocate == nil and AP.forgeBag[0][1] == 3,
+            "40.28d1: In-place recreation with sentinel 0:0 must resolve after 0.25s instead of stalling 2.5s! why=" .. tostring(whyRel))
+        vp.running = false
+        vp.pendingBankReturn = { bag = 0, slot = 1, entry = 60091, sfx = 0, link = "item:60091:0:0:0:0:0:0", retries = 0, at = _G._TIME - 1.6 }
+        vp.activeBankReturn = nil
+        vp.running = true
+        _G._TIME = _G._TIME + 1.0
+        AP:RunValdrisStep()
+        assert(vp.activeBankReturn ~= nil and vp.activeBankReturn.retries == 1,
+            "40.28d2: Timed-out pendingBankReturn must re-queue activeBankReturn instead of abandoning item in bag!")
+        vp.running, vp.activeBankReturn, vp.pendingBankReturn = false, nil, nil
+
+        -- 40.28e: Auto-Equip FPS protection: O(17) fast-exit when all slots are busy (0 IB/bag scans!) + EquipCandidateFromBag preserves displaced forge tier
+        local ibScanCalls = 0
+        local fakeIb400 = {}
+        for idx = 1, 200 do
+            fakeIb400[idx] = { guid = 80000 + idx, entry = 60092, forge = 0, suffix = 0, flags = 49, link = "item:60092:0:0:0:0:0:0" }
+        end
+        local oPib = _G.PRIME_ItemBank
+        _G.PRIME_ItemBank = { items = fakeIb400 }
+        _G.GetInventoryItemLink = function(_, sid) return "item:60092:0:0:0:0:0:0" end -- all 17 slots hold unabsorbed 60092!
+        _G.CustomAttuneItemStatus = function(eid, forge)
+            if eid == 60092 then
+                ibScanCalls = ibScanCalls + 1
+                return false, false, 0, true -- unabsorbed!
+            end
+            return true, false, 0, true
+        end
+        _G.GetContainerNumSlots = function() return 0 end
+        AP:SetSetting("ibAutoEquip", true)
+        AP.serverSync.ibEq.loginGraceUntil = 0
+        AP.serverSync.ibEq.graceUntil = 0
+        AP.serverSync.ibEq.inFlightGuid = nil
+        _G.ItemProgressFrame = { IsShown = function() return false end }
+        vp.pauseEquipUntil = 0
+        ibScanCalls = 0
+        local okBusy, rBusy = AP:RunItemBankAutoEquip(false)
+        assert(okBusy == false and rBusy == "no_candidates" and ibScanCalls <= 18,
+            "40.28e1: When all 17 equipped slots are busy, auto-equip must O(17) fast-exit without scanning 200 IB items! calls=" .. tostring(ibScanCalls))
+
+        -- EquipCandidateFromBag preserves displaced equipped item's forge tier into its new bag slot!
+        AP:SetSetting("ibEquipFromBags", true)
+        AP.forgeEquip = { [1] = 2 }
+        AP.forgeEquipEid = { [1] = 60091 }
+        AP.forgeBag, AP.forgeBagEid = {}, {}
+        _G.PRIME_ItemBank = { items = {} }
+        _G.GetInventoryItemLink = function(_, sid)
+            if sid == 1 then return "item:60091:0:0:0:0:0:0" end -- absorbed Tier 2 in HeadSlot!
+            return nil
+        end
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end
+        _G.GetContainerItemLink = function(b, s) return (b == 0 and s == 1) and "item:60092:0:0:0:0:0:0" or nil end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+        _G.CustomAttuneItemStatus = function(eid, forge)
+            if eid == 60091 then return (forge == 2), false, 0, true end
+            if eid == 60092 then return false, false, 0, true end
+            return true, false, 0, true
+        end
+        local curHold = false
+        _G.CursorHasItem = function() return curHold end
+        _G.PickupContainerItem = function() curHold = true end
+        _G.EquipCursorItem = function() curHold = false end
+        _G._TIME = _G._TIME + 2.0
+        local okBgSwap, whyBgSwap = AP:RunItemBankAutoEquip(true)
+        assert(okBgSwap == true and whyBgSwap == "equipped_bag" and AP.forgeBag[0] and AP.forgeBag[0][1] == 2 and AP.forgeBagEid[0][1] == 60091 and AP.forgeEquip[1] == 0 and AP.forgeEquipEid[1] == 60092,
+            "40.28e2: EquipCandidateFromBag must preserve displaced tier-2 item (60091) into AP.forgeBag[0][1]=2! why=" .. tostring(whyBgSwap) .. " fb=" .. tostring(AP.forgeBag[0] and AP.forgeBag[0][1]))
+
+        -- 40.28f: Classic ilvl-21 0/2 Astral Dust (NO_RESOURCES, anyZero=true) must NOT block all Tier-3 items globally!
+        --         It must block only ruleN, deprioritize same (tier,qual,ilvl/15) bracket, and immediately jump to WotLK ilvl-245 Tier 2->3!
+        local oSort4028 = AP:GetSetting("valdrisSort")
+        local oIIL4028 = _G.IsInventoryItemLocked
+        AP:SetSetting("valdrisSort", "worst")
+        AP:SetSetting("valdrisIncludeBank", false)
+        AP:SetSetting("valdrisIncludeEquipped", false)
+        _G.ItemProgressFrame = { IsShown = function() return true end }
+        _G.GetItemInfo = function(arg)
+            local s = tostring(arg or "")
+            if s:find("60095", 1, true) then return "Киянка Трогга", "item:60095:0:0:0:0:0:0", 2, 21, 16, "Оружие", "Дробящее", 1, "INVTYPE_2HWEAPON", "tex" end
+            if s:find("60096", 1, true) then return "Боевой молот упорства", "item:60096:0:0:0:0:0:0", 2, 22, 17, "Оружие", "Дробящее", 1, "INVTYPE_WEAPON", "tex" end
+            if s:find("60097", 1, true) then return "Пояс ЛК 245", "item:60097:0:0:0:0:0:0", 4, 245, 80, "Доспехи", "Ткань", 1, "INVTYPE_WAIST", "tex" end
+            if s == "11083" then return "Астральная пыль" end
+            return oGII(arg)
+        end
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 3 or 0 end
+        _G.GetContainerItemLink = function(b, s)
+            if b == 0 and s == 1 then return "item:60095:0:0:0:0:0:0" end
+            if b == 0 and s == 2 then return "item:60096:0:0:0:0:0:0" end
+            if b == 0 and s == 3 then return "item:60097:0:0:0:0:0:0" end
+            return nil
+        end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+        _G.CustomAttuneItemStatus = function(eid, forge)
+            if eid == 60095 or eid == 60096 or eid == 60097 then return (forge == 2), false, 0, true end
+            return false, false, 0, false
+        end
+        AP.forgeBag = { [0] = { [1] = 2, [2] = 2, [3] = 2 } }
+        AP.forgeBagEid = { [0] = { [1] = 60095, [2] = 60096, [3] = 60097 } }
+        local sent4028f = {}
+        _G.SendServerMessage = function(p, m) sent4028f[#sent4028f + 1] = { p = p, m = m } end
+        _G.SendAddonMessage = function(p, m) sent4028f[#sent4028f + 1] = { p = p, m = m } end
+        _G._TIME = _G._TIME + 5.0
+        vp.hello = vp.hello or { proto = 2, maxTier = 3, throttleMs = 2000, rules = 120, enabled = true }
+        vp.nextDoAt, vp.lastDoSentAt, vp.lastIbSendAt, vp.lastSyncAt = 0, 0, 0, 0
+        AP._lastAddonWhispAt = 0
+        local okStF = AP:StartValdrisAutoUpgrade()
+        assert(okStF == true and sent4028f[#sent4028f] and sent4028f[#sent4028f].p == "ACMSG_IPROG_QUERY" and sent4028f[#sent4028f].m == "0:1",
+            "40.28f1: sort=worst must query Classic ilvl-21 60095 (0:1) first! got=" .. tostring(sent4028f[#sent4028f] and sent4028f[#sent4028f].m))
+        -- Server replies st=13 (NO_RESOURCES), rule=205, 0/2 Astral Dust (11083,2,0 -> anyZero=true!)
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:1:8101:60095:0:2:3:205:13\t11083,2,0\tНет ресурсов", "WHISPER", UnitName("player"))
+        assert(not vp.blockedByTier[3] and vp.blockedRules[205] == true and vp.noResDeprio and vp.noResDeprio["3:2:1"] == true,
+            "40.28f2: 0/2 Astral Dust must NOT set blockedByTier[3], MUST block rule 205 & deprioritize bracket 3:2:1!")
+        _G._TIME = _G._TIME + 0.50
+        sent4028f = {}
+        local okNxtF, whyNxtF = AP:RunValdrisStep()
+        assert(okNxtF == true and whyNxtF == "query" and sent4028f[1] and sent4028f[1].m == "0:3",
+            "40.28f3: Must jump IMMEDIATELY over deprioritized Classic ilvl-22 (0:2) straight to WotLK ilvl-245 (0:3)! got=" .. tostring(sent4028f[1] and sent4028f[1].m))
+        vp.running = false
+        vp.inFlightQuery = nil
+        vp.noResDeprio = {}
+        AP:SetSetting("valdrisSort", oSort4028)
+
+        -- 40.28g: RestoreActiveEquippedItem waits cleanly without burning restoreTries when IsInventoryItemLocked(invSlot) is true
+        local invLockedG = true
+        _G.IsInventoryItemLocked = function(slot) return (slot == 6) and invLockedG or false end
+        _G.GetInventoryItemLink = function() return nil end
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end
+        _G.GetContainerItemLink = function(b, s) return (b == 0 and s == 1) and "item:60097:0:0:0:0:0:0" or nil end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+        vp.activeEquippedRestore = { invSlot = 6, entry = 60097, sfx = 0, bag = 0, slot = 1, knownForge = 2, restoreTries = 0 }
+        vp.lastRestoreTryAt = 0
+        _G._TIME = _G._TIME + 1.0
+        AP:StopValdrisAutoUpgrade(nil) -- triggers RestoreActiveEquippedItem while invSlot 6 is locked
+        assert(vp.activeEquippedRestore ~= nil and (vp.activeEquippedRestore.restoreTries or 0) == 0,
+            "40.28g1: Locked inventory slot must wait without burning restoreTries! tries=" .. tostring(vp.activeEquippedRestore and vp.activeEquippedRestore.restoreTries))
+        invLockedG = false
+        _G._TIME = _G._TIME + 0.30
+        local eqCalledG = false
+        _G.PickupContainerItem = function() curHold = true end
+        _G.EquipCursorItem = function(sl) if sl == 6 then curHold = false; eqCalledG = true end end
+        AP:StopValdrisAutoUpgrade(nil)
+        assert(eqCalledG == true, "40.28g2: Once inventory slot unlocks, RestoreActiveEquippedItem must equip item cleanly!")
+        vp.activeEquippedRestore = nil
+        _G.IsInventoryItemLocked = oIIL4028
+
+        -- 40.28h: Uncached ATC_NoAttune (ATTBL_1209) in CanHeroAbsorb & Auto-Equip, cross-rule zeroReagents O(1) skip,
+        --         and Valdris summary bagCount/bankCount/equipCount breakdown!
+        local oNoAttH = _G.ATC_NoAttune
+        _G.ATC_NoAttune = function(_, eid) return (eid == 44731 or eid == 60098) end
+        AP:InvalidateCaches(false)
+        local uH, aH, rH = AP:CanHeroAbsorb(44731) -- no link, uncached in GetItemInfo!
+        assert(uH == false and aH == false and rH == "no_attune",
+            "40.28h1: CanHeroAbsorb(eid) without link/cache must respect ATC_NoAttune (ATTBL_1209 / 44731)! got=" .. tostring(uH) .. "/" .. tostring(rH))
+        -- Cross-rule zeroReagents: rule 205 hits 0/2 reagent 11083 -> rule 206 (also needing 11083) skips immediately in O(1)!
+        vp.running = true
+        vp.ruleByItem = { ["60096:2"] = 206 }
+        vp.ruleCostByRule = { [206] = { { entry = 11083, need = 2, have = 0 } } }
+        vp.zeroReagents = { [11083] = true }
+        vp.blockedRules = { [205] = true }
+        vp.skip, vp.skipItem, vp.skipItemAny, vp.blockedByTier = {}, {}, {}, {}
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 2 or 0 end
+        _G.GetContainerItemLink = function(b, s)
+            if b == 0 and s == 1 then return "item:60096:0:0:0:0:0:0" end -- rule 206 needs zero-reagent 11083 -> skip!
+            if b == 0 and s == 2 then return "item:60097:0:0:0:0:0:0" end -- WotLK item -> kept!
+            return nil
+        end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+        _G.CustomAttuneItemStatus = function(eid, forge)
+            if eid == 60096 or eid == 60097 then return (forge == 2), false, 0, true end
+            return false, false, 0, false
+        end
+        AP.forgeBag = { [0] = { [1] = 2, [2] = 2 } }
+        AP.forgeBagEid = { [0] = { [1] = 60096, [2] = 60097 } }
+        AP:SetSetting("valdrisIncludeBank", false)
+        AP:SetSetting("valdrisIncludeEquipped", false)
+        local cH, tH = AP:GetValdrisCandidates(3)
+        assert(tH == 1 and cH[1].eid == 60097 and vp.blockedRules[206] == true,
+            "40.28h2: Cross-rule zeroReagents must immediately skip rule 206 (60096) in O(1) without querying! got tot=" .. tostring(tH))
+        -- Verify GetValdrisUpgradeSummary bagCount/bankCount/equipCount breakdown
+        vp.running = false
+        vp.zeroReagents, vp.blockedRules = {}, {}
+        _G.PRIME_ItemBank = { items = {
+            { guid = 72001, entry = 60097, forge = 2, suffix = 0, flags = 17, link = "item:60097:0:0:0:0:0:0" },
+        } }
+        _G.GetInventoryItemLink = function(_, sid) return (sid == 6) and "item:60097:0:0:0:0:0:0" or nil end
+        AP.forgeEquip = { [6] = 2 }
+        AP.forgeEquipEid = { [6] = 60097 }
+        AP:SetSetting("valdrisIncludeBank", true)
+        AP:SetSetting("valdrisIncludeEquipped", true)
+        local sumH = AP:GetValdrisUpgradeSummary(false)
+        assert(sumH.totalEligible == 4 and sumH.bagCount == 2 and sumH.bankCount == 1 and sumH.equipCount == 1,
+            "40.28h3: GetValdrisUpgradeSummary must expose exact bag/bank/equip breakdown! got=" .. tostring(sumH.bagCount) .. "/" .. tostring(sumH.bankCount) .. "/" .. tostring(sumH.equipCount))
+        _G.ATC_NoAttune = oNoAttH
+        vp.ruleByItem, vp.ruleCostByRule, vp.zeroReagents = nil, nil, nil
+
+        -- Cleanup 40.28
+        _G.PRIME_ItemBank = oPib
+        _G.ItemProgressFrame = oIPF
+        _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo = oGCNS, oGCIL, oGCII
+        _G.GetInventoryItemLink, _G.GetItemInfo, _G.CustomAttuneItemStatus = oGIL, oGII, oCAIS
+        _G.SendServerMessage, _G.SendAddonMessage, _G.PickupContainerItem, _G.EquipCursorItem = oSSM, oSAM, oPCI, oECI
+        _G.CustomAttuneAbsorbedSet = oAbsSet
+        AP:SetSetting("valdrisIncludeBank", oIncB)
+        AP:SetSetting("valdrisIncludeEquipped", oIncE)
+        AP:SetSetting("ibEquipFromBags", oEqBags)
+        _G.CursorHasItem = oCHI4028
+        vp.recentUpgradedSlot = nil
+        vp.sessionNoRule = {}
+    end
     ''')
+
+    # 40.29: Global anti-flood whisper pacing (IBEquip, IBSplit, Auction, zoneReqFrame, TalorianTP), WhereItems sync parity, burst event coalescing
+    lua.execute(r'''
+    do
+        local AP = _G.AttuneParser
+        local SS = AP.serverSync
+        local oSAM29, oSSM29 = _G.SendAddonMessage, _G.SendServerMessage
+        local oPWH29, oNoAtt29, oAbsT29, oCAIS29, oPib29 = _G.PRIME_WhereItems, _G.ATC_NoAttune, _G.CustomAttuneAbsorbedTier, _G.CustomAttuneItemStatus, _G.PRIME_ItemBank
+        local sent29 = {}
+        _G.SendAddonMessage = function(p, b)
+            sent29[#sent29 + 1] = { p = p, b = b }
+        end
+        _G.SendServerMessage = function(p, b)
+            sent29[#sent29 + 1] = { p = p, b = b }
+        end
+
+        -- 40.29a: ASMSG_IB_ADD syncs SS.wh.ibg & SS.wh.ib + RequestWhereItemsSync(false) skips duplicate when PRIME_WhereItems is live
+        SS.wh.ib, SS.wh.ibg, SS.wh.loaded, SS.wh.lastReqAt = {}, {}, false, 0
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_ADD", "99101:60123:0:0:0:0:0:1:0:17:100:0:0", "WHISPER", UnitName("player"))
+        assert(SS.wh.ibg[99101] == 60123 and SS.wh.ib[60123] == 1,
+            "40.29a1: ASMSG_IB_ADD must keep SS.wh.ibg and SS.wh.ib synchronized!")
+        SS.wh.loaded = false
+        SS.wh.lastReqAt = 0
+        _G.PRIME_WhereItems = { ib = { [60123] = 1 }, bk = {}, pl = {} }
+        _G._TIME = _G._TIME + 30.0
+        local reqDup = AP:RequestWhereItemsSync(false)
+        assert(reqDup == false and SS.wh.loaded == true,
+            "40.29a2: RequestWhereItemsSync(false) must skip duplicate ACMSG_WH_SYNC when PRIME_WhereItems already has data!")
+        _G.PRIME_WhereItems = nil
+
+        -- 40.29b: Burst coalescing on ASMSG_WV2_WBOSS & ASMSG_MORKEL_SET (10 packets -> 1 UI callback, synchronous data!)
+        local burstFires = 0
+        local cb29 = function(_, tag)
+            if tag == "ASMSG_WV2_WBOSS" or tag == "ASMSG_MORKEL_SET" then burstFires = burstFires + 1 end
+        end
+        AP:RegisterCallback("SERVER_SYNC_UPDATED", cb29)
+        for bi = 1, 6 do
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_WV2_WBOSS", "1\t" .. bi .. "\t0\t" .. (910059 + bi) .. "\t0\t0\t0\tБосс" .. bi, "WHISPER", UnitName("player"))
+        end
+        assert(SS.wb.names[910065] == "Босс6" and burstFires == 0,
+            "40.29b1: ASMSG_WV2_WBOSS must update SS.wb synchronously and coalesce SERVER_SYNC_UPDATED! fires=" .. tostring(burstFires))
+        _G._TIME = _G._TIME + 0.12
+        for _, fr in ipairs(_G._FRAMES or {}) do
+            if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.12) end
+        end
+        assert(burstFires == 1, "40.29b2: Coalesced ASMSG_WV2_WBOSS burst must fire exactly once! got=" .. tostring(burstFires))
+
+        -- 40.29c: IBSplit respects AP._whisperHoldUntil, AP._lastAddonWhispAt, ATC_NoAttune & suffix-exact CustomAttuneAbsorbedTier
+        _G.ATC_NoAttune = function(_, eid) return eid == 60201 end
+        _G.CustomAttuneItemStatus = function(eid, forge, sfx)
+            if eid == 60202 then return (forge == 0), false, 0, true end
+            if eid == 60203 then return true, false, 0, true end
+            return false, false, 0, false
+        end
+        _G.CustomAttuneAbsorbedTier = function(eid, sfx)
+            if eid == 60202 and sfx == 11 then return 0 end -- not T3! must keep 1 copy for forge
+            if eid == 60203 then return 3 end
+            return -1
+        end
+        _G.PRIME_ItemBank = {
+            dspSkill = 300, dspBatch = true, sfxBatch = true,
+            items = {
+                { guid = 99201, entry = 60201, suffix = 0, forge = 0, dsp = 50, flags = 17, link = "item:60201:0:0:0:0:0:0" },
+                { guid = 99202, entry = 60202, suffix = 11, forge = 0, dsp = 50, flags = 17, link = "item:60202:0:0:0:0:0:11" },
+                { guid = 99203, entry = 60203, suffix = 0, forge = 3, dsp = 50, flags = 17, link = "item:60203:0:0:0:0:0:0" },
+            },
+        }
+        local sp29 = AP:GetItemBankSplitPlan(true)
+        assert(sp29.available == true and sp29.totalCount == 1 and sp29.keptForge == 1 and sp29.first.entry == 60203,
+            "40.29c1: IBSplit must ignore ATC_NoAttune (60201), keep non-T3 suffix item (60202:11), and split only T3 (60203)! tot=" .. tostring(sp29.totalCount) .. " kept=" .. tostring(sp29.keptForge))
+        SS.ibSplit.running = true
+        SS.ibSplit.inFlightKind = nil
+        SS.ibSplit.failUntil = {}
+        SS.ibSplit.lastTryAt = 0
+        AP._lastAddonWhispAt = _G._TIME
+        AP._whisperHoldUntil = _G._TIME + 0.80
+        sent29 = {}
+        local okSpHold, rSpHold = AP:RunItemBankSplitStep()
+        assert(okSpHold == false and rSpHold == "whisper_hold" and #sent29 == 0,
+            "40.29c2: RunItemBankSplitStep must respect AP._whisperHoldUntil! got=" .. tostring(rSpHold))
+        AP._whisperHoldUntil = 0
+        local okSpRl, rSpRl = AP:RunItemBankSplitStep()
+        assert(okSpRl == false and rSpRl == "rate_limit" and #sent29 == 0,
+            "40.29c3: RunItemBankSplitStep must respect 0.34s global AP._lastAddonWhispAt gap! got=" .. tostring(rSpRl))
+        SS.ib.dspBatch = true
+        SS.ibSplit.inFlightKind = "split"
+        SS.ibSplit.inFlightCount = 1
+        SS.onIBSplitRes(0, "ok")
+        assert((SS.ibSplit.scheduledAt - _G._TIME) >= 0.33,
+            "40.29c4: onIBSplitRes batch delay must be >=0.34s (above 250ms server anti-flood)! got=" .. tostring(SS.ibSplit.scheduledAt - _G._TIME))
+        AP:StopItemBankSplit()
+
+        -- 40.29d: zoneReqFrame pauses while AP.aucEngine is active (SCANNING)
+        AP:QueueServerRequest("ACMSG_ATC_ZONE", "99999")
+        local prevAucSt = AP.aucEngine.state
+        AP.aucEngine.state = "SCANNING"
+        AP._lastAddonWhispAt = 0
+        AP._whisperHoldUntil = 0
+        sent29 = {}
+        _G._TIME = _G._TIME + 2.0
+        for _, fr in ipairs(_G._FRAMES or {}) do
+            if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.8) end
+        end
+        local zSentDuringAuc = 0
+        for _, s in ipairs(sent29) do if s.p == "ACMSG_ATC_ZONE" and s.b == "99999" then zSentDuringAuc = zSentDuringAuc + 1 end end
+        assert(zSentDuringAuc == 0, "40.29d: zoneReqFrame must pause background queries while Auction engine is active!")
+        AP.aucEngine.state = prevAucSt
+
+        -- Cleanup 40.29
+        _G.PRIME_WhereItems, _G.ATC_NoAttune, _G.CustomAttuneAbsorbedTier, _G.CustomAttuneItemStatus, _G.PRIME_ItemBank = oPWH29, oNoAtt29, oAbsT29, oCAIS29, oPib29
+        _G.SendAddonMessage, _G.SendServerMessage = oSAM29, oSSM29
+        AP._whisperHoldUntil = 0
+    end
+    ''')
+
+    if include_talorian:
+        lua.execute(r'''
+        do
+            local AP = _G.AttuneParser
+            local TTP = _G.TalorianTP
+            local SC = TTP and TTP.serverCtrl
+            if not SC then return end
+            local oSAM29t, oPP29 = _G.SendAddonMessage, _G.PrimePepe
+            local sent29t = {}
+            _G.SendAddonMessage = function(p, b)
+                sent29t[#sent29t + 1] = { p = p, b = b }
+            end
+
+            -- 40.29f1: SendPepeQueued must defer instead of colliding during AP._whisperHoldUntil / recent AP._lastAddonWhispAt
+            _G._TIME = _G._TIME + 10.0
+            AP._lastAddonWhispAt = _G._TIME
+            AP._whisperHoldUntil = _G._TIME + 0.60
+            sent29t = {}
+            SC:SendPepeQueued("perks:4")
+            assert(#sent29t == 0, "40.29f1: SendPepeQueued must queue instead of colliding during AP._whisperHoldUntil! got=" .. tostring(#sent29t))
+            AP._whisperHoldUntil = 0
+            for _ = 1, 2 do
+                _G._TIME = _G._TIME + 0.55
+                for _, fr in ipairs(_G._FRAMES or {}) do
+                    if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.55) end
+                end
+            end
+            local pepeFlushed = false
+            for _, s in ipairs(sent29t) do if s.p == "ACMSG_PEPE" and s.b == "perks:4" then pepeFlushed = true end end
+            assert(pepeFlushed, "40.29f2: Queued Pepe command must flush once global whisper channel clears!")
+
+            -- 40.29f3: RequestAllStates(false) skips redundant ACMSG_PEPE req when PrimePepe global already loaded
+            _G.PrimePepe = { cur = 1, mask = 3, sel = 1, slots = 2 }
+            SC._lastReqAllAt = 0
+            SC.pepe.loaded = false
+            SC.pepe.mask = 0
+            SC.pepe.cur = 0
+            sent29t = {}
+            _G._TIME = _G._TIME + 10.0
+            SC:RequestAllStates(false)
+            for _ = 1, 8 do
+                _G._TIME = _G._TIME + 0.60
+                for _, fr in ipairs(_G._FRAMES or {}) do
+                    if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.60) end
+                end
+            end
+            local pepeReqCnt = 0
+            for _, s in ipairs(sent29t) do if s.p == "ACMSG_PEPE" and s.b == "req" then pepeReqCnt = pepeReqCnt + 1 end end
+            assert(pepeReqCnt == 0 and SC.pepe.loaded == true and SC.pepe.mask == 3,
+                "40.29f3: RequestAllStates(false) must skip redundant ACMSG_PEPE req when PrimePepe global is already populated! cnt=" .. tostring(pepeReqCnt))
+
+            -- 40.29f4: OnUpdate ACMSG_PRIMERET get respects AP._whisperHoldUntil & Valdris busy
+            TTP._comp.retLastReqAt = 0
+            if SC.ret then SC.ret.lastRecvAt = 0 end
+            TTP._comp.retReqPendingAt = _G._TIME
+            AP._whisperHoldUntil = _G._TIME + 0.70
+            sent29t = {}
+            for _, fr in ipairs(_G._FRAMES or {}) do
+                if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.05) end
+            end
+            local retHeld = 0
+            for _, s in ipairs(sent29t) do if s.p == "ACMSG_PRIMERET" and s.b == "get" then retHeld = retHeld + 1 end end
+            assert(retHeld == 0 and TTP._comp.retReqPendingAt > _G._TIME,
+                "40.29f4: TalorianTP ACMSG_PRIMERET get must defer during AP._whisperHoldUntil! sent=" .. tostring(retHeld))
+            AP._whisperHoldUntil = 0
+            _G._TIME = _G._TIME + 1.0
+            for _, fr in ipairs(_G._FRAMES or {}) do
+                if fr._scripts and fr._scripts.OnUpdate and fr:IsShown() then fr._scripts.OnUpdate(fr, 0.10) end
+            end
+            for _, s in ipairs(sent29t) do if s.p == "ACMSG_PRIMERET" and s.b == "get" then retHeld = retHeld + 1 end end
+            assert(retHeld == 1, "40.29f5: Deferred ACMSG_PRIMERET get must fire cleanly after hold expires! sent=" .. tostring(retHeld))
+
+            _G.SendAddonMessage, _G.PrimePepe = oSAM29t, oPP29
+        end
+        ''')
+
+    # 40.30: excludeGreen ("Без зелени") filter across GetZoneAnalysis, Standalone Instance Explorer, TopTab & TalorianAnalysisFrame
+    lua.execute(r'''
+    do
+        local AP = _G.AttuneParser
+        assert(AP.DEFAULT_SETTINGS.excludeGreen == false, "40.30a1: excludeGreen must default to false")
+        local oGII30 = _G.GetItemInfo
+        local oCAN30 = AP.CanHeroAbsorb
+        local prevExclG = AP:GetSetting("excludeGreen")
+        local prevSrvZ = AP.serverZoneItems[4987]
+
+        local testGreenId = 999801 -- simulated green world-trash drop in Ruby Sanctum (q=2)
+        local testEpicId  = 999802 -- simulated epic raid boss drop in Ruby Sanctum (q=4)
+        _G.GetItemInfo = function(q)
+            local id = AP.ExtractItemId(q)
+            if id == testGreenId then
+                return "Наплечники упыря", "|cff1eff00|Hitem:999801:0:0:0:0:0:0:0:80|h[Наплечники упыря]|h|r", 2, 182, 80, "Доспехи", "Кожа", 1, "INVTYPE_SHOULDER", "Interface\\Icons\\INV_Shoulder_01"
+            elseif id == testEpicId then
+                return "Тлеющая чешуя", "|cffa335ee|Hitem:999802:0:0:0:0:0:0:0:80|h[Тлеющая чешуя]|h|r", 4, 271, 80, "Доспехи", "Разное", 1, "INVTYPE_TRINKET", "Interface\\Icons\\INV_Misc_Scale_01"
+            end
+            return oGII30 and oGII30(q) or nil
+        end
+        AP.CanHeroAbsorb = function(self, eid, ...)
+            if eid == testGreenId or eid == testEpicId then return true, true end
+            return oCAN30(self, eid, ...)
+        end
+
+        assert(AP.IsItemGreenQuality(testGreenId) == true, "40.30a2: q=2 item must be detected as green")
+        assert(AP.IsItemGreenQuality(testEpicId) == false, "40.30a3: q=4 item must NOT be detected as green")
+        assert(AP.IsItemGreenQuality(999899) == false, "40.30a4: uncached unknown q=0 item must NOT be prematurely filtered")
+
+        AP.serverZoneItems[4987] = {
+            [testGreenId] = { suffix = 0, modeMask = 15, absorbed = false },
+            [testEpicId]  = { suffix = 0, modeMask = 15, absorbed = false },
+        }
+        AP:SetSetting("excludeGreen", false)
+        AP:InvalidateZoneCache(nil)
+        local zaAll = AP:GetZoneAnalysis(4987, { scope = "hero", excludeHeavyQuests = false })
+        local epBefore = AP._zoneEpoch or 0
+        AP:SetSetting("excludeGreen", true)
+        assert((AP._zoneEpoch or 0) > epBefore, "40.30b1: SetSetting('excludeGreen') must invalidate zoneCache and bump _zoneEpoch!")
+        local zaNoG = AP:GetZoneAnalysis(4987, { scope = "hero", excludeHeavyQuests = false })
+        assert(zaAll and zaNoG and zaNoG.totalPool < zaAll.totalPool,
+            "40.30b2: excludeGreen=true must reduce zone totalPool by hiding green trash items! all=" .. tostring(zaAll and zaAll.totalPool) .. " noG=" .. tostring(zaNoG and zaNoG.totalPool))
+
+        -- 40.30c: Standalone Instance Explorer ("Вещи по инстам") UI button & live item list filter
+        AP:SetSetting("excludeGreen", false)
+        local oTtpOpen30 = _G.TalorianTP_OpenAnalysisForZone
+        _G.TalorianTP_OpenAnalysisForZone = nil
+        AP:OpenInstanceItems(4987, "Рубиновое святилище")
+        _G.TalorianTP_OpenAnalysisForZone = oTtpOpen30
+        local instF = _G.AttuneParserInstanceFrame
+        assert(instF and instF:IsShown() and instF.noGreenBtn, "40.30c1: Standalone Instance Explorer must expose noGreenBtn pill!")
+        local function HasInstItem(id)
+            for _, r in ipairs(instF.itemRows or {}) do
+                if r:IsShown() and r.itemData and r.itemData.id == id then return true end
+            end
+            return false
+        end
+        instF.searchEdit:SetText("Наплечники упыря")
+        instF.searchEdit._scripts.OnTextChanged(instF.searchEdit)
+        AP._RefreshStandaloneInstance()
+        assert(HasInstItem(testGreenId) == true, "40.30c2: Green item must appear when excludeGreen=false!")
+        instF.noGreenBtn._scripts.OnClick(instF.noGreenBtn, "LeftButton")
+        assert(AP:GetSetting("excludeGreen") == true and HasInstItem(testGreenId) == false,
+            "40.30c3: Clicking noGreenBtn must set excludeGreen=true and hide green item immediately!")
+        instF.searchEdit:SetText("Тлеющая чешуя")
+        instF.searchEdit._scripts.OnTextChanged(instF.searchEdit)
+        AP._RefreshStandaloneInstance()
+        assert(HasInstItem(testEpicId) == true, "40.30c4: Epic raid item must stay visible when excludeGreen=true!")
+        instF.searchEdit:SetText("")
+        instF.searchEdit._scripts.OnTextChanged(instF.searchEdit)
+        instF:Hide()
+
+        -- Cleanup 40.30
+        AP:SetSetting("excludeGreen", prevExclG == true)
+        AP.serverZoneItems[4987] = prevSrvZ
+        AP.CanHeroAbsorb = oCAN30
+        _G.GetItemInfo = oGII30
+        AP:InvalidateZoneCache(nil)
+    end
+    ''')
+
+    if include_talorian:
+        lua.execute(r'''
+        do
+            local AP = _G.AttuneParser
+            local TTP = _G.TalorianTP
+            if type(_G.TalorianTP_OpenAnalysisForZone) ~= "function" then return end
+            local oGII30t = _G.GetItemInfo
+            local oCAN30t = AP.CanHeroAbsorb
+            local prevExclGt = AP:GetSetting("excludeGreen")
+            local prevSrvZt = AP.serverZoneItems[4987]
+
+            local gId, eId = 999811, 999812
+            _G.GetItemInfo = function(q)
+                local id = AP.ExtractItemId(q)
+                if id == gId then
+                    return "Палица горгульи", "|cff1eff00|Hitem:999811:0:0:0:0:0:0:0:80|h[Палица горгульи]|h|r", 2, 182, 80, "Оружие", "Дробящее", 1, "INVTYPE_WEAPON", "Interface\\Icons\\INV_Mace_01"
+                elseif id == eId then
+                    return "Обугленная чешуя", "|cffa335ee|Hitem:999812:0:0:0:0:0:0:0:80|h[Обугленная чешуя]|h|r", 4, 271, 80, "Доспехи", "Разное", 1, "INVTYPE_TRINKET", "Interface\\Icons\\INV_Misc_Scale_01"
+                end
+                return oGII30t and oGII30t(q) or nil
+            end
+            AP.CanHeroAbsorb = function(self, eid, ...)
+                if eid == gId or eid == eId then return true, true end
+                return oCAN30t(self, eid, ...)
+            end
+            AP.serverZoneItems[4987] = {
+                [gId] = { suffix = 0, modeMask = 15, absorbed = false },
+                [eId] = { suffix = 0, modeMask = 15, absorbed = false },
+            }
+            AP:SetSetting("excludeGreen", false)
+            AP:InvalidateZoneCache(nil)
+            _G.TalorianTP_OpenAnalysisForZone(4987, "Рубиновое святилище")
+            local af = _G.TalorianAnalysisFrame
+            assert(af and af:IsShown() and af.noGreenBtn, "40.30d1: TalorianAnalysisFrame must expose noGreenBtn pill!")
+            af.noGreenBtn._scripts.OnClick(af.noGreenBtn, "LeftButton")
+            assert(AP:GetSetting("excludeGreen") == true, "40.30d2: Clicking TalorianAnalysisFrame noGreenBtn must set AP excludeGreen=true!")
+            af:Hide()
+
+            AP:SetSetting("excludeGreen", prevExclGt == true)
+            AP.serverZoneItems[4987] = prevSrvZt
+            AP.CanHeroAbsorb = oCAN30t
+            _G.GetItemInfo = oGII30t
+            AP:InvalidateZoneCache(nil)
+        end
+        ''')
+
+    # 40.31a: Rebuilt 12.12.2026 AttuneParser_Data.lua & Data2.lua sanity (runs in both integrated & standalone)
+    d1_txt = open(os.path.join(AP_ROOT, "AttuneParser_Data.lua"), encoding="utf-8").read()
+    d2_txt = open(os.path.join(AP_ROOT, "AttuneParser_Data2.lua"), encoding="utf-8").read()
+    m_bi = re.search(r"items=(\d+),\s*wdbKnown=(\d+),\s*named=(\d+),\s*clsKnown=(\d+)", d1_txt)
+    assert m_bi, "40.31a1: AttuneParser_Data.lua BuildInfo must include items, wdbKnown, named, clsKnown!"
+    bi_items, bi_wdb, bi_named, bi_cls = (int(m_bi.group(i)) for i in range(1, 5))
+    assert bi_items >= 20000 and bi_wdb >= 9000 and bi_named >= 20000 and bi_cls >= 3000, (
+        f"40.31a2: Data.lua coverage regression! items={bi_items} wdb={bi_wdb} named={bi_named} cls={bi_cls}"
+    )
+    assert "T[744]=" not in d1_txt and "T[44731]=" not in d1_txt, "40.31a3: ATC_BL1209 / 44731 must be excluded from Data.lua!"
+    assert 'T[40419]="4|1|3|4|213|80|0|0|0|4395|128|' in d1_txt, "40.31a4: Class-locked item 40419 must have allowCls=128!"
+    assert 'Z[3842]={name="Крепость Бурь: Око"' in d1_txt and 'Z[65101]={name="Поиск подземелий"' in d1_txt, (
+        "40.31a5: Zone 3842 and virtual zone 65101 must have proper Russian names!"
+    )
+    assert not re.search(r'Z\[\d+\]=\{name="Zone ', d1_txt), "40.31a6: Zero unnamed 'Zone N' entries allowed in Data.lua!"
+    assert not re.search(r'S\[\d+\]="(?:[^"]*;)?9:', d2_txt), "40.31a7: st=9 overflow markers must be stripped from Data2.lua!"
+
+    # 40.31b/c/d: Stats S8/H3 fix, 12.12 protocol/virtual zone guards, EJ excludeGreen + Trade tier sig
+    lua.execute(r'''
+    do
+        local AP = _G.AttuneParser
+
+        -- 40.31b: MapSlotEnchantSummaryToBucket S8 SpellPower & H3 DamageTaken must NOT corrupt dmgPct
+        local oSE31 = _G.Custom_SlotEnchant
+        _G.Custom_SlotEnchant = {
+            SUM_ORDER = { "S1", "S7", "S8", "S9", "S10", "S11", "H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "RUN" },
+            SUM_LABEL = {
+                S1 = "Strength", S7 = "Attack Power", S8 = "Spell Power", S9 = "Health", S10 = "Mana", S11 = "Armor",
+                H1 = "All Damage", H2 = "Critical Damage", H3 = "Получаемый урон", H4 = "Вампиризм",
+                H5 = "Угроза", H6 = "Блокирование", H7 = "Attack Speed", H8 = "Spell Speed", RUN = "Run Speed",
+            },
+            SummaryTotals = function()
+                return { S1 = 5, S7 = 7, S8 = 12, S9 = 8, S10 = 9, S11 = 6, H1 = 10, H2 = 15, H3 = -5, H4 = 3, H5 = 20, H6 = 11, H7 = 4, H8 = 2, RUN = 8 }
+            end,
+            MyMap = {}, MyLevel = {}, Info = {}, SLOT_NAME = {},
+        }
+        local d31 = AP:CollectHeroStatsBreakdown({ diff = 0 })
+        local sm = d31.slotEnchants and d31.slotEnchants.mods or {}
+        assert(math.abs((sm.spPct or 0) - 12) < 0.01, "40.31b1: SlotEnchant S8 must map to spPct=12 (even on enUS labels)! got=" .. tostring(sm.spPct))
+        assert(math.abs((sm.dmgPct or 0) - 10) < 0.01, "40.31b2: SlotEnchant H3 (-5% dmg taken) must NOT subtract from outgoing dmgPct (must stay 10)! got=" .. tostring(sm.dmgPct))
+        assert(math.abs((d31.sim.dmgMultSlot or 0) - 1.10) < 0.001, "40.31b3: sim.dmgMultSlot must equal 1.10! got=" .. tostring(d31.sim.dmgMultSlot))
+        assert(math.abs((sm.hpPct or 0) - 8) < 0.01 and math.abs((sm.armorPct or 0) - 6) < 0.01 and math.abs((sm.hastePct or 0) - 6) < 0.01 and math.abs((sm.critDmgPct or 0) - 15) < 0.01,
+            "40.31b4: SlotEnchant S9/S11/H2/H7+H8 must map cleanly! hp=" .. tostring(sm.hpPct) .. " arm=" .. tostring(sm.armorPct) .. " haste=" .. tostring(sm.hastePct))
+        _G.Custom_SlotEnchant = oSE31
+
+        -- 40.31c: SOURCE_TYPES[10], ASMSG_ATC_ZONES/ZONE 999999 & 876 guards, AAS st=9 skip + AAZ fallback
+        assert(AP.SOURCE_TYPES and AP.SOURCE_TYPES[10] == "Награда поиска подземелий",
+            "40.31c1: AP.SOURCE_TYPES[10] must be 'Награда поиска подземелий'!")
+        local prevSZ, prevSAZ, prevSZI = AP.serverZones, AP.serverAllZones, AP.serverZoneItems
+        AP.serverZones = {}
+        AP.serverAllZones = nil
+        AP.serverZoneItems = {}
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATC_ZONES", "1\t999999:500:18000:Все зоны;876:1:1:Остров ГМ;4812:5:100:Цитадель Ледяной Короны", "WHISPER", UnitName("player"))
+        assert(AP.serverZones[999999] == nil and AP.serverZones[876] == nil,
+            "40.31c2: ASMSG_ATC_ZONES must NOT store 999999 or 876 in AP.serverZones!")
+        assert(AP.serverAllZones and AP.serverAllZones.total == 18000 and AP.serverAllZones.remain == 500,
+            "40.31c3: ASMSG_ATC_ZONES must store 999999 separately in AP.serverAllZones!")
+        assert(AP.serverZones[4812] and AP.serverZones[4812].total == 100,
+            "40.31c4: ASMSG_ATC_ZONES must still store normal zones like 4812!")
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATC_ZONE", "999999\t1\t50459:0:4:28:1:0:0", "WHISPER", UnitName("player"))
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATC_ZONE", "876\t1\t50459:0:4:28:1:0:0", "WHISPER", UnitName("player"))
+        assert(AP.serverZoneItems[999999] == nil and AP.serverZoneItems[876] == nil,
+            "40.31c5: ASMSG_ATC_ZONE must ignore 999999 and 876!")
+        AP.serverZones, AP.serverAllZones, AP.serverZoneItems = prevSZ, prevSAZ, prevSZI
+
+        local oAAS, oAAZ = _G.AAS, _G.AAZ
+        local testEid = 999831
+        _G.AAS = { [testEid] = "10:52003:65101:0:1:5000;9:0:0:0:17:0" }
+        _G.AAZ = { [65101] = "Поиск подземелий" }
+        AP._mem.sourceCache[testEid] = nil
+        local srcM = AP:GetItemSources(testEid)
+        assert(srcM and srcM.list and #srcM.list == 1 and srcM.list[1].st == 10 and srcM.list[1].zoneName == "Поиск подземелий",
+            "40.31c6: GetItemSources AAS fallback must skip st=9 and resolve AAZ zoneName! cnt=" .. tostring(srcM and srcM.list and #srcM.list) .. " zn=" .. tostring(srcM and srcM.list and srcM.list[1] and srcM.list[1].zoneName))
+        AP._mem.sourceCache[testEid] = nil
+        _G.AAS, _G.AAZ = oAAS, oAAZ
+
+        -- 40.31d: EJ overlay excludeGreen live refresh + Trade alert instanceTier change signature
+        local oRefEJ = AP.RefreshEJOverlay
+        local ejCalls = 0
+        AP.RefreshEJOverlay = function(self, ...)
+            ejCalls = ejCalls + 1
+            return oRefEJ(self, ...)
+        end
+        local prevExcl31 = AP:GetSetting("excludeGreen")
+        AP:SetSetting("excludeGreen", not (prevExcl31 == true))
+        assert(ejCalls >= 1, "40.31d1: Toggling excludeGreen must trigger RefreshEJOverlay!")
+        AP:SetSetting("excludeGreen", prevExcl31 == true)
+        AP.RefreshEJOverlay = oRefEJ
+
+        local oTradeF = _G.TradeFrame
+        local oGetTr = AP.GetInspectTradeCandidates
+        local oChat = AP.Chat
+        local trAlerts = {}
+        local curTier = 1
+        _G.TradeFrame = CreateFrame("Frame", "TradeFrame")
+        _G.TradeFrame:Show()
+        AP.GetInspectTradeCandidates = function(_, ctx)
+            if ctx == "TRADE" then
+                return { { itemId = 999832, sfx = 0, instanceTier = curTier, quality = 4, name = "ТестМеч", canGainNow = true, gainNowPct = 20, gainNowStats = 50 } }
+            end
+            return {}
+        end
+        AP.Chat = function(msg)
+            if tostring(msg or ""):find("Обмен", 1, true) then
+                trAlerts[#trAlerts + 1] = msg
+            end
+        end
+        _G._FireEvent("TRADE_CLOSED")
+        AP:Fire("FORGE_VIEW_UPDATED", "TRADE")
+        -- Same item & tier must deduplicate
+        AP:Fire("FORGE_VIEW_UPDATED", "TRADE")
+        -- Partner swaps to tier 2 of same itemId (same gainNowStats) -> must re-alert!
+        curTier = 2
+        AP:Fire("FORGE_VIEW_UPDATED", "TRADE")
+        assert(#trAlerts == 2, "40.31d2: Trade alert must deduplicate same tier and re-alert when instanceTier changes (1 -> 2)! got=" .. tostring(#trAlerts))
+        _G._FireEvent("TRADE_CLOSED")
+        _G.TradeFrame = oTradeF
+        AP.GetInspectTradeCandidates = oGetTr
+        AP.Chat = oChat
+
+        -- 40.32: ATREW_1129 Updated Milestones (ATM + Titanic + Zone Closure Rewards + Weekly Frost Cap + Milestones UI)
+        do
+            local prevMS = AP.serverMilestones
+            local prevATZ = AP.serverAtz
+            local prevNatATZ = _G.AttuneAtz
+            local prevGCount = _G.CustomAttuneAbsorbedCount
+            local prevSSM = _G.SendServerMessage
+            local sentAtz = {}
+            _G.SendServerMessage = function(p, b)
+                sentAtz[#sentAtz + 1] = { p = p, b = b }
+                if prevSSM then return prevSSM(p, b) end
+            end
+            _G.CustomAttuneAbsorbedCount = 1200
+            _G.AttuneAtz = nil
+            AP.serverMilestones = { loaded = false, count = 0, accCount = 0, list = {}, claimable = 0 }
+            AP.serverAtz = { loaded = false, on = false, week = 0, cap = 0, titan = 0, tit = {}, byId = {}, lastReqAt = 0 }
+
+            -- 40.32a: Parse ATM + ATZ_HEAD + ATZ_TIT + ATZ_LIST
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATM_LIST", "1200\t1\t10:1000:1:2:1:0:0:0;11:1500:0:0:0:1:0:1", "WHISPER", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATZ_HEAD", "1\t80\t100\t180", "WHISPER", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATZ_TIT", "1\t1:150:1:0:0:0:1:1;2:250:0:0:0:0:2:1", "WHISPER", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATZ_LIST", "1\t4812:120:0:0:2:15:30:1:3:1:1;4987:40:0:10:2:10:25:0:3:1:0", "WHISPER", UnitName("player"))
+
+            local ms32 = AP:GetMilestonesSummary()
+            assert(ms32.loaded == true and ms32.atzLoaded == true and ms32.atzOn == true,
+                "40.32a1: Milestones summary must report loaded + atzOn!")
+            assert(ms32.done == 1200 and ms32.titanDone == 180 and ms32.atzWeek == 80 and ms32.atzCap == 100 and ms32.atzLeft == 20,
+                "40.32a2: ATZ head stats mismatch! titan=" .. tostring(ms32.titanDone) .. " wk=" .. tostring(ms32.atzWeek) .. "/" .. tostring(ms32.atzCap))
+            assert(ms32.claimableMs == 1 and ms32.claimableTit == 1 and ms32.claimableZone == 2 and ms32.capBlockedZone == 1 and ms32.claimable == 4,
+                "40.32a3: Claimable breakdown mismatch! ms=" .. tostring(ms32.claimableMs) .. " tit=" .. tostring(ms32.claimableTit) .. " zn=" .. tostring(ms32.claimableZone) .. " blk=" .. tostring(ms32.capBlockedZone))
+            assert(ms32.nextNeed == 1500 and ms32.nextRemain == 300 and ms32.nextTitNeed == 250 and ms32.nextTitRemain == 70,
+                "40.32a4: Next milestone & Titanic milestone remaining mismatch!")
+
+            local zr4812 = AP:GetZoneAtzReward(4812)
+            assert(zr4812 and zr4812.claimableN == true and zr4812.overCapN == false and zr4812.claimableT == true and zr4812.overCapT == true and zr4812.closedT == true,
+                "40.32a5: GetZoneAtzReward(4812) must reflect normal claimable & Titanic over-cap!")
+
+            -- 40.32b: ClaimAllMilestones respects weekly Frost Emblem cap (left=20: packs 15 frost + ATM 10 + TIT 1 = 3, skips 10 frost & 30 frost!)
+            local qCnt = AP:ClaimAllMilestones()
+            assert(qCnt == 3, "40.32b1: ClaimAllMilestones must pack 3 rewards fitting weekly cap (15 frost + ATM + TIT, skip 10 & 30 frost)! got=" .. tostring(qCnt))
+            assert(AP:GetPendingClaimCount() >= 3, "40.32b2: Pending claim queue must hold >= 3 claims!")
+
+            -- Simulate server ASMSG_ATZ_RESULT for 4812 normal (15 frost) and Titanic milestone #1
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATZ_RESULT", "0\t1\t4812\t15\t", "WHISPER", UnitName("player"))
+            local msAfter1 = AP:GetMilestonesSummary()
+            assert(msAfter1.atzWeek == 95 and msAfter1.atzLeft == 5 and msAfter1.claimableZone == 0 and msAfter1.capBlockedZone == 2,
+                "40.32b3: After claiming 15 frost (week=95/100), remaining 10-frost zone must flip to capBlockedZone=2! wk=" .. tostring(msAfter1.atzWeek) .. " blk=" .. tostring(msAfter1.capBlockedZone))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATZ_RESULT", "0\t3\t1\t0\tmail", "WHISPER", UnitName("player"))
+            local msAfter2 = AP:GetMilestonesSummary()
+            assert(msAfter2.claimableTit == 0 and msAfter2.gotTit == 1,
+                "40.32b4: ASMSG_ATZ_RESULT kind=3 must mark Titanic milestone claimed!")
+
+            -- 40.32d: Milestones UI drawer opens, renders all categories, switches filter pills without errors
+            AP:OpenMilestonesFrame("all")
+            local mf = _G.AttuneParserMilestonesFrame
+            assert(mf and mf:IsShown() and mf.rows and mf.filterBtns and mf.filterBtns.zones,
+                "40.32d1: AttuneParserMilestonesFrame must open cleanly with rows and filter pills!")
+            assert(mf.rows[1]:IsShown() and (mf.sum1:GetText() or ""):find("180", 1, true),
+                "40.32d2: Milestones frame must render rows and Titanic count 180 in summary strip!")
+            mf.filterBtns.zones._scripts.OnClick(mf.filterBtns.zones, "LeftButton")
+            assert(mf.rows[1]:IsShown(), "40.32d3: Zones filter pill must show closed zone reward rows!")
+            mf:Hide()
+
+            -- 40.32c: Zero-packet hydration from native _G.AttuneAtz
+            AP.serverAtz = { loaded = false, on = false, week = 0, cap = 0, titan = 0, tit = {}, byId = {}, lastReqAt = 0 }
+            _G.AttuneAtz = { loaded = true, on = true, week = 40, cap = 150, titan = 300, tit = {}, byId = {} }
+            local beforeS = #sentAtz
+            local msHyd = AP:GetMilestonesSummary()
+            assert(msHyd.atzLoaded == true and msHyd.atzWeek == 40 and msHyd.atzCap == 150 and msHyd.titanDone == 300 and #sentAtz == beforeS,
+                "40.32c1: GetMilestonesSummary must hydrate passively from _G.AttuneAtz with 0 packets!")
+
+            -- Restore clean state
+            _G.SendServerMessage = prevSSM
+            _G.CustomAttuneAbsorbedCount = prevGCount
+            _G.AttuneAtz = prevNatATZ
+            AP.serverMilestones = prevMS
+            AP.serverAtz = prevATZ
+        end
+
+        -- 40.33: Valdris BoE EQUIP_BIND_CONFIRM re-equip, equipConfirmAt anti-hang timeout, UI_ERROR_MESSAGE fast-fail & EquipItemByName fallback
+        do
+            local vp = AP.serverSync.valdris
+            local oIPF33 = _G.ItemProgressFrame
+            local oGCNS33, oGCIL33, oGCII33 = _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo
+            local oGIL33, oGII33, oCAIS33 = _G.GetInventoryItemLink, _G.GetItemInfo, _G.CustomAttuneItemStatus
+            local oPCI33, oECI33, oPII33, oAECI33 = _G.PickupContainerItem, _G.EquipCursorItem, _G.PickupInventoryItem, _G.AutoEquipCursorItem
+            local oCHI33, oCC33, oEPI33, oEIBN33 = _G.CursorHasItem, _G.ClearCursor, _G.EquipPendingItem, _G.EquipItemByName
+            local oSPD33, oSP1_33, oSP1B1_33, oSPH33 = _G.StaticPopupDialogs, _G.StaticPopup1, _G.StaticPopup1Button1, _G.StaticPopup_Hide
+            local oChat33 = AP.Chat
+            local oIncEq33 = AP:GetSetting("valdrisIncludeEquipped")
+
+            local chat33 = {}
+            AP.Chat = function(m) chat33[#chat33 + 1] = tostring(m or "") end
+            _G.ItemProgressFrame = { IsShown = function() return true end }
+            AP:SetSetting("valdrisIncludeEquipped", false)
+
+            -- 40.33a: Recreated BoE gloves (36374) trigger EQUIP_BIND StaticPopup while CursorHasItem()==true -> confirmed on try #1!
+            local bagLk = { [0] = { [1] = "item:36374:0:0:0:0:0:-36:0:80" } }
+            local invLk = {}
+            local cursorItem = nil
+            local popupShown = false
+            local popupData = nil
+            local pendingEquipCalls = 0
+            _G.GetContainerNumSlots = function(b) return (b == 0) and 4 or 0 end
+            _G.GetContainerItemLink = function(b, s) return bagLk[b] and bagLk[b][s] or nil end
+            _G.GetContainerItemInfo = function() return nil, 1, false end
+            _G.GetInventoryItemLink = function(_, sl) return invLk[sl] end
+            _G.GetItemInfo = function(arg)
+                local s = tostring(arg or "")
+                if s:find("36374", 1, true) then return "Рукавицы кракена", "item:36374:0:0:0:0:0:-36:0:80", 2, 178, 77, "Доспехи", "Кольчуга", 1, "INVTYPE_HAND", "tex" end
+                if s:find("36413", 1, true) then return "Накидка из крашеной тафты", "item:36413:0:0:0:0:0:-20:0:80", 2, 170, 77, "Доспехи", "Ткань", 1, "INVTYPE_CLOAK", "tex" end
+                return nil
+            end
+            _G.CustomAttuneItemStatus = function() return true, false, 100, true end
+            _G.CursorHasItem = function() return cursorItem ~= nil end
+            _G.ClearCursor = function() cursorItem = nil; popupShown = false end
+            _G.PickupContainerItem = function(b, s)
+                if bagLk[b] and bagLk[b][s] then cursorItem = { b = b, s = s, lk = bagLk[b][s] } end
+            end
+            _G.PickupInventoryItem = function() end
+            _G.AutoEquipCursorItem = function() end
+            _G.StaticPopupDialogs = { EQUIP_BIND = {}, AUTOEQUIP_BIND = {} }
+            _G.StaticPopup_Hide = function() popupShown = false end
+            _G.EquipPendingItem = function(sl)
+                pendingEquipCalls = pendingEquipCalls + 1
+                if cursorItem and sl then
+                    invLk[sl] = cursorItem.lk
+                    bagLk[cursorItem.b][cursorItem.s] = nil
+                    cursorItem = nil
+                end
+                popupShown = false
+            end
+            _G.StaticPopup1 = { which = "EQUIP_BIND", data = 10, IsShown = function() return popupShown end, Hide = function() popupShown = false end }
+            _G.StaticPopup1Button1 = { Click = function() _G.EquipPendingItem(popupData or 10) end }
+            _G.EquipCursorItem = function(sl)
+                if cursorItem then
+                    -- Simulate WoW 3.3.5a BoE behavior: opens EQUIP_BIND popup while CursorHasItem() stays true!
+                    popupShown = true
+                    popupData = sl
+                    _G.StaticPopup1.data = sl
+                    _G._FireEvent("EQUIP_BIND_CONFIRM", sl)
+                end
+            end
+
+            vp.running = true
+            vp.skip = {}
+            vp.skipItem = {}
+            vp.skipItemAny = {}
+            vp.blockedByTier = {}
+            vp.inFlightQuery = nil
+            vp.inFlightDo = { key = "0:1:item:36374:0:0:0:0:0:-36:0:80:2", bag = 0, slot = 1, guid = 9001, entry = 36374, sfx = -36, from = 2, to = 3, link = bagLk[0][1], at = _G._TIME }
+            vp.activeEquippedRestore = { invSlot = 10, entry = 36374, sfx = -36, bag = 0, slot = 1 }
+            vp.lastRestoreTryAt = 0
+            AP.forgeBag = { [0] = { [1] = 2 } }
+            AP.forgeBagEid = { [0] = { [1] = 36374 } }
+
+            -- Fire ASMSG_IPROG_RESULT 2 -> 3
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "0:0:1:36374:2:3:9002\tOK", "WHISPER", UnitName("player"))
+            assert(vp.activeEquippedRestore and vp.activeEquippedRestore.readyAt and vp.activeEquippedRestore.readyAt > _G._TIME,
+                "40.33a1: ASMSG_IPROG_RESULT must set readyAt settle delay on activeEquippedRestore!")
+            -- Immediate step waits settle; advancing 0.15s restores BoE 36374 via StaticPopup1Button1:Click() on try #1!
+            _G._TIME = _G._TIME + 0.15
+            AP:RunValdrisStep()
+            assert(invLk[10] == "item:36374:0:0:0:0:0:-36:0:80" and vp.activeEquippedRestore == nil and pendingEquipCalls == 1,
+                "40.33a2: BoE 36374 must confirm EQUIP_BIND and re-equip cleanly into slot 10 on try #1! inv=" .. tostring(invLk[10]) .. " calls=" .. tostring(pendingEquipCalls))
+            for _, m in ipairs(chat33) do
+                assert(not m:find("Не удалось надеть обратно", 1, true), "40.33a3: Must NOT emit re-equip failure message for BoE 36374! got=" .. m)
+            end
+
+            -- 40.33b: Recreated BoE cloak (36413) with EQUIP_BIND_CONFIRM but NO StaticPopup shown (custom UI) -> direct EquipPendingItem(15) fallback!
+            bagLk = { [0] = { [2] = "item:36413:0:0:0:0:0:-20:0:80" } }
+            invLk = {}
+            cursorItem = nil
+            popupShown = false
+            pendingEquipCalls = 0
+            _G.StaticPopupDialogs = nil
+            _G.EquipCursorItem = function(sl)
+                if cursorItem then
+                    _G._FireEvent("EQUIP_BIND_CONFIRM", sl)
+                end
+            end
+            vp.running = true
+            vp.activeEquippedRestore = { invSlot = 15, entry = 36413, sfx = -20, bag = 0, slot = 2, knownForge = 3 }
+            vp.lastRestoreTryAt = 0
+            AP.forgeBag = { [0] = { [2] = 3 } }
+            AP.forgeBagEid = { [0] = { [2] = 36413 } }
+            AP:RunValdrisStep()
+            assert(invLk[15] == "item:36413:0:0:0:0:0:-20:0:80" and vp.activeEquippedRestore == nil and pendingEquipCalls == 1,
+                "40.33b: BoE 36413 without StaticPopup must confirm directly via EquipPendingItem(15)! inv=" .. tostring(invLk[15]) .. " calls=" .. tostring(pendingEquipCalls))
+
+            -- 40.33c1: Anti-hang timeout when EquipCursorItem clears cursor without filling invSlot (must NOT loop forever!)
+            bagLk = { [0] = { [1] = "item:36374:0:0:0:0:0:-36:0:80" } }
+            invLk = {}
+            cursorItem = nil
+            chat33 = {}
+            _G.EquipCursorItem = function() cursorItem = nil end
+            vp.running = true
+            vp.activeEquippedRestore = { invSlot = 10, entry = 36374, sfx = -36, bag = 0, slot = 1, knownForge = 3 }
+            vp.lastRestoreTryAt = 0
+            for _ = 1, 15 do
+                AP:RunValdrisStep()
+                if not vp.activeEquippedRestore then break end
+                _G._TIME = _G._TIME + 0.50
+            end
+            assert(vp.activeEquippedRestore == nil, "40.33c1: equipConfirmAt loop must time out cleanly instead of hanging forever!")
+            local sawFail33c = false
+            for _, m in ipairs(chat33) do
+                if m:find("Не удалось надеть обратно 36374", 1, true) then sawFail33c = true end
+            end
+            assert(sawFail33c, "40.33c2: Timed-out restore must report failure message cleanly!")
+
+            -- 40.33c3: UI_ERROR_MESSAGE proficiency error during restore fails fast on try #1 with exact reason
+            bagLk = { [0] = { [1] = "item:36374:0:0:0:0:0:-36:0:80" } }
+            invLk = {}
+            cursorItem = nil
+            chat33 = {}
+            _G.EquipCursorItem = function()
+                _G._FireEvent("UI_ERROR_MESSAGE", "Вы никогда не сможете использовать этот предмет.")
+            end
+            vp.running = true
+            vp.activeEquippedRestore = { invSlot = 10, entry = 36374, sfx = -36, bag = 0, slot = 1, knownForge = 3 }
+            vp.lastRestoreTryAt = 0
+            AP:RunValdrisStep()
+            assert(vp.activeEquippedRestore == nil and chat33[1] and chat33[1]:find("никогда не сможете", 1, true),
+                "40.33c3: Fatal UI_ERROR_MESSAGE during restore must fail fast on try #1 with exact WoW error! got=" .. tostring(chat33[1]))
+
+            -- 40.33d: EquipItemByName fallback succeeds on retry #2 when cursor equip APIs leave cursor full (matchCount==1)
+            bagLk = { [0] = { [1] = "item:36374:0:0:0:0:0:-36:0:80" } }
+            invLk = {}
+            cursorItem = nil
+            local byNameCalls = 0
+            _G.EquipCursorItem = function() end
+            _G.EquipItemByName = function(lk, sl)
+                byNameCalls = byNameCalls + 1
+                invLk[sl] = lk
+                bagLk[0][1] = nil
+            end
+            vp.running = true
+            vp.activeEquippedRestore = { invSlot = 10, entry = 36374, sfx = -36, bag = 0, slot = 1, knownForge = 3 }
+            vp.lastRestoreTryAt = 0
+            AP:RunValdrisStep() -- try #1 leaves cursor full, clears cursor
+            _G._TIME = _G._TIME + 0.30
+            AP:RunValdrisStep() -- try #2 triggers EquipItemByName fallback -> succeeds!
+            assert(invLk[10] == "item:36374:0:0:0:0:0:-36:0:80" and vp.activeEquippedRestore == nil and byNameCalls == 1,
+                "40.33d: EquipItemByName fallback must recover on retry #2 when matchCount==1! inv=" .. tostring(invLk[10]) .. " calls=" .. tostring(byNameCalls))
+
+            -- Restore all mocks cleanly
+            vp.running = false
+            vp.pending = false
+            vp.activeEquippedRestore = nil
+            vp.lastRestoreTryAt = 0
+            vp._pendingBindSlot = nil
+            vp._restoringEquip = false
+            AP.forgeBag = {}
+            AP.forgeBagEid = {}
+            AP:SetSetting("valdrisIncludeEquipped", oIncEq33)
+            AP.Chat = oChat33
+            _G.ItemProgressFrame = oIPF33
+            _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo = oGCNS33, oGCIL33, oGCII33
+            _G.GetInventoryItemLink, _G.GetItemInfo, _G.CustomAttuneItemStatus = oGIL33, oGII33, oCAIS33
+            _G.PickupContainerItem, _G.EquipCursorItem, _G.PickupInventoryItem, _G.AutoEquipCursorItem = oPCI33, oECI33, oPII33, oAECI33
+            _G.CursorHasItem, _G.ClearCursor, _G.EquipPendingItem, _G.EquipItemByName = oCHI33, oCC33, oEPI33, oEIBN33
+            _G.StaticPopupDialogs, _G.StaticPopup1, _G.StaticPopup1Button1, _G.StaticPopup_Hide = oSPD33, oSP1_33, oSP1B1_33, oSPH33
+        end
+
+        -- 40.34: Zero-spam /reload regression (passive login sync, AttuneAtlasDB hydration, cache-only auto scan, TTP passive login)
+        do
+            local oSSM34, oSAM34 = _G.SendServerMessage, _G.SendAddonMessage
+            local oAtlasDB34, oRealmOK34 = _G.AttuneAtlasDB, _G.AttuneAtlasRealmOK
+            local oPara34, oWH34 = _G.ParagonCore, _G.PRIME_WhereItems
+            local oSD34 = _G.serverData
+            local prevFM, prevAL, prevZL, prevZLv, prevSLv, prevSum, prevZones =
+                AP.forgeMapLoaded, AP.serverAttuneLoaded, AP.serverZonesLoaded, AP.serverZonesLive, AP.serverSummaryLive, AP.serverSummary, AP.serverZones
+            local prevAtz34, prevMs34 = AP.serverAtz, AP.serverMilestones
+            local prevATCStats = _G.ATC_StatsLoaded
+
+            -- Drain any existing queued requests first
+            for _ = 1, 20 do _G._TickAll(0.60) end
+            local sent34 = {}
+            _G.SendServerMessage = function(p, b) sent34[#sent34 + 1] = tostring(p or "") end
+            _G.SendAddonMessage = function(p, b) sent34[#sent34 + 1] = tostring(p or "") end
+
+            -- 40.34a: Passive login sync hydrates AttuneAtlasDB and sends ZERO packets when native client already synced
+            _G.AttuneAtlasRealmOK = true
+            _G.ATC_StatsLoaded = true
+            _G.ParagonCore = { hasData = true, RequestData = function() sent34[#sent34 + 1] = "PARAGON" end }
+            _G.serverData = { level = 455, expMax = 1000 }
+            _G.PRIME_WhereItems = { ib = { [50459] = 1 } }
+            AP.forgeMapLoaded = true
+            AP.serverAttuneLoaded = true
+            AP.serverZonesLoaded = false
+            AP.serverZonesLive = nil
+            AP.serverSummaryLive = nil
+            AP.serverSummary = nil
+            AP.serverZones = {}
+            AP.serverSync.wh.loaded = false
+            AP.serverSync.wb.loaded = false
+            AP.serverMilestones = { loaded = false, count = 0, accCount = 0, list = {}, claimable = 0 }
+            AP.serverAtz = { loaded = false, on = false, week = 0, cap = 0, titan = 0, tit = {}, byId = {}, lastReqAt = 0 }
+            local rn34 = (type(GetRealmName) == "function" and GetRealmName()) or ""
+            local pn34 = (type(UnitName) == "function" and UnitName("player")) or ""
+            _G.AttuneAtlasDB = {
+                zones = { { id = 4812, remain = 12, total = 180, name = "Цитадель Ледяной Короны" } },
+                sum = { [rn34 .. "-" .. pn34] = { 1200, 15000, 1400, 900, 1 } },
+            }
+
+            AP:RequestServerSync(false, { login = true })
+            for _ = 1, 20 do _G._TickAll(0.60) end
+            assert(#sent34 == 0, "40.34a1: Passive login sync must send 0 packets when native client already synced! got=" .. table.concat(sent34, ","))
+            assert(AP.serverZonesLoaded and AP.serverZones[4812] and AP.serverZones[4812].total == 180,
+                "40.34a2: Passive login sync must hydrate AP.serverZones from AttuneAtlasDB with 0 packets!")
+            assert(AP.serverSummary and AP.serverSummary.doneBase == 1200 and AP.serverSummary.acc == 1400,
+                "40.34a3: Passive login sync must hydrate AP.serverSummary from AttuneAtlasDB with 0 packets!")
+
+            -- 40.34b: StartBackgroundScan(true) autoMode must NEVER call SetHyperlink for uncached items (0 WDB server queries!)
+            local tip34 = _G.AttuneParserScanTip
+            local oSetHL34 = tip34 and tip34.SetHyperlink
+            local oGII34 = _G.GetItemInfo
+            local oWarmVer = AttuneParserDB and AttuneParserDB.warmDoneVer
+            local hlCalls34 = 0
+            if tip34 then
+                tip34.SetHyperlink = function(self, lk)
+                    hlCalls34 = hlCalls34 + 1
+                    if oSetHL34 then return oSetHL34(self, lk) end
+                end
+            end
+            _G.GetItemInfo = function() return nil end
+            if AttuneParserDB then AttuneParserDB.warmDoneVer = nil end
+            AP:StartBackgroundScan(true)
+            for _ = 1, 6 do _G._TickAll(0.35) end
+            AP:StopBackgroundScan()
+            assert(hlCalls34 == 0, "40.34b: StartBackgroundScan(true) autoMode must NOT fire SetHyperlink WDB queries for uncached items! got=" .. tostring(hlCalls34))
+            if tip34 then tip34.SetHyperlink = oSetHL34 end
+            _G.GetItemInfo = oGII34
+            if AttuneParserDB then AttuneParserDB.warmDoneVer = oWarmVer end
+
+            -- 40.34c: Explicit non-forced RequestServerSync(false) with AttuneAtlasRealmOK skips duplicate ATM/ATZ while fetching ATC_SUMMARY + ATC_ZONES
+            sent34 = {}
+            _G._TIME = _G._TIME + 20
+            AP:RequestServerSync(false)
+            for _ = 1, 10 do _G._TickAll(0.60) end
+            local sawSum34, sawZones34, sawAtz34, sawAtm34 = false, false, false, false
+            for _, p in ipairs(sent34) do
+                if p == "ACMSG_ATC_SUMMARY" then sawSum34 = true
+                elseif p == "ACMSG_ATC_ZONES" then sawZones34 = true
+                elseif p == "ACMSG_ATZ_LIST" then sawAtz34 = true
+                elseif p == "ACMSG_ATM_LIST" then sawAtm34 = true end
+            end
+            assert(sawSum34 and sawZones34 and not sawAtz34 and not sawAtm34,
+                "40.34c: Explicit non-forced sync with native AttuneAtlas must fetch ATC_SUMMARY+ATC_ZONES and skip duplicate ATM/ATZ! got=" .. table.concat(sent34, ","))
+
+            -- 40.34d: TalorianTP passive login RequestAllStates(false, { login = true }) sends 0 packets when native TALORIAN/PRIMERET/PEPE already loaded
+            if _G.TalorianTP and _G.TalorianTP.serverCtrl then
+                local sc34 = _G.TalorianTP.serverCtrl
+                local prevTalL, prevRetL, prevPepeL, prevGvL, prevTierL, prevAoeL =
+                    sc34.tal.loaded, sc34.ret.loaded, sc34.pepe.loaded, sc34.gv.loaded, sc34.dung.tierLoaded, sc34.dung.aoeLoaded
+                sc34.tal.loaded = true
+                sc34.ret.loaded = true
+                sc34.pepe.loaded = true
+                sc34.gv.loaded = false
+                sc34.dung.tierLoaded = false
+                sc34.dung.aoeLoaded = false
+                sent34 = {}
+                sc34:RequestAllStates(false, { login = true })
+                for _ = 1, 8 do _G._TickAll(0.60) end
+                assert(#sent34 == 0, "40.34d: TalorianTP passive login sync must send 0 packets when native states loaded (GoldVault/DungeonLevel lazy on /ttp open)! got=" .. table.concat(sent34, ","))
+                sc34.tal.loaded, sc34.ret.loaded, sc34.pepe.loaded, sc34.gv.loaded, sc34.dung.tierLoaded, sc34.dung.aoeLoaded =
+                    prevTalL, prevRetL, prevPepeL, prevGvL, prevTierL, prevAoeL
+            end
+
+            -- Restore clean state
+            _G.SendServerMessage, _G.SendAddonMessage = oSSM34, oSAM34
+            _G.AttuneAtlasDB, _G.AttuneAtlasRealmOK = oAtlasDB34, oRealmOK34
+            _G.ParagonCore, _G.PRIME_WhereItems, _G.serverData = oPara34, oWH34, oSD34
+            _G.ATC_StatsLoaded = prevATCStats
+            AP.forgeMapLoaded, AP.serverAttuneLoaded, AP.serverZonesLoaded = prevFM, prevAL, prevZL
+            AP.serverZonesLive, AP.serverSummaryLive, AP.serverSummary, AP.serverZones = prevZLv, prevSLv, prevSum, prevZones
+            AP.serverAtz, AP.serverMilestones = prevAtz34, prevMs34
+        end
+
+        -- 40.35: DB AAW cleanup, zero-GetItemInfo reload, compact itemStats SavedVariables & TTP initial-PEW guard
+        do
+            -- 40.35a: Compact 1-line itemStats pack/unpack + CompactItemStatsDB pruning & backward compatibility
+            local oStats35 = AttuneParserDB.itemStats
+            local oCls35 = AttuneParserDB.itemClassMask
+            local oFmt35 = AttuneParserDB.itemStatsFmt
+            local oItems35 = AP.Data.Items
+            local oCache35 = AP._mem.itemMetaCache
+            AP._mem.itemMetaCache = {}
+            AP.Data.Items = {
+                [99501] = "4|4|5|4|264|80|1000|1|8|4812|-1|0|4:100|StatsKnownItem",
+                [99502] = "4|4|5|4|251|80|0|0|0|4812|-1|0||NeedsStatsItem",
+                [99503] = "4|4|5|3|200|80|0|0|0|4812|-1|0||BrokenStubItem",
+            }
+            AttuneParserDB.itemStatsFmt = nil
+            AttuneParserDB.itemClassMask = {}
+            AttuneParserDB.itemStats = {
+                -- Redundant (already statsKnown=1 in AP.Data.Items) -> must be pruned while preserving allowCls
+                [99501] = { name = "StatsKnownItem", q = 4, ilvl = 264, inv = 5, eqLoc = "INVTYPE_CHEST", allowCls = 2, stats = { [4] = 100 } },
+                -- Truly useful live-scanned stats -> must be compacted to 1-line string without redundant name
+                [99502] = { name = "NeedsStatsItem", q = 4, ilvl = 251, req = 80, inv = 5, eqLoc = "INVTYPE_CHEST", armor = 900, hp = 0, allowCls = 1, stats = { [4] = 88, [7] = 120 }, clsScanned = true, statsScanned = true },
+                -- Broken legacy stub (empty stats + eqLoc=nil + no flags) -> must be pruned
+                [99503] = { name = "BrokenStubItem", q = 3, ilvl = 200, stats = {}, hp = 0, armor = 0, allowCls = -1, noAtt = false, resOnly = false, rand = false },
+                -- Non-attunable junk not in AP.Data.Items with empty stats -> must be pruned
+                [99504] = { name = "Junk", q = 1, ilvl = 1, stats = {}, noAtt = true },
+            }
+            local kept35, pruned35 = AP.CompactItemStatsDB(false)
+            assert(AttuneParserDB.itemStatsFmt == 2, "40.35a1: itemStatsFmt must be 2 after compaction!")
+            assert(kept35 == 1 and pruned35 == 3,
+                "40.35a2: Expected kept=1, pruned=3! got kept=" .. tostring(kept35) .. ", pruned=" .. tostring(pruned35))
+            assert(AttuneParserDB.itemStats[99501] == nil and AttuneParserDB.itemClassMask[99501] == 2,
+                "40.35a3: Redundant statsKnown entry must be pruned while preserving allowCls in itemClassMask!")
+            assert(type(AttuneParserDB.itemStats[99502]) == "string" and not AttuneParserDB.itemStats[99502]:find("NeedsStatsItem", 1, true),
+                "40.35a4: Useful entry must be packed as compact 1-line string omitting duplicate name! got=" .. tostring(AttuneParserDB.itemStats[99502]))
+            assert(AttuneParserDB.itemStats[99503] == nil and AttuneParserDB.itemStats[99504] == nil,
+                "40.35a5: Broken eqLoc=nil stub and non-DB empty junk must be pruned!")
+            local rec99502 = AP.ParseItemRecord(99502)
+            assert(rec99502 and rec99502.statsKnown and rec99502.stats[4] == 88 and rec99502.stats[7] == 120 and rec99502.allowCls == 1 and rec99502.armor == 900,
+                "40.35a6: ParseItemRecord must seamlessly unpack compact 1-line itemStats string!")
+
+            -- 40.35b: StartBackgroundScan(true) fast-exits with ZERO GetItemInfo calls when warmDoneVer == curVer, and IsStoreCacheBusy checks PrimeCacheWarmer.Busy()
+            local oGII35 = _G.GetItemInfo
+            local oPCW35 = _G.PrimeCacheWarmer
+            local oWV35 = AttuneParserDB.warmDoneVer
+            local gii35 = 0
+            _G.GetItemInfo = function() gii35 = gii35 + 1; return nil end
+            local bi35 = AP.Data and AP.Data.BuildInfo
+            AttuneParserDB.warmDoneVer = (bi35 and bi35.items) or AP.VERSION
+            local qn35 = AP:StartBackgroundScan(true)
+            assert(qn35 == 0 and gii35 == 0,
+                "40.35b1: StartBackgroundScan(true) with matching warmDoneVer must return 0 with ZERO GetItemInfo calls! q=" .. tostring(qn35) .. " gii=" .. tostring(gii35))
+            _G.PrimeCacheWarmer = { Busy = function() return true end, Running = function() return false end }
+            assert(AP:IsStoreCacheBusy() == true, "40.35b2: IsStoreCacheBusy must respect PrimeCacheWarmer.Busy()!")
+            _G.PrimeCacheWarmer = oPCW35
+            _G.GetItemInfo = oGII35
+            AttuneParserDB.warmDoneVer = oWV35
+
+            -- 40.35c: TalorianTP skips duplicate retinue sync on initial PLAYER_ENTERING_WORLD, but schedules on ZONE_CHANGED_NEW_AREA
+            if _G.TalorianTP and _G.TalorianTP._comp then
+                local comp35 = _G.TalorianTP._comp
+                local oInit35 = _G.TalorianTP._didInitialPew
+                local oPend35, oFol35 = comp35.retReqPendingAt, comp35.zoneFollowupSyncAt
+                _G.TalorianTP._didInitialPew = false
+                comp35.retReqPendingAt = 0
+                comp35.zoneFollowupSyncAt = 0
+                _G._FireEvent("PLAYER_ENTERING_WORLD")
+                assert(_G.TalorianTP._didInitialPew == true and (comp35.retReqPendingAt or 0) == 0 and (comp35.zoneFollowupSyncAt or 0) == 0,
+                    "40.35c1: Initial PLAYER_ENTERING_WORLD must NOT fire duplicate 0.65s ACMSG_PRIMERET!")
+                _G._FireEvent("ZONE_CHANGED_NEW_AREA")
+                assert((comp35.retReqPendingAt or 0) > 0 and (comp35.zoneFollowupSyncAt or 0) > 0,
+                    "40.35c2: ZONE_CHANGED_NEW_AREA must still schedule retinue sync!")
+                _G.TalorianTP._didInitialPew = oInit35
+                comp35.retReqPendingAt, comp35.zoneFollowupSyncAt = oPend35, oFol35
+            end
+
+            -- Restore clean state
+            AP.Data.Items = oItems35
+            AP._mem.itemMetaCache = oCache35
+            AttuneParserDB.itemStats = oStats35
+            AttuneParserDB.itemClassMask = oCls35
+            AttuneParserDB.itemStatsFmt = oFmt35
+        end
+    end
+    ''')
+
+    # 40.35d: Static verification that AttuneParser_Data2.lua has NO AAW world-drop overflow pollution in instance ZoneItems
+    d2_txt = open(resolve_addon_path("AttuneParser\\AttuneParser_Data2.lua"), "r", encoding="utf-8").read()
+    m1583 = re.search(r"ZI\[1583\]=\{([^}]*)\}", d2_txt)
+    m2367 = re.search(r"ZI\[2367\]=\{([^}]*)\}", d2_txt)
+    assert m1583 and len(m1583.group(1).split(",")) < 600, (
+        f"40.35d1: Zone 1583 (Blackrock Spire) must not be polluted by AAW world drops! count={len(m1583.group(1).split(',')) if m1583 else 0}"
+    )
+    assert m2367 and len(m2367.group(1).split(",")) < 200, (
+        f"40.35d2: Zone 2367 (Old Hillsbrad) must not be polluted by AAW world drops! count={len(m2367.group(1).split(',')) if m2367 else 0}"
+    )
 
     print(f"SUITE 40 FULL MODULE AUDIT REGRESSION: PASSED (include_talorian={include_talorian})")
 
