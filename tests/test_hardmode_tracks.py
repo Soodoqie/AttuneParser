@@ -6767,6 +6767,9 @@ def run_suite_39_post_release_audit_tests(include_talorian=True):
                 pcall(fr._scripts.OnUpdate, fr, 0.2)
             end
         end
+        assert(eng.state == "BLIZZ_WAIT_RESULT" and eng.pendingBlizzBuy ~= nil and capturedPending == nil,
+            "39.3a2b: BLIZZ_BUY must wait in BLIZZ_WAIT_RESULT instead of printing Куплено optimistically!")
+        _G._FireEvent("CHAT_MSG_SYSTEM", "Вы выкупили лот ТестБлиззЛот.")
         if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME.AddMessage = oDCFAdd end
         assert(placedIdx == 2 and placedBo == 50000, "39.3a2: BLIZZ_BUY must rescan list and bid on live index 2! got idx=" .. tostring(placedIdx) .. " bo=" .. tostring(placedBo))
         assert(capturedPending == 50000, "39.3a3: unreflected pendingSpentCopper must be clamped to <= bestBo (50000)! got=" .. tostring(capturedPending))
@@ -9691,6 +9694,82 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         eng.boughtLotIds = {}
         eng.sessionBought = {}
         eng.lastBlizzBuy = nil
+
+        -- 40.26c: Phantom BLIZZ_BUY where PlaceAuctionBid silently fails (no money spent, UI_ERROR_MESSAGE or timeout) must NOT mark bought!
+        local oAF2, oGNAI2, oGAII2, oGAIL2, oPAB2, oGM2 =
+            _G.AuctionFrame, _G.GetNumAuctionItems, _G.GetAuctionItemInfo, _G.GetAuctionItemLink, _G.PlaceAuctionBid, _G.GetMoney
+        _G.AuctionFrame = { IsShown = function() return true end }
+        _G.GetNumAuctionItems = function() return 1, 1 end
+        _G.GetAuctionItemInfo = function() return "ФантомЛот", nil, 1, 2, 1, 0, 0, 0, 40000, 40000, 0, "SellerX", nil, "SellerX", 0, 0, 77303 end
+        _G.GetAuctionItemLink = function() return "|cff1eff00|Hitem:77303:0:0:0:0:0:0:0:80|h[ФантомЛот]|h|r" end
+        _G.PlaceAuctionBid = function() end -- silently does nothing!
+        _G.GetMoney = function() return 500000 end
+        eng.boughtCount = 0
+        eng.failedCount = 0
+        eng.spentCopper = 0
+        eng.sessionBought = {}
+        eng.state = "BLIZZ_BUY"
+        eng.singleMode = true
+        eng.singleTargetMax = 40000
+        eng.waitUntil = 0
+        eng.curItem = { itemId = 77303, name = "ФантомЛот", buyout = 40000, isNew = true, randProp = 0, gainNowStats = 5, dedupKey = "77303:0", auctionIndex = 1 }
+        _G._TIME = _G._TIME + 5
+        for _, fr in ipairs(_G._FRAMES) do
+            if fr._scripts and fr._scripts.OnUpdate then pcall(fr._scripts.OnUpdate, fr, 0.2) end
+        end
+        assert(eng.state == "BLIZZ_WAIT_RESULT" and eng.sessionBought["77303:0"] == nil and eng.boughtCount == 0,
+            "40.26c-1: BLIZZ_BUY without gold deduction must wait in BLIZZ_WAIT_RESULT and NOT mark bought!")
+        _G._TIME = _G._TIME + 3.0
+        for _, fr in ipairs(_G._FRAMES) do
+            if fr._scripts and fr._scripts.OnUpdate then pcall(fr._scripts.OnUpdate, fr, 0.2) end
+        end
+        assert(eng.state == "IDLE" and eng.sessionBought["77303:0"] == nil and eng.boughtCount == 0 and eng.failedCount == 1,
+            "40.26c-2: Timed out phantom BLIZZ_BUY must reject cleanly without fake bought/spent state!")
+        eng.failedCount = 0
+        eng.singleMode = false
+        eng.curItem = nil
+        _G.AuctionFrame, _G.GetNumAuctionItems, _G.GetAuctionItemInfo, _G.GetAuctionItemLink, _G.PlaceAuctionBid, _G.GetMoney =
+            oAF2, oGNAI2, oGAII2, oGAIL2, oPAB2, oGM2
+
+        -- 40.26d: Transient busy/throttle BID error must schedule retry instead of blacklisting failedLotIds!
+        local oPAH40 = _G.PrimeAH
+        local oPAF40 = _G.PrimeAuctionHouseFrame
+        _G.PrimeAuctionHouseFrame = { IsShown = function() return true end }
+        _G.PrimeAH = { serverOk = true, frame = _G.PrimeAuctionHouseFrame }
+        eng.failedLotIds = {}
+        eng.state = "BUY_WAIT_RESULT"
+        eng.pendingBid = {
+            item = { itemId = 77304, name = "ТестТроттл", dedupKey = "77304:0", gainNowStats = 4 },
+            lot = { id = 8881, buyout = 10000 },
+            moneyBefore = 500000,
+        }
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_R", "BID\t0\tСлишком часто, подождите", "WHISPER", UnitName("player"))
+        assert(eng.state == "BUY_SEND_BID" and eng.pendingBid ~= nil and not eng.failedLotIds[8881],
+            "40.26d: Transient AH BID throttle must retry in BUY_SEND_BID instead of blacklisting lot 8881! state=" .. tostring(eng.state))
+        eng.state = "IDLE"
+        eng.pendingBid = nil
+        eng.failedLotIds = {}
+        _G.PrimeAH, _G.PrimeAuctionHouseFrame = oPAH40, oPAF40
+
+        -- 40.26e: Busy buyBtn click must NOT leak through to SearchByName!
+        local af40 = _G.AP_AuctionFrame
+        if af40 and af40.rows and af40.rows[1] and af40.rows[1].buyBtn then
+            local oPAH40e, oPAF40e = _G.PrimeAH, _G.PrimeAuctionHouseFrame
+            local searchCalled = false
+            _G.PrimeAuctionHouseFrame = { IsShown = function() return true end }
+            _G.PrimeAH = { serverOk = true, frame = _G.PrimeAuctionHouseFrame, SearchByName = function() searchCalled = true end }
+            local r1 = af40.rows[1]
+            r1._it = { itemId = 77305, name = "ТестКлик", buyout = 10000 }
+            r1._buyAction = "busy"
+            r1.buyBtn:Enable()
+            r1.buyBtn._scripts.OnClick(r1.buyBtn, "LeftButton")
+            assert(not searchCalled and eng.statusText == "Дождитесь завершения текущей операции",
+                "40.26e: Clicking buyBtn while busy must NOT fall through to SearchByName!")
+            r1._it = nil
+            r1._buyAction = nil
+            eng.statusText = ""
+            _G.PrimeAH, _G.PrimeAuctionHouseFrame = oPAH40e, oPAF40e
+        end
     end
 
     -- 40.27: Valdris activeEquippedRestore / pending state cleared cleanly on window reopen (OnShow) & retry cap
@@ -9749,6 +9828,144 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         vp.activeEquippedRestore = nil
         AP.forgeBag = {}
         AP.forgeBagEid = {}
+
+        -- 40.27d: ItemProgressItemSlot locking upgraded tier-3 item slot must unlock immediately via RightButton without 5s hang!
+        local oSlot, oClick, oAutoEq, oCHI = _G.ItemProgressItemSlot, _G.ItemProgressSlot_OnClick, _G.AutoEquipCursorItem, _G.CursorHasItem
+        local slotHeldLocked = true
+        local restoredToInv = nil
+        local hasCursor = false
+        _G.ItemProgressItemSlot = {
+            hasItem = true,
+            GetName = function() return "ItemProgressItemSlot" end,
+        }
+        _G.ItemProgressSlot_OnClick = function(self, btn)
+            if self == _G.ItemProgressItemSlot and btn == "RightButton" then
+                self.hasItem = false
+                slotHeldLocked = false
+            end
+        end
+        _G.CursorHasItem = function() return hasCursor end
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end
+        _G.GetContainerItemLink = function(b, s) return (b == 0 and s == 1 and not restoredToInv) and "item:60062:0:0:0:0:0:0" or nil end
+        _G.GetContainerItemInfo = function(b, s) return nil, 1, slotHeldLocked end
+        _G.GetInventoryItemLink = function(u, inv) return (u == "player" and inv == 5 and restoredToInv) and "item:60062:0:0:0:0:0:0" or nil end
+        _G.PickupContainerItem = function(b, s)
+            if not slotHeldLocked and b == 0 and s == 1 and not restoredToInv then hasCursor = true end
+        end
+        _G.EquipCursorItem = function(inv)
+            if hasCursor and inv == 5 then
+                hasCursor = false
+                restoredToInv = 5
+            end
+        end
+        AP.forgeBag = { [0] = { [1] = 3 } }
+        AP.forgeBagEid = { [0] = { [1] = 60062 } }
+        vp.activeEquippedRestore = { invSlot = 5, entry = 60062, sfx = 0, bag = 0, slot = 1 }
+        vp.running = true
+        local ok40d, why40d = AP:RunValdrisStep()
+        assert(not slotHeldLocked and restoredToInv == 5 and vp.activeEquippedRestore == nil,
+            "40.27d: ItemProgressItemSlot lock after tier-3 upgrade must release immediately and re-equip in 1 step! slotLocked=" .. tostring(slotHeldLocked) .. " inv=" .. tostring(restoredToInv) .. " ok=" .. tostring(ok40d) .. " why=" .. tostring(why40d))
+
+        -- 40.27e: If EquipCursorItem(invSlot) fails leaving item on cursor, AutoEquipCursorItem fallback equips it cleanly!
+        restoredToInv = nil
+        hasCursor = false
+        local autoEquipUsed = false
+        _G.EquipCursorItem = function() end -- simulate EquipCursorItem failure leaving CursorHasItem=true
+        _G.AutoEquipCursorItem = function()
+            if hasCursor then
+                autoEquipUsed = true
+                hasCursor = false
+                restoredToInv = 5
+            end
+        end
+        vp.activeEquippedRestore = { invSlot = 5, entry = 60063, sfx = 0, bag = 0, slot = 1 }
+        vp.running = true
+        _G.GetContainerItemLink = function(b, s) return (b == 0 and s == 1 and not restoredToInv) and "item:60063:0:0:0:0:0:0" or nil end
+        _G.GetInventoryItemLink = function(u, inv) return (u == "player" and inv == 5 and restoredToInv) and "item:60063:0:0:0:0:0:0" or nil end
+        AP.forgeBag = { [0] = { [1] = 3 } }
+        AP.forgeBagEid = { [0] = { [1] = 60063 } }
+        AP:RunValdrisStep()
+        assert(autoEquipUsed and restoredToInv == 5 and vp.activeEquippedRestore == nil,
+            "40.27e: AutoEquipCursorItem fallback must equip restored item when EquipCursorItem leaves cursor full!")
+
+        -- 40.27f: Async EquipCursorItem (server confirm pending) + equip_settle gap + distinct bag slot + BAG_UPDATE burst protection!
+        local oIncEq = AP:GetSetting("valdrisIncludeEquipped")
+        local oPII = _G.PickupInventoryItem
+        local oGetItemInfo = _G.GetItemInfo
+        local oCAIS = _G.CustomAttuneItemStatus
+        AP:SetSetting("valdrisIncludeEquipped", true)
+        _G.CustomAttuneItemStatus = function(eid, tier)
+            if eid == 60064 then return (tier == 0), false, nil, true end
+            return false, false, nil, false
+        end
+        local invLinks = { [5] = nil, [8] = "item:60064:0:0:0:0:0:0" }
+        local bagLinks = { [0] = { [1] = "item:60063:0:0:0:0:0:0", [2] = nil } }
+        local bagCursor = nil
+        local eqCalls = 0
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 2 or 0 end
+        _G.GetContainerItemLink = function(b, s) return bagLinks[b] and bagLinks[b][s] or nil end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+        _G.GetInventoryItemLink = function(u, inv) return (u == "player") and invLinks[inv] or nil end
+        _G.GetItemInfo = function(arg)
+            return "TestGear", tostring(arg), 4, 245, "Armor", "Plate", 1, "", "INVTYPE_FEET", "Interface\\Icons\\INV_Boots"
+        end
+        _G.CursorHasItem = function() return bagCursor ~= nil end
+        _G.ClearCursor = function() bagCursor = nil end
+        _G.PickupContainerItem = function(b, s)
+            if not bagCursor and bagLinks[b] and bagLinks[b][s] then
+                bagCursor = bagLinks[b][s]
+                bagLinks[b][s] = nil
+            elseif bagCursor and not (bagLinks[b] and bagLinks[b][s]) then
+                bagLinks[b][s] = bagCursor
+                bagCursor = nil
+            end
+        end
+        _G.EquipCursorItem = function(inv)
+            eqCalls = eqCalls + 1
+            bagCursor = nil -- async: invLinks[inv] NOT yet updated until server confirms!
+        end
+        _G.PickupInventoryItem = function(inv)
+            if not bagCursor and invLinks[inv] then
+                bagCursor = invLinks[inv]
+                invLinks[inv] = nil
+            end
+        end
+        AP.forgeBag = { [0] = { [1] = 3 } }
+        AP.forgeEquip = { [8] = 0 }
+        vp.activeEquippedRestore = { invSlot = 5, entry = 60063, sfx = 0, bag = 0, slot = 1 }
+        vp.lastRestoreTryAt = 0
+        vp.nextSwapAt = 0
+        vp.running = true
+        -- Step 1: equips async, keeps activeEquippedRestore until invLinks[5] arrives, BAG_UPDATE burst must NOT burn restoreTries!
+        AP:RunValdrisStep()
+        AP:RunValdrisStep()
+        AP:RunValdrisStep()
+        assert(eqCalls == 1 and vp.activeEquippedRestore ~= nil and vp.activeEquippedRestore.confirmWaiting == true,
+            "40.27f-1: Async EquipCursorItem must await server equip confirm without burning restoreTries! eqCalls=" .. tostring(eqCalls))
+        -- Server confirms slot 5 equipped -> clears restore cleanly and waits equip_settle before unequipping slot 8!
+        invLinks[5] = "item:60063:0:0:0:0:0:0"
+        local _, why40f2 = AP:RunValdrisStep()
+        assert(vp.activeEquippedRestore == nil and why40f2 == "equip_settle" and invLinks[8] ~= nil,
+            "40.27f-2: Must yield equip_settle gap before unequipping next equipped item! why=" .. tostring(why40f2))
+        -- Advance past equip_settle -> slot 8 unequips into slot 2 (avoiding just-restored slot 1!)
+        _G._TIME = _G._TIME + 0.15
+        local ok40f3, why40f3 = AP:RunValdrisStep()
+        assert(ok40f3 and why40f3 == "unequip" and bagLinks[0][2] == "item:60064:0:0:0:0:0:0" and bagLinks[0][1] == nil,
+            "40.27f-3: Next equipped item must unequip cleanly into bag 0:2 avoiding recently-restored slot 0:1! why=" .. tostring(why40f3) .. " b1=" .. tostring(bagLinks[0][1]) .. " b2=" .. tostring(bagLinks[0][2]))
+        _G.PickupInventoryItem = oPII
+        _G.GetItemInfo = oGetItemInfo
+        _G.CustomAttuneItemStatus = oCAIS
+        AP:SetSetting("valdrisIncludeEquipped", oIncEq)
+
+        vp.running = false
+        vp.pending = false
+        vp.activeEquippedRestore = nil
+        vp.nextSwapAt = 0
+        vp.lastRestoreBag, vp.lastRestoreSlot, vp.lastRestoreAt = nil, nil, 0
+        AP.forgeBag = {}
+        AP.forgeBagEid = {}
+        AP.forgeEquip = {}
+        _G.ItemProgressItemSlot, _G.ItemProgressSlot_OnClick, _G.AutoEquipCursorItem, _G.CursorHasItem = oSlot, oClick, oAutoEq, oCHI
 
         _G.ItemProgressFrame, _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo, _G.GetInventoryItemLink = oIPF, oGCNS, oGCIL, oGCII, oGIL
         _G.PickupContainerItem, _G.EquipCursorItem = oPCI, oECI

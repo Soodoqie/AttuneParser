@@ -98,6 +98,7 @@ do
         curItem = nil,
         fetchedLots = nil,
         pendingBid = nil,
+        pendingBlizzBuy = nil,
 
         -- Session accounting & anti-dup
         sessionBought = {},
@@ -483,6 +484,7 @@ do
         eng.curItem = nil
         eng.fetchedLots = nil
         eng.pendingBid = nil
+        eng.pendingBlizzBuy = nil
         eng.pendingSpentCopper = 0
         eng.buyQueue = {}
         eng.buyIdx = 0
@@ -505,9 +507,13 @@ do
         return true
     end
 
+    local function IsAuctionBuyState(st)
+        return st == "BUY_FETCH_LOTS" or st == "BUY_SEND_BID" or st == "BUY_WAIT_RESULT" or st == "BLIZZ_BUY" or st == "BLIZZ_WAIT_RESULT"
+    end
+
     function AP:StopAuctionEngine(reason, silent)
         local wasBusy = (eng.state ~= "IDLE")
-        local wasBuying = (eng.state == "BUY_FETCH_LOTS" or eng.state == "BUY_SEND_BID" or eng.state == "BUY_WAIT_RESULT" or eng.state == "BLIZZ_BUY")
+        local wasBuying = IsAuctionBuyState(eng.state)
         ResetEngineToIdle()
         if reason and reason ~= "" then
             eng.statusText = reason
@@ -581,7 +587,196 @@ do
         return kind
     end
 
-    local function AdvanceBuyQueue()
+    local function IsTransientAuctionErr(msg)
+        if type(msg) ~= "string" or msg == "" then return false end
+        local low = AP.Norm and AP.Norm(msg) or msg:lower()
+        return (low:find("busy", 1, true) or low:find("занят", 1, true)
+            or low:find("слишком част", 1, true) or low:find("подожд", 1, true)
+            or low:find("охлажд", 1, true) or low:find("throttl", 1, true)
+            or low:find("cooldown", 1, true)) and true or false
+    end
+
+    local function IsBlizzAuctionFailMsg(msg)
+        if type(msg) ~= "string" or msg == "" then return false end
+        local low = AP.Norm and AP.Norm(msg) or msg:lower()
+        return (low:find("не удал", 1, true) or low:find("недостаточн", 1, true)
+            or low:find("уже выкуп", 1, true) or low:find("лот не найд", 1, true)
+            or low:find("не найден", 1, true) or low:find("слишком част", 1, true)
+            or low:find("внутренн", 1, true) or low:find("нельзя", 1, true)
+            or low:find("не можете", 1, true) or low:find("закрыт", 1, true)
+            or low:find("not enough", 1, true) or low:find("internal auction", 1, true)) and true or false
+    end
+
+    local function IsBlizzAuctionWinMsg(msg)
+        if type(msg) ~= "string" or msg == "" then return false end
+        local low = AP.Norm and AP.Norm(msg) or msg:lower()
+        if low:find("вы выкупили", 1, true) or low:find("вы выиграли", 1, true)
+           or low:find("ставка принята", 1, true) or low:find("you won an auction", 1, true)
+           or low:find("bid accepted", 1, true) then
+            return true
+        end
+        for _, gName in ipairs({ "ERR_AUCTION_WON_S", "ERR_AUCTION_BID_PLACED" }) do
+            local pat = rawget(_G, gName)
+            if type(pat) == "string" and pat ~= "" then
+                local pfx = pat:gsub("%%s", ""):gsub("^%s+", ""):gsub("%s+$", "")
+                if #pfx >= 6 then
+                    local pLow = AP.Norm and AP.Norm(pfx) or pfx:lower()
+                    if low:find(pLow, 1, true) then return true end
+                end
+            end
+        end
+        return false
+    end
+
+    local function AnnounceAuctionPurchase(it, boPaid, stGain)
+        if not it then return end
+        if it.isRecipe then
+            AP.Chat(string.format(
+                "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплен рецепт:|r %s (|cff38bdf8%s|r) за %s",
+                ItemColorName(it), tostring(it.recipeProfName or "Рецепт"), FormatCoinsPlain(boPaid)
+            ))
+        elseif stGain <= 0 and (it.remainStats or 0) > 0 then
+            AP.Chat(string.format(
+                "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплен дубль (до Титана):|r %s (до 90%%: |cff40ff40+%d стат|r) за %s",
+                ItemColorName(it), it.remainStats or 0, FormatCoinsPlain(boPaid)
+            ))
+        else
+            AP.Chat(string.format(
+                "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплено:|r %s (|cff40ff40+%d стат|r) за %s",
+                ItemColorName(it), stGain, FormatCoinsPlain(boPaid)
+            ))
+        end
+    end
+
+    local AdvanceBuyQueue
+
+    local function ConfirmBlizzBuy()
+        local b = eng.pendingBlizzBuy
+        if not b then return false end
+        eng.pendingBlizzBuy = nil
+        local now = GetTime()
+        if b.dkey then eng.sessionBought[b.dkey] = true end
+        eng.lastBlizzBuy = { dkey = b.dkey, buyout = b.buyout, stats = b.stats or 0, at = now }
+        eng.boughtCount = eng.boughtCount + 1
+        eng.spentCopper = eng.spentCopper + (b.buyout or 0)
+        local moneyAfter = (type(GetMoney) == "function" and tonumber(GetMoney())) or (b.moneyBefore or 0)
+        local unreflected = math_min(b.buyout or 0, math_max(0, moneyAfter - ((b.moneyBefore or 0) - (b.buyout or 0))))
+        eng.pendingSpentCopper = (eng.pendingSpentCopper or 0) + unreflected
+        eng.gainedStats = eng.gainedStats + (b.stats or 0)
+        AnnounceAuctionPurchase(b.item, b.buyout or 0, b.stats or 0)
+        FireEngineUpdate()
+        AdvanceBuyQueue()
+        return true
+    end
+
+    local function RejectBlizzBuy(reason)
+        local b = eng.pendingBlizzBuy
+        if not b then return false end
+        eng.pendingBlizzBuy = nil
+        eng.failedCount = (eng.failedCount or 0) + 1
+        eng.lastErr = reason
+        eng.statusText = tostring(reason or "Выкуп не подтвержден")
+        if DEFAULT_CHAT_FRAME then
+            AP.Chat("|cff38bdf8[AttuneParser Аук]|r |cffff7070Отказ:|r " .. tostring(b.item and b.item.name or "?") .. " - " .. eng.statusText)
+        end
+        FireEngineUpdate()
+        AdvanceBuyQueue()
+        return true
+    end
+
+    local function ExecuteBlizzBuyStep()
+        local cur = eng.curItem
+        if not cur or not cur.itemId or type(PlaceAuctionBid) ~= "function" or type(GetAuctionItemInfo) ~= "function" then
+            eng.skippedCount = eng.skippedCount + 1
+            AdvanceBuyQueue()
+            return
+        end
+        local abOpts = GetAutoBuyOpts(EffectiveMoneyCopper())
+        local maxAllow = eng.singleMode and (eng.singleTargetMax or cur.buyout or 0) or (abOpts.maxPriceCopper or 0)
+        if (cur.buyout or 0) > 0 and (maxAllow <= 0 or cur.buyout < maxAllow) then
+            maxAllow = cur.buyout
+        end
+        local maxPerStat = (not eng.singleMode) and (abOpts.maxPerStatCopper or 0) or 0
+        local resAllow = (not eng.singleMode) and (abOpts.reserveCopper or 0) or 0
+        local availMoney = EffectiveMoneyCopper()
+        local wantRp = tonumber(cur.randProp) or 0
+        local meName = (type(UnitName) == "function") and UnitName("player") or nil
+
+        local batchN = (type(GetNumAuctionItems) == "function" and tonumber((GetNumAuctionItems("list")))) or 0
+        local scanStart = (batchN > 0) and 1 or (cur.auctionIndex or 1)
+        local scanEnd = (batchN > 0) and math_min(50, batchN) or (cur.auctionIndex or 1)
+        local bestIdx, bestBo = nil, nil
+        for li = scanStart, scanEnd do
+            local nm, _, count, _, _, _, _, _, bo9, bo10, _, own12, _, own14, _, _, id17 = GetAuctionItemInfo("list", li)
+            local lnk = (type(GetAuctionItemLink) == "function") and GetAuctionItemLink("list", li) or nil
+            local liveId = id17 or (lnk and AP.ExtractItemId(lnk))
+            local liveBo = (id17 and bo10) or bo9 or 0
+            local liveOwn = (id17 and own14) or own12
+            local liveRp = (lnk and AP.ExtractSuffix(lnk)) or 0
+            local isOwn = (meName and liveOwn and liveOwn == meName) and true or false
+            if nm and liveId == cur.itemId and liveRp == wantRp and (not isOwn) and liveBo > 0 then
+                local forgeOk = true
+                local recipeOk = (not cur.isRecipe) or not (type(AP.IsRecipeKnownCached) == "function" and AP:IsRecipeKnownCached(cur.itemId, cur.link))
+                local titanDupOk = (eng.singleMode or abOpts.buyToTitan == true) and (not cur.isCompleted) and ((cur.doneTier or -1) < 3)
+                if (not cur.isRecipe) and (not cur.isNew) and (not titanDupOk) then
+                    local fk = cur.itemId .. ":" .. liveBo .. ":" .. (count or 1)
+                    local fk1 = ((count or 1) ~= 1) and (cur.itemId .. ":" .. liveBo .. ":1") or nil
+                    local lt = (AP.auctionForge and (AP.auctionForge[fk] or (fk1 and AP.auctionForge[fk1])))
+                        or (eng.scanForgeMap and (eng.scanForgeMap[fk] or (fk1 and eng.scanForgeMap[fk1])))
+                    if lt == nil or lt <= (cur.doneTier or -1) then
+                        forgeOk = false
+                    end
+                end
+                local stGain = (cur.gainNowStats and cur.gainNowStats > 0) and cur.gainNowStats or (titanDupOk and (cur.remainStats or 0) or 0)
+                local gpsOk = cur.isRecipe or (maxPerStat <= 0) or (stGain > 0 and (liveBo / stGain) <= maxPerStat)
+                if recipeOk and forgeOk and gpsOk and (maxAllow <= 0 or liveBo <= maxAllow) and liveBo <= availMoney and (availMoney - liveBo) >= resAllow then
+                    if (bestBo == nil) or liveBo < bestBo then
+                        bestIdx, bestBo = li, liveBo
+                    end
+                end
+            end
+        end
+        if bestIdx and bestBo then
+            local now = GetTime()
+            eng.lastSendAt = now
+            local moneyBefore = (type(GetMoney) == "function" and tonumber(GetMoney())) or 0
+            if type(_G.SetSelectedAuctionItem) == "function" then
+                pcall(_G.SetSelectedAuctionItem, "list", bestIdx)
+            end
+            local dkey = cur.dedupKey or tostring(cur.itemId)
+            eng.pendingBlizzBuy = {
+                item = cur,
+                dkey = dkey,
+                buyout = bestBo,
+                stats = cur.gainNowStats or 0,
+                moneyBefore = moneyBefore,
+                at = now,
+            }
+            eng.state = "BLIZZ_WAIT_RESULT"
+            eng.timeoutAt = now + 2.5
+            eng.statusText = string.format("Подтверждение выкупа: %s...", tostring(cur.name or "?"))
+            local okCall = pcall(PlaceAuctionBid, "list", bestIdx, bestBo)
+            if not okCall then
+                RejectBlizzBuy("Ошибка вызова PlaceAuctionBid")
+                return
+            end
+            if not eng.pendingBlizzBuy then
+                return
+            end
+            local moneyNow = (type(GetMoney) == "function" and tonumber(GetMoney())) or moneyBefore
+            if moneyBefore > 0 and moneyNow <= (moneyBefore - bestBo) then
+                ConfirmBlizzBuy()
+                return
+            end
+            driver:Show()
+            FireEngineUpdate()
+        else
+            eng.skippedCount = eng.skippedCount + 1
+            AdvanceBuyQueue()
+        end
+    end
+
+    AdvanceBuyQueue = function()
         if eng.state == "IDLE" then return end
         local kind = EnsureAuctionOpenOrStop()
         if not kind then return end
@@ -747,9 +942,11 @@ do
             if pah and pah.serverOk == nil then
                 return BeginWaitHello({ kind = "BUY", queue = queue, single = isSingle, singleMax = singleMaxCopper })
             end
-            -- Prevent PrimeAH Buy.lua OnResult.BID from firing colliding ib:Load() packets during multi-buy
-            if not isSingle and pah and pah.panels and pah.panels.itemBuy and pah.panels.itemBuy:IsShown()
-                and type(pah.ShowBrowse) == "function" then
+            -- Prevent PrimeAH Buy.lua OnResult handlers from firing colliding packets during multi-buy
+            if not isSingle and pah and pah.panels and type(pah.ShowBrowse) == "function"
+               and ((pah.panels.itemBuy and pah.panels.itemBuy:IsShown())
+                    or (pah.panels.commBuy and pah.panels.commBuy:IsShown())
+                    or (pah.panels.auctions and pah.panels.auctions:IsShown())) then
                 pcall(pah.ShowBrowse, true)
             end
         end
@@ -762,9 +959,13 @@ do
         eng.skippedCount = 0
         eng.failedCount = 0
         eng.pendingSpentCopper = 0
+        eng.pendingBlizzBuy = nil
         eng.retries = 0
         eng.state = "BUY_FETCH_LOTS"
         AdvanceBuyQueue()
+        if isSingle and kind == "blizz" and eng.state == "BLIZZ_BUY" and GetTime() >= NextSafeSendAt() then
+            ExecuteBlizzBuyStep()
+        end
         return true
     end
 
@@ -822,7 +1023,7 @@ do
         local lastCode, lastReason = "no_buyout", "Нет подходящего лота"
         local lowestNonOwnBuyout = nil
         for _, lot in ipairs(lots) do
-            if lot.id and lot.id > 0 and not lot.own and not eng.failedLotIds[lot.id] and (lot.buyout or 0) > 0 then
+            if lot.id and lot.id > 0 and not lot.own and not eng.failedLotIds[lot.id] and not eng.boughtLotIds[lot.id] and (lot.buyout or 0) > 0 then
                 if lowestNonOwnBuyout == nil or lot.buyout < lowestNonOwnBuyout then
                     lowestNonOwnBuyout = lot.buyout
                 end
@@ -1031,8 +1232,23 @@ do
 
         if eng.state == "BUY_WAIT_RESULT" then
             if eng.timeoutAt > 0 and now >= eng.timeoutAt then
-                if eng.pendingBid and eng.pendingBid.lot then
-                    eng.failedLotIds[eng.pendingBid.lot.id] = true
+                local pb = eng.pendingBid
+                if pb and (pb.timeoutRetries or 0) < 1 and pb.item
+                   and (type(GetMoney) ~= "function" or (tonumber(GetMoney()) or 0) >= (pb.moneyBefore or 0)) then
+                    pb.timeoutRetries = (pb.timeoutRetries or 0) + 1
+                    eng.curItem = pb.item
+                    eng.pendingBid = nil
+                    eng.fetchedLots = nil
+                    eng.state = "BUY_FETCH_LOTS"
+                    eng.curSeq = nil
+                    eng.waitUntil = math_max(NextSafeSendAt(), now + 0.65)
+                    eng.timeoutAt = 0
+                    eng.statusText = "Повтор проверки лота..."
+                    FireEngineUpdate()
+                    return
+                end
+                if pb and pb.lot then
+                    eng.failedLotIds[pb.lot.id] = true
                 end
                 eng.failedCount = eng.failedCount + 1
                 eng.pendingBid = nil
@@ -1043,95 +1259,26 @@ do
 
         if eng.state == "BLIZZ_BUY" then
             if now >= eng.waitUntil then
-                local cur = eng.curItem
-                if not cur or not cur.itemId or type(PlaceAuctionBid) ~= "function" or type(GetAuctionItemInfo) ~= "function" then
-                    eng.skippedCount = eng.skippedCount + 1
-                    AdvanceBuyQueue()
-                    return
-                end
-                local abOpts = GetAutoBuyOpts(EffectiveMoneyCopper())
-                local maxAllow = eng.singleMode and (eng.singleTargetMax or cur.buyout or 0) or (abOpts.maxPriceCopper or 0)
-                if (cur.buyout or 0) > 0 and (maxAllow <= 0 or cur.buyout < maxAllow) then
-                    maxAllow = cur.buyout
-                end
-                local maxPerStat = (not eng.singleMode) and (abOpts.maxPerStatCopper or 0) or 0
-                local resAllow = (not eng.singleMode) and (abOpts.reserveCopper or 0) or 0
-                local availMoney = EffectiveMoneyCopper()
-                local wantRp = tonumber(cur.randProp) or 0
-                local meName = (type(UnitName) == "function") and UnitName("player") or nil
-
-                local batchN = (type(GetNumAuctionItems) == "function" and tonumber((GetNumAuctionItems("list")))) or 0
-                local scanStart = (batchN > 0) and 1 or (cur.auctionIndex or 1)
-                local scanEnd = (batchN > 0) and math_min(50, batchN) or (cur.auctionIndex or 1)
-                local bestIdx, bestBo = nil, nil
-                for li = scanStart, scanEnd do
-                    local nm, _, count, _, _, _, _, _, bo9, bo10, _, own12, _, own14, _, _, id17 = GetAuctionItemInfo("list", li)
-                    local lnk = (type(GetAuctionItemLink) == "function") and GetAuctionItemLink("list", li) or nil
-                    local liveId = id17 or (lnk and AP.ExtractItemId(lnk))
-                    local liveBo = (id17 and bo10) or bo9 or 0
-                    local liveOwn = (id17 and own14) or own12
-                    local liveRp = (lnk and AP.ExtractSuffix(lnk)) or 0
-                    local isOwn = (meName and liveOwn and liveOwn == meName) and true or false
-                    if nm and liveId == cur.itemId and liveRp == wantRp and (not isOwn) and liveBo > 0 then
-                        local forgeOk = true
-                        local recipeOk = (not cur.isRecipe) or not (type(AP.IsRecipeKnownCached) == "function" and AP:IsRecipeKnownCached(cur.itemId, cur.link))
-                        local titanDupOk = (eng.singleMode or abOpts.buyToTitan == true) and (not cur.isCompleted) and ((cur.doneTier or -1) < 3)
-                        if (not cur.isRecipe) and (not cur.isNew) and (not titanDupOk) then
-                            local fk = cur.itemId .. ":" .. liveBo .. ":" .. (count or 1)
-                            local fk1 = ((count or 1) ~= 1) and (cur.itemId .. ":" .. liveBo .. ":1") or nil
-                            local lt = (AP.auctionForge and (AP.auctionForge[fk] or (fk1 and AP.auctionForge[fk1])))
-                                or (eng.scanForgeMap and (eng.scanForgeMap[fk] or (fk1 and eng.scanForgeMap[fk1])))
-                            if lt == nil or lt <= (cur.doneTier or -1) then
-                                forgeOk = false
-                            end
-                        end
-                        local stGain = (cur.gainNowStats and cur.gainNowStats > 0) and cur.gainNowStats or (titanDupOk and (cur.remainStats or 0) or 0)
-                        local gpsOk = cur.isRecipe or (maxPerStat <= 0) or (stGain > 0 and (liveBo / stGain) <= maxPerStat)
-                        if recipeOk and forgeOk and gpsOk and (maxAllow <= 0 or liveBo <= maxAllow) and liveBo <= availMoney and (availMoney - liveBo) >= resAllow then
-                            if (bestBo == nil) or liveBo < bestBo then
-                                bestIdx, bestBo = li, liveBo
-                            end
-                        end
-                    end
-                end
-                if bestIdx and bestBo then
-                    eng.lastSendAt = now
-                    local moneyBefore = (type(GetMoney) == "function" and tonumber(GetMoney())) or 0
-                    local okCall = pcall(PlaceAuctionBid, "list", bestIdx, bestBo)
-                    if okCall then
-                        local dkey = cur.dedupKey or tostring(cur.itemId)
-                        eng.sessionBought[dkey] = true
-                        eng.lastBlizzBuy = { dkey = dkey, buyout = bestBo, stats = cur.gainNowStats or 0, at = now }
-                        eng.boughtCount = eng.boughtCount + 1
-                        eng.spentCopper = eng.spentCopper + bestBo
-                        local moneyAfter = (type(GetMoney) == "function" and tonumber(GetMoney())) or moneyBefore
-                        local unreflected = math_min(bestBo, math_max(0, moneyAfter - (moneyBefore - bestBo)))
-                        eng.pendingSpentCopper = (eng.pendingSpentCopper or 0) + unreflected
-                        eng.gainedStats = eng.gainedStats + (cur.gainNowStats or 0)
-                        if cur.isRecipe then
-                            AP.Chat(string.format(
-                                "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплен рецепт:|r %s (|cff38bdf8%s|r) за %s",
-                                ItemColorName(cur), tostring(cur.recipeProfName or "Рецепт"), FormatCoinsPlain(bestBo)
-                            ))
-                        elseif (cur.gainNowStats or 0) <= 0 and (cur.remainStats or 0) > 0 then
-                            AP.Chat(string.format(
-                                "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплен дубль (до Титана):|r %s (до 90%%: |cff40ff40+%d стат|r) за %s",
-                                ItemColorName(cur), cur.remainStats or 0, FormatCoinsPlain(bestBo)
-                            ))
-                        else
-                            AP.Chat(string.format(
-                                "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплено:|r %s (|cff40ff40+%d стат|r) за %s",
-                                ItemColorName(cur), cur.gainNowStats or 0, FormatCoinsPlain(bestBo)
-                            ))
-                        end
-                    else
-                        eng.failedCount = eng.failedCount + 1
-                    end
-                else
-                    eng.skippedCount = eng.skippedCount + 1
-                end
-                AdvanceBuyQueue()
+                ExecuteBlizzBuyStep()
             end
+            return
+        end
+
+        if eng.state == "BLIZZ_WAIT_RESULT" then
+            local b = eng.pendingBlizzBuy
+            if not b then
+                AdvanceBuyQueue()
+                return
+            end
+            local curM = (type(GetMoney) == "function" and tonumber(GetMoney())) or b.moneyBefore
+            if (b.moneyBefore or 0) > 0 and curM <= ((b.moneyBefore or 0) - (b.buyout or 0)) then
+                ConfirmBlizzBuy()
+                return
+            end
+            if eng.timeoutAt > 0 and now >= eng.timeoutAt then
+                RejectBlizzBuy("Сервер не подтвердил списание золота (покупка не прошла)")
+            end
+            return
         end
     end)
 
@@ -1142,7 +1289,7 @@ do
 
         if op == "HELLO" then
             local pah = rawget(_G, "PrimeAH")
-            if pah and pah.serverOk == nil then
+            if pah then
                 pah.serverOk = (t[1] == "1")
             end
             return
@@ -1236,11 +1383,11 @@ do
             }
         elseif op == "IE" and eng.state == "BUY_FETCH_LOTS" and eng.curSeq and tonumber(t[1]) == eng.curSeq then
             eng.curSeq = nil
-            local ieSt = tostring(t[4] or t[3] or "")
-            if (ieSt == "busy" or (t[3] == "busy") or (t[4] == "busy")) and (eng.retries or 0) < 3 then
+            local ieSt = tostring(t[4] or t[3] or ""):lower()
+            if (ieSt == "busy" or ieSt == "throttle" or ieSt == "cooldown") and (eng.retries or 0) < 3 then
                 eng.retries = (eng.retries or 0) + 1
                 eng.fetchedLots = nil
-                eng.waitUntil = GetTime() + (AH_BUSY_RETRY * eng.retries)
+                eng.waitUntil = GetTime() + ((eng.retries == 1 and 0.45) or (0.75 * eng.retries))
                 eng.timeoutAt = 0
                 return
             end
@@ -1314,23 +1461,18 @@ do
                     end
                     local stGain = pb.liveStats or pb.item.gainNowStats or 0
                     eng.gainedStats = eng.gainedStats + stGain
-                    if pb.item.isRecipe then
-                        AP.Chat(string.format(
-                            "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплен рецепт:|r %s (|cff38bdf8%s|r) за %s",
-                            ItemColorName(pb.item), tostring(pb.item.recipeProfName or "Рецепт"), FormatCoinsPlain(pb.lot.buyout)
-                        ))
-                    elseif stGain <= 0 and (pb.item.remainStats or 0) > 0 then
-                        AP.Chat(string.format(
-                            "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплен дубль (до Титана):|r %s (до 90%%: |cff40ff40+%d стат|r) за %s",
-                            ItemColorName(pb.item), pb.item.remainStats or 0, FormatCoinsPlain(pb.lot.buyout)
-                        ))
-                    else
-                        AP.Chat(string.format(
-                            "|cff38bdf8[AttuneParser Аук]|r |cff40ff40Куплено:|r %s (|cff40ff40+%d стат|r) за %s",
-                            ItemColorName(pb.item), stGain, FormatCoinsPlain(pb.lot.buyout)
-                        ))
-                    end
+                    AnnounceAuctionPurchase(pb.item, pb.lot.buyout or 0, stGain)
                 else
+                    if IsTransientAuctionErr(srvMsg) and (pb.retries or 0) < 2 then
+                        pb.retries = (pb.retries or 0) + 1
+                        eng.pendingBid = pb
+                        eng.state = "BUY_SEND_BID"
+                        eng.waitUntil = math_max(NextSafeSendAt(), GetTime() + (0.85 * pb.retries))
+                        eng.timeoutAt = 0
+                        eng.statusText = string.format("Охлаждение сервера, повтор %d/2...", pb.retries)
+                        FireEngineUpdate()
+                        return
+                    end
                     if pb.lot and pb.lot.id then eng.failedLotIds[pb.lot.id] = true end
                     eng.failedCount = eng.failedCount + 1
                     eng.lastErr = srvMsg
@@ -1361,6 +1503,7 @@ do
     engEv:RegisterEvent("PLAYER_MONEY")
     engEv:RegisterEvent("AUCTION_ITEM_LIST_UPDATE")
     engEv:RegisterEvent("CHAT_MSG_SYSTEM")
+    engEv:RegisterEvent("UI_ERROR_MESSAGE")
     engEv:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         if event == "CHAT_MSG_ADDON" then
             if IsServerAHMsg(a3, a4) then
@@ -1368,23 +1511,41 @@ do
             end
         elseif event == "PLAYER_MONEY" then
             eng.pendingSpentCopper = 0
-        elseif event == "CHAT_MSG_SYSTEM" and type(a1) == "string" and eng.lastBlizzBuy then
-            local lb = eng.lastBlizzBuy
-            if (GetTime() - (lb.at or 0)) <= 2.5 then
-                local low = AP.Norm and AP.Norm(a1) or a1:lower()
-                if low:find("не удал", 1, true) or low:find("недостаточн", 1, true) or low:find("уже выкуп", 1, true)
-                   or low:find("лот не найд", 1, true) or low:find("слишком част", 1, true) or low:find("внутренн", 1, true) then
-                    eng.lastBlizzBuy = nil
-                    if lb.dkey then eng.sessionBought[lb.dkey] = nil end
-                    eng.boughtCount = math_max(0, (eng.boughtCount or 1) - 1)
-                    eng.spentCopper = math_max(0, (eng.spentCopper or 0) - (lb.buyout or 0))
-                    eng.gainedStats = math_max(0, (eng.gainedStats or 0) - (lb.stats or 0))
-                    eng.failedCount = (eng.failedCount or 0) + 1
-                    eng.statusText = a1
-                    FireEngineUpdate()
+            if eng.state == "BLIZZ_WAIT_RESULT" and eng.pendingBlizzBuy then
+                local b = eng.pendingBlizzBuy
+                local curM = (type(GetMoney) == "function" and tonumber(GetMoney())) or (b.moneyBefore or 0)
+                if curM < (b.moneyBefore or 0) then
+                    ConfirmBlizzBuy()
                 end
-            else
-                eng.lastBlizzBuy = nil
+            end
+        elseif event == "UI_ERROR_MESSAGE" and eng.state == "BLIZZ_WAIT_RESULT" and eng.pendingBlizzBuy then
+            RejectBlizzBuy(type(a1) == "string" and a1 or "Ошибка выкупа")
+        elseif event == "CHAT_MSG_SYSTEM" and type(a1) == "string" then
+            if eng.state == "BLIZZ_WAIT_RESULT" and eng.pendingBlizzBuy then
+                if IsBlizzAuctionFailMsg(a1) then
+                    RejectBlizzBuy(a1)
+                    return
+                elseif IsBlizzAuctionWinMsg(a1) then
+                    ConfirmBlizzBuy()
+                    return
+                end
+            end
+            if eng.lastBlizzBuy then
+                local lb = eng.lastBlizzBuy
+                if (GetTime() - (lb.at or 0)) <= 2.5 then
+                    if IsBlizzAuctionFailMsg(a1) then
+                        eng.lastBlizzBuy = nil
+                        if lb.dkey then eng.sessionBought[lb.dkey] = nil end
+                        eng.boughtCount = math_max(0, (eng.boughtCount or 1) - 1)
+                        eng.spentCopper = math_max(0, (eng.spentCopper or 0) - (lb.buyout or 0))
+                        eng.gainedStats = math_max(0, (eng.gainedStats or 0) - (lb.stats or 0))
+                        eng.failedCount = (eng.failedCount or 0) + 1
+                        eng.statusText = a1
+                        FireEngineUpdate()
+                    end
+                else
+                    eng.lastBlizzBuy = nil
+                end
             end
         elseif event == "AUCTION_ITEM_LIST_UPDATE" then
             if eng.state == "BLIZZ_BUY" then
@@ -1869,22 +2030,32 @@ do
                             local canSingle = baseCanBuy and (code ~= "unverified_forge")
                             r._isDupDash = isDupDash
                             r._canAnySingle = canSingle or isDupDash
+                            -- Keep buyBtn enabled so clicks never fall through to parent row's SearchByName
+                            r.buyBtn:Enable()
                             PS.PaintBtn(r.buyBtn, "dark")
                             if code == "bought" then
+                                r._buyAction = "bought"
                                 r.buyBtn.label:SetText("|cff34d399ОК|r")
-                                r.buyBtn:Disable()
                                 r.buyBtn:SetAlpha(0.65)
                             elseif canSingle then
+                                r._buyAction = "buy"
                                 r.buyBtn.label:SetText(elig and "|cff86efacКуп.|r" or "Куп.")
-                                r.buyBtn:Enable()
                                 r.buyBtn:SetAlpha(elig and 1.0 or 0.72)
                             elseif isDupDash then
+                                r._buyAction = "dup"
                                 r.buyBtn.label:SetText("|cffcbd5e1-|r")
-                                r.buyBtn:Enable()
                                 r.buyBtn:SetAlpha(0.75)
+                            elseif engineBusy then
+                                r._buyAction = "busy"
+                                r.buyBtn.label:SetText("|cff94a3b8...|r")
+                                r.buyBtn:SetAlpha(0.55)
+                            elseif it.commodity and (not it.own) and ((it.buyout or 0) > 0) then
+                                r._buyAction = "commodity"
+                                r.buyBtn.label:SetText("|cff38bdf8Откр|r")
+                                r.buyBtn:SetAlpha(0.85)
                             else
+                                r._buyAction = "none"
                                 r.buyBtn.label:SetText("-")
-                                r.buyBtn:Disable()
                                 r.buyBtn:SetAlpha(0.35)
                             end
                         end
@@ -1922,7 +2093,26 @@ do
             r.buyBtn = PS.MakeBtn(r, 46, 20, "Куп.", "dark")
             r.buyBtn:SetPoint("RIGHT", r, "RIGHT", -4, 0)
             r.buyBtn:SetScript("OnClick", function()
-                if r._it then AP:BuySingleAuctionCandidate(r._it) end
+                local it = r._it
+                if not it then return end
+                local act = r._buyAction
+                if act == "buy" or act == "dup" or (not act and r._canAnySingle) then
+                    AP:BuySingleAuctionCandidate(it)
+                elseif act == "busy" then
+                    if AP.aucEngine then
+                        AP.aucEngine.statusText = "Дождитесь завершения текущей операции"
+                        AP:Fire("AUCTION_ENGINE_UPDATED", AP.aucEngine.state)
+                    end
+                elseif act == "commodity" then
+                    local pah = rawget(_G, "PrimeAH")
+                    local openRow = it.primeRow or (it.itemId and {
+                        entry = it.itemId, randProp = it.randProp or 0,
+                        name = it.name, quality = it.quality, commodity = true,
+                    })
+                    if pah and pah.frame and pah.frame:IsShown() and openRow and type(pah.ShowCommodityBuy) == "function" then
+                        pcall(pah.ShowCommodityBuy, openRow)
+                    end
+                end
             end)
             r.buyBtn:SetScript("OnEnter", function(self)
                 local it = r._it
@@ -2001,7 +2191,7 @@ do
                     return
                 end
                 local pah = rawget(_G, "PrimeAH")
-                if pah then
+                if pah and pah.frame and pah.frame:IsShown() then
                     if pah.panels and pah.panels.itemBuy and pah.panels.itemBuy:IsShown() and it.primeLot and type(pah.panels.itemBuy.Select) == "function" then
                         pcall(pah.panels.itemBuy.Select, pah.panels.itemBuy, it.primeLot)
                         return
@@ -2295,7 +2485,7 @@ do
         if aucFrame and aucFrame:IsShown() then
             aucData = cands
             local isScanning = eng and (eng.state == "SCANNING" or (eng.state == "WAIT_HELLO" and eng.waitHelloGoal == "SCAN"))
-            local isBuying = eng and (eng.state == "BUY_FETCH_LOTS" or eng.state == "BUY_SEND_BID" or eng.state == "BUY_WAIT_RESULT" or eng.state == "BLIZZ_BUY" or (eng.state == "WAIT_HELLO" and type(eng.waitHelloGoal) == "table"))
+            local isBuying = eng and (eng.state == "BUY_FETCH_LOTS" or eng.state == "BUY_SEND_BID" or eng.state == "BUY_WAIT_RESULT" or eng.state == "BLIZZ_BUY" or eng.state == "BLIZZ_WAIT_RESULT" or (eng.state == "WAIT_HELLO" and type(eng.waitHelloGoal) == "table"))
 
             if isScanning then
                 aucFrame.scanBtn.label:SetText("|cffff7878Стоп скан|r")

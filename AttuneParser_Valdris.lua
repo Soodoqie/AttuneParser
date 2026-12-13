@@ -574,7 +574,16 @@ do
         return bag, slot
     end
 
+    local function IsBagSlotLocked(bag, slot)
+        if not bag or not slot or type(GetContainerItemInfo) ~= "function" then return false end
+        local _, _, lck = GetContainerItemInfo(bag, slot)
+        return (lck == true or lck == 1)
+    end
+
     local function FindFreeNormalBagSlot()
+        local now = GetTime()
+        local skipRestored = (vp.lastRestoreBag ~= nil and vp.lastRestoreSlot ~= nil and now < ((vp.lastRestoreAt or 0) + 0.8))
+        local fallbackB, fallbackS = nil, nil
         for bag = 0, 4 do
             local allow = true
             if bag > 0 and type(GetContainerNumFreeSlots) == "function" then
@@ -586,13 +595,18 @@ do
             if allow then
                 local nSlots = (type(GetContainerNumSlots) == "function" and GetContainerNumSlots(bag)) or 0
                 for slot = 1, nSlots do
-                    if not (type(GetContainerItemLink) == "function" and GetContainerItemLink(bag, slot)) then
-                        return bag, slot
+                    if not (type(GetContainerItemLink) == "function" and GetContainerItemLink(bag, slot))
+                       and not IsBagSlotLocked(bag, slot) then
+                        if skipRestored and bag == vp.lastRestoreBag and slot == vp.lastRestoreSlot then
+                            if not fallbackB then fallbackB, fallbackS = bag, slot end
+                        else
+                            return bag, slot
+                        end
                     end
                 end
             end
         end
-        return nil, nil
+        return fallbackB, fallbackS
     end
 
     local function ClearCursorSafe()
@@ -1096,7 +1110,11 @@ do
                         local eqForge = ResolveEquipForge(eqDef.id, eid)
                         if eqForge < wantMax then
                             local name, q, ilvl, equipLoc = ResolveItemEquipMeta(link, eid)
-                            if equipLoc and slotLocs[equipLoc] and (tonumber(q) or 0) >= 2 then
+                            if not equipLoc or equipLoc == "" then
+                                local didNeed
+                                seenWarm, didNeed = TryWarmValdrisItem(eid, seenWarm, slotLocs)
+                                if didNeed then needsWarm = true end
+                            elseif slotLocs[equipLoc] and (tonumber(q) or 0) >= 2 then
                                 local sfx = AP.ExtractSuffix and AP.ExtractSuffix(link) or 0
                                 if EvalItemForValdris(eid, sfx, eqForge, wantMax, link, equipLoc, nil, nil, eqDef.id) then
                                     totalEligible = totalEligible + 1
@@ -1373,6 +1391,57 @@ do
         return true, "selected"
     end
 
+    -- Release ItemProgressItemSlot lock if Custom_ItemProgress kept the upgraded bag slot bound
+    local function ClearValdrisSlotIfLocked(force)
+        if IsValdrisDispTabOpen() then return false end
+        local ipSlot = rawget(_G, "ItemProgressItemSlot")
+        if type(ipSlot) ~= "table" then return false end
+        local clickFn = rawget(_G, "ItemProgressSlot_OnClick")
+        if type(clickFn) ~= "function" and type(ipSlot.GetScript) == "function" then
+            clickFn = ipSlot:GetScript("OnClick")
+        end
+        if type(clickFn) ~= "function" then return false end
+        if not force then
+            local hasItem = ipSlot.hasItem or ipSlot.item or ipSlot.bag or ipSlot.slot
+            if not hasItem and ipSlot.icon and type(ipSlot.icon.GetTexture) == "function" then
+                hasItem = (ipSlot.icon:GetTexture() ~= nil)
+            end
+            if not hasItem and type(ipSlot.GetName) == "function" then
+                local nm = ipSlot:GetName()
+                local texObj = nm and rawget(_G, nm .. "IconTexture")
+                if texObj and type(texObj.GetTexture) == "function" then
+                    hasItem = (texObj:GetTexture() ~= nil)
+                end
+            end
+            if not hasItem then
+                local ipf = rawget(_G, "ItemProgressFrame")
+                if ipf and ipf.ItemName and type(ipf.ItemName.GetText) == "function" then
+                    local t = ipf.ItemName:GetText()
+                    hasItem = (type(t) == "string" and t ~= "")
+                end
+            end
+            if not hasItem then return false end
+        end
+        pcall(clickFn, ipSlot, "RightButton")
+        ClearCursorSafe()
+        return true
+    end
+
+    local function TryUnlockValdrisRec(rec)
+        if not rec or rec.clearedSlotLock then return false end
+        rec.clearedSlotLock = true
+        return ClearValdrisSlotIfLocked(true)
+    end
+
+    local function CapValdrisNextDoAt(nowTs)
+        local t = nowTs or GetTime()
+        if (vp.nextDoAt or 0) > (t + 5.0) then
+            vp.nextDoAt = t
+        end
+    end
+
+    local UNPAIRED_EQUIP_SLOTS = { [1]=true, [2]=true, [3]=true, [5]=true, [6]=true, [7]=true, [8]=true, [9]=true, [10]=true, [15]=true, [18]=true }
+
     function AP:PickBagItemForValdris(bag, slot)
         if AP.IsInCombat() then
             return false, "В бою недоступно"
@@ -1407,6 +1476,9 @@ do
         if busy then return false, (why == "combat") and "В бою нельзя снимать вещи" or "Персонаж мертв" end
         if type(SpellIsTargeting) == "function" and SpellIsTargeting() then
             return false, "Курсор занят заклинанием"
+        end
+        if opts and opts.silent then
+            ClearCursorSafe()
         end
         if type(CursorHasItem) == "function" and CursorHasItem() then
             return false, "Освободите курсор"
@@ -1508,11 +1580,27 @@ do
            or (type(SpellIsTargeting) == "function" and SpellIsTargeting()) then
             return false
         end
-        if (not vp.running) and (now - (vp.lastRestoreTryAt or 0)) < 0.20 then
+        if type(GetInventoryItemLink) == "function" and GetInventoryItemLink("player", r.invSlot) then
+            local finalKnown = tonumber(r.knownForge)
+            if finalKnown and finalKnown >= 0 then
+                AP.forgeEquip = AP.forgeEquip or {}
+                AP.forgeEquip[r.invSlot] = finalKnown
+            end
+            vp.activeEquippedRestore = nil
+            vp.lastRestoreTryAt = 0
+            vp.nextSwapAt = now + 0.12
             return false
         end
-        if type(GetInventoryItemLink) == "function" and GetInventoryItemLink("player", r.invSlot) then
-            vp.activeEquippedRestore = nil
+        if r.equipConfirmAt then
+            if (now - r.equipConfirmAt) < 0.45 then
+                r.confirmWaiting = true
+                return false
+            end
+            r.equipConfirmAt = nil
+            r.confirmWaiting = nil
+        end
+        local minGap = vp.running and 0.12 or 0.20
+        if (now - (vp.lastRestoreTryAt or 0)) < minGap then
             return false
         end
         if type(PickupContainerItem) ~= "function" or type(EquipCursorItem) ~= "function" then return false end
@@ -1540,55 +1628,77 @@ do
         end
         if bestB and bestS then
             r.startedAt = r.startedAt or now
-            if type(GetContainerItemInfo) == "function" then
-                local _, _, isLocked = GetContainerItemInfo(bestB, bestS)
-                if isLocked == true or isLocked == 1 then
-                    vp.lastRestoreTryAt = now
-                    if (now - (r.startedAt or now)) > 4.0 then
-                        vp.activeEquippedRestore = nil
-                        if DEFAULT_CHAT_FRAME then
-                            AP.Chat("|cffffb020[Прогрессия]|r Не удалось надеть обратно " .. tostring(r.entry or "вещь") .. " (слот заблокирован) - оставлена в сумке.")
-                        end
+            local function finishRestoreFailure(reasonTag)
+                ClearCursorSafe()
+                if (r.restoreTries or 0) >= 6 or (now - (r.startedAt or now)) > 3.2 then
+                    vp.activeEquippedRestore = nil
+                    vp.lastRestoreTryAt = 0
+                    if DEFAULT_CHAT_FRAME then
+                        AP.Chat("|cffffb020[Прогрессия]|r Не удалось надеть обратно " .. tostring(r.entry or "вещь") .. reasonTag .. " - оставлена в сумке.")
                     end
-                    return false
                 end
+                return false
             end
+            local slotLocked = IsBagSlotLocked(bestB, bestS)
+            if slotLocked and TryUnlockValdrisRec(r) then
+                slotLocked = IsBagSlotLocked(bestB, bestS)
+            end
+            if slotLocked then
+                r.lockedRestoreWait = true
+                vp.lastRestoreTryAt = now
+                if (now - (r.startedAt or now)) > 3.2 then
+                    vp.activeEquippedRestore = nil
+                    vp.lastRestoreTryAt = 0
+                    if DEFAULT_CHAT_FRAME then
+                        AP.Chat("|cffffb020[Прогрессия]|r Не удалось надеть обратно " .. tostring(r.entry or "вещь") .. " (слот заблокирован) - оставлена в сумке.")
+                    end
+                end
+                return false
+            end
+            r.lockedRestoreWait = nil
             vp.lastRestoreTryAt = now
             r.restoreTries = (r.restoreTries or 0) + 1
             vp.pauseEquipUntil = now + 4.0
             local okPickBag = pcall(PickupContainerItem, bestB, bestS)
-            if okPickBag and (type(CursorHasItem) ~= "function" or CursorHasItem()) then
-                local eqOk = false
-                if not (AP.IsCombatLocked and AP.IsCombatLocked()) then
-                    eqOk = pcall(EquipCursorItem, r.invSlot)
-                else
-                    ClearCursorSafe()
-                    return false
-                end
-                if (not eqOk) or (type(CursorHasItem) == "function" and CursorHasItem()) then
-                    ClearCursorSafe()
-                    if (r.restoreTries or 0) >= 6 or (now - (r.startedAt or now)) > 4.0 then
-                        vp.activeEquippedRestore = nil
-                        if DEFAULT_CHAT_FRAME then
-                            AP.Chat("|cffffb020[Прогрессия]|r Не удалось надеть обратно " .. tostring(r.entry or "вещь") .. " - оставлена в сумке.")
-                        end
-                    end
-                    return false
-                end
+            if (not okPickBag or (type(CursorHasItem) == "function" and not CursorHasItem())) and TryUnlockValdrisRec(r) then
+                okPickBag = pcall(PickupContainerItem, bestB, bestS)
+            end
+            if not okPickBag or (type(CursorHasItem) == "function" and not CursorHasItem()) then
+                return finishRestoreFailure("")
+            end
+            if AP.IsCombatLocked and AP.IsCombatLocked() then
                 ClearCursorSafe()
-                vp.activeEquippedRestore = nil
-                local finalF = math_max(bestF, tonumber(r.knownForge) or -1)
-                if finalF >= 0 then
-                    AP.forgeEquip = AP.forgeEquip or {}
-                    AP.forgeEquip[r.invSlot] = finalF
+                return false
+            end
+            local eqOk = pcall(EquipCursorItem, r.invSlot)
+            if ((not eqOk) or (type(CursorHasItem) == "function" and CursorHasItem()))
+               and UNPAIRED_EQUIP_SLOTS[r.invSlot]
+               and type(_G.AutoEquipCursorItem) == "function"
+               and not (type(GetInventoryItemLink) == "function" and GetInventoryItemLink("player", r.invSlot)) then
+                pcall(_G.AutoEquipCursorItem)
+                if type(CursorHasItem) ~= "function" or not CursorHasItem() then
+                    eqOk = true
                 end
-                return true
+            end
+            if (not eqOk) or (type(CursorHasItem) == "function" and CursorHasItem()) then
+                return finishRestoreFailure("")
             end
             ClearCursorSafe()
-            if (r.restoreTries or 0) >= 6 or (now - (r.startedAt or now)) > 4.0 then
-                vp.activeEquippedRestore = nil
+            vp.lastRestoreBag, vp.lastRestoreSlot, vp.lastRestoreAt = bestB, bestS, now
+            local finalF = math_max(bestF, tonumber(r.knownForge) or -1)
+            if finalF >= 0 then
+                AP.forgeEquip = AP.forgeEquip or {}
+                AP.forgeEquip[r.invSlot] = finalF
             end
-            return false
+            if type(GetInventoryItemLink) == "function" and not GetInventoryItemLink("player", r.invSlot) then
+                r.equipConfirmAt = now
+                r.confirmWaiting = true
+                return true
+            end
+            vp.activeEquippedRestore = nil
+            vp.lastRestoreTryAt = 0
+            vp.nextSwapAt = now + 0.10
+            return true
         end
         if not vp.pendingRelocate and not vp.deferredDo then
             vp.activeEquippedRestore = nil
@@ -2119,8 +2229,6 @@ do
                 local _, _, lck = GetContainerItemInfo(b, s)
                 if lck == true or lck == 1 then return true end
             end
-            local _, _, _, equipLoc = ResolveItemEquipMeta(lk, e)
-            if not equipLoc or equipLoc == "" then return true end
             return false
         end
         if rec.bag and rec.slot and checkSlot(rec.bag, rec.slot) then
@@ -2225,21 +2333,17 @@ do
             local activeCand = findActiveBagCand(ar)
             if activeCand then
                 ar.lockWaitAt = nil
+                ar.startedAt = nil
                 ar.bag, ar.slot = activeCand.bag, activeCand.slot
                 cand = activeCand
             else
-                if IsActiveBagItemLockedOrWarming(ar) then
-                    ar.lockWaitAt = ar.lockWaitAt or now
-                    if (now - ar.lockWaitAt) < 1.5 then
-                        AP:ScheduleValdrisStep(0.06)
-                        return false, "active_slot_locked"
-                    end
-                end
                 ar.lockWaitAt = nil
                 RestoreActiveEquippedItem()
                 if vp.activeEquippedRestore then
-                    AP:ScheduleValdrisStep(0.25)
-                    return false, "restoring_equip"
+                    local retryDelay = ar.confirmWaiting and 0.05
+                        or ((ar.lockedRestoreWait or (ar.restoreTries or 0) <= 2) and 0.08 or 0.15)
+                    AP:ScheduleValdrisStep(retryDelay)
+                    return false, ar.lockedRestoreWait and "active_slot_locked" or "restoring_equip"
                 end
                 cands, _, needsWarm = AP:GetValdrisCandidates()
                 cand = cands[1]
@@ -2254,10 +2358,13 @@ do
                 cand = activeCand
             else
                 if IsActiveBagItemLockedOrWarming(br) then
-                    br.lockWaitAt = br.lockWaitAt or now
-                    if (now - br.lockWaitAt) < 1.5 then
-                        AP:ScheduleValdrisStep(0.06)
-                        return false, "active_slot_locked"
+                    TryUnlockValdrisRec(br)
+                    if IsActiveBagItemLockedOrWarming(br) then
+                        br.lockWaitAt = br.lockWaitAt or now
+                        if (now - br.lockWaitAt) < 1.2 then
+                            AP:ScheduleValdrisStep(0.06)
+                            return false, "active_slot_locked"
+                        end
                     end
                 end
                 br.lockWaitAt = nil
@@ -2332,6 +2439,11 @@ do
         end
 
         if cand.isEquipped then
+            local swapWait = (vp.nextSwapAt or 0) - now
+            if swapWait > 0 then
+                AP:ScheduleValdrisStep(math_max(0.02, swapWait))
+                return false, "equip_settle"
+            end
             local okEq, resEq = AP:PickEquippedItemForValdris(cand.invSlot, {
                 silent = true,
                 keepPicker = true,
@@ -2441,9 +2553,10 @@ do
             SendIProgSrv("ACMSG_IPROG_SYNC", "")
         end
         vp.running = true
-        if (vp.nextDoAt or 0) > (GetTime() + 12.0) then
-            vp.nextDoAt = GetTime()
+        if not (type(SpellIsTargeting) == "function" and SpellIsTargeting()) then
+            ClearCursorSafe()
         end
+        CapValdrisNextDoAt()
         vp.skip = {}
         vp.skipItem = {}
         vp.skipItemAny = {}
@@ -2480,6 +2593,8 @@ do
         end
         vp.doneCount = 0
         vp.cleanStreak = 0
+        vp.nextSwapAt = 0
+        vp.lastRestoreBag, vp.lastRestoreSlot, vp.lastRestoreAt = nil, nil, 0
         vp.warmRetries = 0
         vp.warmAttempts = {}
         vp.lastError = nil
@@ -2490,7 +2605,7 @@ do
         vp.pendingBankReturn = nil
         vp.pendingRelocate = nil
         vp.deferredDo = nil
-        if vp.activeEquippedRestore and ((vp.activeEquippedRestore.restoreTries or 0) >= 6 or (GetTime() - (vp.activeEquippedRestore.startedAt or GetTime())) > 4.0) then
+        if vp.activeEquippedRestore and ((vp.activeEquippedRestore.restoreTries or 0) >= 6 or (GetTime() - (vp.activeEquippedRestore.startedAt or GetTime())) > 3.2) then
             vp.activeEquippedRestore = nil
         end
         if vp.activeBankReturn and (vp.bankSpaceFull or (vp.activeBankReturn.returnTries or 0) >= 5 or (GetTime() - (vp.activeBankReturn.startedAt or GetTime())) > 4.0) then
@@ -2498,6 +2613,21 @@ do
         end
         vp.bankSpaceFull = false
         if vpPicker and vpPicker:IsShown() then vpPicker:Hide() end
+        local initCands = AP:GetValdrisCandidates()
+        if #initCands == 0 and type(GetContainerNumSlots) == "function" then
+            local anyBagLocked = false
+            for b = 0, 4 do
+                local nS = GetContainerNumSlots(b) or 0
+                for s = 1, nS do
+                    if IsBagSlotLocked(b, s) then
+                        anyBagLocked = true
+                        break
+                    end
+                end
+                if anyBagLocked then break end
+            end
+            if anyBagLocked then ClearValdrisSlotIfLocked() end
+        end
         RefreshValdrisBar()
         return AP:RunValdrisStep()
     end
@@ -3457,7 +3587,7 @@ do
                 vp.activeEquippedRestore = nil
                 vp.activeBankReturn = nil
                 vp.bankSpaceFull = false
-                if (vp.nextDoAt or 0) > (GetTime() + 12.0) then vp.nextDoAt = GetTime() end
+                CapValdrisNextDoAt()
                 local sum = AP:GetValdrisUpgradeSummary(false)
                 AP.Chat(string.format("|cff38bdf8[Прогрессия]|r Найдено к улучшению: %d (цель<=%d, сорт=%s, Банк вещей=%s, надетые=%s).",
                     sum.totalEligible or 0, sum.maxTier or 3, tostring(sum.sortMode or "default"), sum.includeBank and "да" or "нет", sum.includeEquipped and "да" or "нет"))
@@ -3706,9 +3836,15 @@ do
                     vp.absorbedMaxSession = {}
                     vp.sortMetaCache = {}
                     vp.readyInfo = {}
+                    vp.swapAttempts = {}
+                    vp.staleSlotHits = {}
+                    vp.unequipRetries = {}
+                    vp.bankTakeRetries = {}
+                    vp.throttleStreak = 0
                     vp.doneCount = 0
                     vp.warmRetries = 0
                     vp.warmAttempts = {}
+                    CapValdrisNextDoAt()
                     vp.barWarmCount = 0
                     vp.barWarmScheduled = false
                     vp.lastError = nil
