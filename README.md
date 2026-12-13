@@ -1,37 +1,34 @@
 <div align="center">
 
-<img src=".github/assets/banner-drain.jpg" alt="AttuneParser — Attunement // Valdris Forge // ATREW // 3.3.5a" width="100%" />
+<a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><img src=".github/assets/banner-live.svg" alt="AttuneParser — Animated Drain Gothic Banner" width="100%" /></a>
 
 <br/>
 
-[![Latest Release](https://img.shields.io/github/v/release/Soodoqie/AttuneParser?style=for-the-badge&logo=github&logoColor=e4e4e7&color=18181b&labelColor=050505&label=RELEASE)](https://github.com/Soodoqie/AttuneParser/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Soodoqie/AttuneParser/total?style=for-the-badge&color=18181b&labelColor=050505&label=DOWNLOADS)](https://github.com/Soodoqie/AttuneParser/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/Soodoqie/AttuneParser/release.yml?style=for-the-badge&logo=githubactions&logoColor=e4e4e7&color=18181b&labelColor=050505&label=TESTS)](https://github.com/Soodoqie/AttuneParser/actions)
-[![WoW 3.3.5a](https://img.shields.io/badge/WOW-3.3.5A%20PRIME-18181b?style=for-the-badge&labelColor=050505)](https://github.com/Soodoqie/AttuneParser)
-[![Telegram](https://img.shields.io/badge/TG-@sodooqie-18181b?style=for-the-badge&logo=telegram&logoColor=e4e4e7&labelColor=050505)](https://t.me/sodooqie)
-
 <p>
-  <a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><strong>† Скачать ZIP</strong></a>
-  &nbsp;·&nbsp;
-  <a href="#features">Возможности</a>
-  &nbsp;·&nbsp;
-  <a href="#tabs">Вкладки</a>
-  &nbsp;·&nbsp;
-  <a href="#install">Установка</a>
-  &nbsp;·&nbsp;
-  <a href="CHANGELOG.md">Changelog</a>
+  <a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><img src=".github/assets/btn-download.svg" height="42" alt="Скачать ZIP v1.6.0" /></a>
+  <a href="#features"><img src=".github/assets/btn-features.svg" height="42" alt="Возможности" /></a>
+  <a href="#tabs"><img src=".github/assets/btn-tabs.svg" height="42" alt="Вкладки /ap" /></a>
+  <a href="CHANGELOG.md"><img src=".github/assets/btn-changelog.svg" height="42" alt="Changelog" /></a>
+  <a href="https://t.me/sodooqie"><img src=".github/assets/btn-tg.svg" height="42" alt="Telegram @sodooqie" /></a>
 </p>
 
+<p>
+  <a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><img src="https://img.shields.io/github/v/release/Soodoqie/AttuneParser?style=flat-square&color=d4d4d8&labelColor=09090b&label=release" alt="Release" /></a>
+  <a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><img src="https://img.shields.io/github/downloads/Soodoqie/AttuneParser/total?style=flat-square&color=27272a&labelColor=09090b&label=downloads" alt="Downloads" /></a>
+  <a href="https://github.com/Soodoqie/AttuneParser/actions"><img src="https://img.shields.io/github/actions/workflow/status/Soodoqie/AttuneParser/release.yml?style=flat-square&color=27272a&labelColor=09090b&label=lupa+ci" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/wow-3.3.5a%20prime-27272a?style=flat-square&labelColor=09090b" alt="WoW 3.3.5a Prime" />
+</p>
+
+<img src=".github/assets/terminal-live.svg" alt="AttuneParser live runtime terminal" width="100%" />
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.png" />
-  <img src=".github/assets/divider-light.png" alt="" width="520" />
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-live-dark.svg" />
+  <img src=".github/assets/divider-live-light.svg" alt="" width="520" />
 </picture>
 
 </div>
 
 **AttuneParser** — серверно-синхронизированное ядро для системы **Поглощения предметов и ковки** на **WoW 3.3.5a (WoW Prime)**. Оформлен в стиле интерфейса **WoW Prime**, защищён от combat taint и ошибок `#134`, мгновенно переживает `/reload` без шторма запросов и служит общим источником данных для [**TalorianTP**](https://github.com/Soodoqie/TalorianTP).
-
----
 
 <a id="features"></a>
 
@@ -76,18 +73,10 @@
 </tr>
 </table>
 
-```txt
-// reload & stability architecture
-> passive login sync + AttuneAtlasDB hydration  → 0 duplicate server whispers on /reload
-> lazy zone analysis + PrimeCacheWarmer.Busy()  → 0 GetItemInfo / SetHyperlink storms
-> CompactItemStatsDB (1-line SavedVariables)    → ~20x smaller disk & Lua 5.1 load footprint
-> CI bytecode audit (OP_SETGLOBAL, <195 locals) → 35+ Lupa test suites green before every tag
-```
-
 <div align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.png" />
-  <img src=".github/assets/divider-light.png" alt="" width="460" />
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-live-dark.svg" />
+  <img src=".github/assets/divider-live-light.svg" alt="" width="460" />
 </picture>
 </div>
 
@@ -107,8 +96,8 @@
 
 <div align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.png" />
-  <img src=".github/assets/divider-light.png" alt="" width="460" />
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-live-dark.svg" />
+  <img src=".github/assets/divider-live-light.svg" alt="" width="460" />
 </picture>
 </div>
 
@@ -123,6 +112,8 @@
 <details>
 <summary><strong><code>›</code> Список слэш-команд (/ap)</strong></summary>
 
+<br/>
+
 | Команда | Действие |
 | --- | --- |
 | `/ap` | Открыть / закрыть главное окно |
@@ -135,13 +126,25 @@
 
 </details>
 
+<details>
+<summary><strong><code>›</code> Архитектура быстрого /reload и Zero-Taint</strong></summary>
+
+<br/>
+
+- Пассивная логин-синхронизация + гидратация Атласа из `AttuneAtlasDB` — **0 лишних серверных шепотов** при `/reload`.
+- Убран автопрогрев зон на входе, полная координация с `PrimeCacheWarmer.Busy()` — **0 волн `GetItemInfo` / `SetHyperlink`**.
+- Компактный 1-строчный формат `AttuneParserDB.itemStats` (`CompactItemStatsDB`) — в ~20 раз меньше вес `SavedVariables`.
+- Каждый тег проходит `test_static.py` (`OP_SETGLOBAL`, `< 195` локалов) и 35 прогонов `test_hardmode_tracks.py` в Lupa.
+
+</details>
+
 <div align="center">
 
 <br/>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.png" />
-  <img src=".github/assets/divider-light.png" alt="" width="380" />
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-live-dark.svg" />
+  <img src=".github/assets/divider-live-light.svg" alt="" width="380" />
 </picture>
 
 <br/>

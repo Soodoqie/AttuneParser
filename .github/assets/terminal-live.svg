@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="176" viewBox="0 0 900 176" role="img" aria-label="Animated runtime terminal for AttuneParser v1.6.0">
+  <defs>
+    <linearGradient id="tbg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0a0a0d" />
+      <stop offset="100%" stop-color="#050507" />
+    </linearGradient>
+    <linearGradient id="tborder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#52525b" />
+      <stop offset="50%" stop-color="#27272a" />
+      <stop offset="100%" stop-color="#71717a" />
+    </linearGradient>
+    <pattern id="tscan" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect width="4" height="1" fill="#ffffff" fill-opacity="0.025" />
+    </pattern>
+    <clipPath id="lclip0">
+      <rect class="rev rev0" x="24" y="44" width="852" height="22" />
+    </clipPath>
+    <clipPath id="lclip1">
+      <rect class="rev rev1" x="24" y="68" width="852" height="22" />
+    </clipPath>
+    <clipPath id="lclip2">
+      <rect class="rev rev2" x="24" y="92" width="852" height="22" />
+    </clipPath>
+    <clipPath id="lclip3">
+      <rect class="rev rev3" x="24" y="116" width="852" height="22" />
+    </clipPath>
+    <clipPath id="lclip4">
+      <rect class="rev rev4" x="24" y="140" width="852" height="22" />
+    </clipPath>
+  </defs>
+
+  <style><![CDATA[
+    .tHdr {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", Menlo, monospace;
+      font-size: 11px;
+      letter-spacing: 1.3px;
+      fill: #71717a;
+    }
+    .tPfx {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", Menlo, monospace;
+      font-size: 13px;
+      font-weight: 700;
+      fill: #ffffff;
+    }
+    .tMain {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", Menlo, monospace;
+      font-size: 13px;
+      fill: #d4d4d8;
+    }
+    .tDim {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", Menlo, monospace;
+      font-size: 13px;
+      fill: #8f8f99;
+    }
+    .cur {
+      animation: curBlink 0.95s steps(1, end) infinite;
+    }
+    @keyframes curBlink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+    .rev0 {
+      transform-box: fill-box;
+      transform-origin: left center;
+      animation: type0 13s steps(44, end) infinite;
+    }
+    @keyframes type0 {
+      0%, 3% { transform: scaleX(0); }
+      15%, 92% { transform: scaleX(1); }
+      96%, 100% { transform: scaleX(0); }
+    }
+    .rev1 {
+      transform-box: fill-box;
+      transform-origin: left center;
+      animation: type1 13s steps(44, end) infinite;
+    }
+    @keyframes type1 {
+      0%, 17% { transform: scaleX(0); }
+      29%, 92% { transform: scaleX(1); }
+      96%, 100% { transform: scaleX(0); }
+    }
+    .rev2 {
+      transform-box: fill-box;
+      transform-origin: left center;
+      animation: type2 13s steps(44, end) infinite;
+    }
+    @keyframes type2 {
+      0%, 31% { transform: scaleX(0); }
+      43%, 92% { transform: scaleX(1); }
+      96%, 100% { transform: scaleX(0); }
+    }
+    .rev3 {
+      transform-box: fill-box;
+      transform-origin: left center;
+      animation: type3 13s steps(44, end) infinite;
+    }
+    @keyframes type3 {
+      0%, 45% { transform: scaleX(0); }
+      57%, 92% { transform: scaleX(1); }
+      96%, 100% { transform: scaleX(0); }
+    }
+    .rev4 {
+      transform-box: fill-box;
+      transform-origin: left center;
+      animation: type4 13s steps(44, end) infinite;
+    }
+    @keyframes type4 {
+      0%, 59% { transform: scaleX(0); }
+      71%, 92% { transform: scaleX(1); }
+      96%, 100% { transform: scaleX(0); }
+    }
+  ]]></style>
+
+  <!-- Terminal frame -->
+  <rect x="1" y="1" width="898" height="174" rx="10" fill="url(#tbg)" stroke="url(#tborder)" stroke-width="1.15" />
+  <rect x="1" y="1" width="898" height="174" rx="10" fill="url(#tscan)" />
+
+  <!-- Top chrome bar -->
+  <path d="M 1 31 L 899 31" stroke="#27272a" stroke-width="1" />
+  <!-- Gothic diamond window pips -->
+  <polygon points="19,11 23,15 19,19 15,15" fill="#e4e4e7" />
+  <polygon points="33,11 37,15 33,19 29,15" fill="#71717a" />
+  <polygon points="47,11 51,15 47,19 43,15" fill="#3f3f46" />
+  <text class="tHdr" x="450" y="19" text-anchor="middle">†  attuneparser.lua  —  v1.6.0 runtime  —  30300  †</text>
+  <text class="tHdr" x="882" y="19" text-anchor="end">LUA 5.1</text>
+
+  <!-- Animated typed rows -->
+    <g clip-path="url(#lclip0)">
+      <text x="26" y="60"><tspan class="tPfx">$ </tspan><tspan class="tMain">/ap --sync --mode=passive</tspan></text>
+    </g>
+    <g clip-path="url(#lclip1)">
+      <text x="26" y="84"><tspan class="tPfx">[OK] </tspan><tspan class="tMain">offline db: 20,937 items · 20,827 RU names · 10,717 verified stats</tspan></text>
+    </g>
+    <g clip-path="url(#lclip2)">
+      <text x="26" y="108"><tspan class="tPfx">[OK] </tspan><tspan class="tMain">/reload profile: 0 extra whispers · 0 GetItemInfo storm · ~135KB cache</tspan></text>
+    </g>
+    <g clip-path="url(#lclip3)">
+      <text x="26" y="132"><tspan class="tPfx">[OK] </tspan><tspan class="tDim">active: ATREW_1129 milestones · Valdris BoE-safe · /ap stats · PrimeAH</tspan></text>
+    </g>
+    <g clip-path="url(#lclip4)">
+      <text x="26" y="156"><tspan class="tPfx">$ </tspan><tspan class="tDim">status -&gt; ZERO_TAINT · ready for TalorianTP bridge</tspan></text>
+    </g>
+
+  <!-- Blinking prompt cursor on bottom-right -->
+  <rect class="cur" x="872" y="150" width="8" height="13" rx="1" fill="#e4e4e7" />
+</svg>
