@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="280" viewBox="0 0 1200 280" role="img" aria-label="AttuneParser for WoW 3.3.5a WoW Prime">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070d19"/>
+      <stop offset="52%" stop-color="#0d182b"/>
+      <stop offset="100%" stop-color="#111e33"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="18%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#0ea5e9" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#070d19" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowGold" cx="88%" cy="22%" r="38%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.18"/>
+      <stop offset="65%" stop-color="#d97706" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#070d19" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="55%" stop-color="#bae6fd"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="goldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="50%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+    <linearGradient id="cyanStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e0f2fe"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#f59e0b" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.25"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#38bdf8" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+    <filter id="softGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Base card -->
+  <rect x="1" y="1" width="1198" height="278" rx="18" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="278" rx="18" fill="url(#grid)"/>
+  <rect x="1" y="1" width="1198" height="278" rx="18" fill="url(#glowCyan)"/>
+  <rect x="1" y="1" width="1198" height="278" rx="18" fill="url(#glowGold)"/>
+  <rect x="1" y="1" width="1198" height="278" rx="18" fill="none" stroke="url(#borderGrad)" stroke-width="1.5"/>
+
+  <!-- Subtle right-side decorative geometry -->
+  <g opacity="0.18" stroke="#38bdf8" fill="none">
+    <circle cx="1065" cy="140" r="115" stroke-width="1" stroke-dasharray="6 8"/>
+    <circle cx="1065" cy="140" r="78" stroke="#f59e0b" stroke-width="1" stroke-dasharray="3 6"/>
+    <polygon points="1065,52 1141,140 1065,228 989,140" stroke-width="1"/>
+  </g>
+
+  <!-- Left Runic Attune Crystal Emblem -->
+  <g transform="translate(152, 140)">
+    <circle cx="0" cy="0" r="82" fill="#0b1526" stroke="url(#cyanStroke)" stroke-width="1.5" stroke-opacity="0.7"/>
+    <circle cx="0" cy="0" r="71" fill="none" stroke="url(#goldStroke)" stroke-width="1" stroke-dasharray="5 5" opacity="0.8"/>
+    <!-- Outer diamond -->
+    <polygon points="0,-58 50,0 0,58 -50,0" fill="#0f233f" stroke="url(#cyanStroke)" stroke-width="2" filter="url(#softGlow)"/>
+    <!-- Inner Titanic Crystal -->
+    <polygon points="0,-38 28,0 0,38 -28,0" fill="#38bdf8" fill-opacity="0.22" stroke="#e0f2fe" stroke-width="1.6"/>
+    <polygon points="0,-38 0,38 28,0" fill="#38bdf8" fill-opacity="0.16"/>
+    <!-- Forge Gold Core -->
+    <polygon points="0,-16 12,0 0,16 -12,0" fill="url(#goldStroke)"/>
+    <!-- 4 cardinal sparks -->
+    <circle cx="0" cy="-71" r="3" fill="#fde68a"/>
+    <circle cx="71" cy="0" r="3" fill="#38bdf8"/>
+    <circle cx="0" cy="71" r="3" fill="#fde68a"/>
+    <circle cx="-71" cy="0" r="3" fill="#38bdf8"/>
+  </g>
+
+  <!-- Main Title & Copy -->
+  <g font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif">
+    <text x="278" y="84" font-size="13" font-weight="700" letter-spacing="2.4" fill="#f59e0b">WOW 3.3.5A • WOW PRIME ADDON</text>
+    <text x="276" y="142" font-size="56" font-weight="800" fill="url(#titleGrad)" letter-spacing="-0.5">AttuneParser</text>
+    <text x="278" y="179" font-size="19" font-weight="400" fill="#cbd5e1">Поглощение, ковка Вальдриса, вехи ATREW, калькулятор статов и аукцион</text>
+
+    <!-- Bottom Feature Pills -->
+    <g transform="translate(278, 206)">
+      <rect x="0" y="0" width="164" height="32" rx="8" fill="#0f2238" stroke="#38bdf8" stroke-opacity="0.45"/>
+      <text x="82" y="21" text-anchor="middle" font-size="13" font-weight="600" fill="#bae6fd">20 937 предметов</text>
+
+      <rect x="176" y="0" width="174" height="32" rx="8" fill="#1b1920" stroke="#f59e0b" stroke-opacity="0.5"/>
+      <text x="263" y="21" text-anchor="middle" font-size="13" font-weight="600" fill="#fde68a">Автоковка Вальдриса</text>
+
+      <rect x="362" y="0" width="166" height="32" rx="8" fill="#0f2238" stroke="#38bdf8" stroke-opacity="0.45"/>
+      <text x="445" y="21" text-anchor="middle" font-size="13" font-weight="600" fill="#bae6fd">Вехи &amp; Эмблемы льда</text>
+
+      <rect x="540" y="0" width="160" height="32" rx="8" fill="#102521" stroke="#34d399" stroke-opacity="0.45"/>
+      <text x="620" y="21" text-anchor="middle" font-size="13" font-weight="600" fill="#a7f3d0">Zero-Taint Lua 5.1</text>
+    </g>
+  </g>
+</svg>
