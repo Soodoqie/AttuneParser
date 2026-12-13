@@ -9957,6 +9957,34 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         _G.CustomAttuneItemStatus = oCAIS
         AP:SetSetting("valdrisIncludeEquipped", oIncEq)
 
+        -- 40.27g: First q_timeout must retry once cleanly without skipping; locked remaining bag slot unlocks before 'done'
+        vp.skip = {}
+        vp.skipItem = {}
+        vp.queryTimeouts = {}
+        vp.inFlightQuery = { key = "0:1:item:60065:0:0:0:0:0:0:0", bag = 0, slot = 1, link = "item:60065:0:0:0:0:0:0", entry = 60065, sfx = 0, forge = 0, at = _G._TIME - 0.9 }
+        vp.running = true
+        _G.GetContainerNumSlots = function() return 0 end
+        local ok40g1, why40g1 = AP:RunValdrisStep()
+        assert(ok40g1 == false and why40g1 == "query_retry" and vp.skip["0:1:item:60065:0:0:0:0:0:0:0"] == nil,
+            "40.27g-1: First inFlightQuery timeout at 0.75s must retry cleanly inside 2.15s cooldown! why=" .. tostring(why40g1))
+
+        vp.inFlightQuery = nil
+        vp.endUnlockTried = false
+        local lockedEnd = true
+        _G.ItemProgressItemSlot = {
+            hasItem = true,
+            GetName = function() return "ItemProgressItemSlot" end,
+        }
+        _G.ItemProgressSlot_OnClick = function(_, btn)
+            if btn == "RightButton" then lockedEnd = false end
+        end
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end
+        _G.GetContainerItemLink = function(b, s) return (b == 0 and s == 1) and "item:60065:0:0:0:0:0:0" or nil end
+        _G.GetContainerItemInfo = function() return nil, 1, lockedEnd end
+        local ok40g2, why40g2 = AP:RunValdrisStep()
+        assert(ok40g2 == true and why40g2 == "unlock_retry" and not lockedEnd and vp.running == true,
+            "40.27g-2: Remaining locked bag slot must unlock via ClearValdrisSlotIfLocked before stopping! why=" .. tostring(why40g2))
+
         vp.running = false
         vp.pending = false
         vp.activeEquippedRestore = nil

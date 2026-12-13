@@ -2301,18 +2301,43 @@ do
                 AP:ScheduleValdrisStep(0.15)
                 return false, "in_flight_do"
             end
-            vp.skip[vp.inFlightDo.key] = "timeout"
-            MarkValdrisSkipItem(vp.inFlightDo.entry, vp.inFlightDo.sfx, vp.inFlightDo.from, "timeout")
+            local dTimed = vp.inFlightDo
             vp.inFlightDo = nil
+            vp.readyInfo[dTimed.key] = nil
+            vp.doTimeouts = vp.doTimeouts or {}
+            local dTries = (vp.doTimeouts[dTimed.key] or 0) + 1
+            vp.doTimeouts[dTimed.key] = dTries
+            if dTries < 2 then
+                AP:ScheduleValdrisStep(0.05)
+                return false, "do_retry"
+            end
+            vp.skip[dTimed.key] = "timeout"
+            MarkValdrisSkipItem(dTimed.entry, dTimed.sfx, dTimed.from, "timeout")
+            if DEFAULT_CHAT_FRAME then
+                AP.Chat("|cffff8040[Прогрессия]|r Пропуск " .. tostring(dTimed.link or dTimed.name or dTimed.entry) .. ": таймаут ответа сервера.")
+            end
         end
         if vp.inFlightQuery then
-            if (now - (vp.inFlightQuery.at or 0)) < 2.2 then
-                AP:ScheduleValdrisStep(0.12)
+            local qPrevTries = (vp.queryTimeouts and vp.queryTimeouts[vp.inFlightQuery.key]) or 0
+            local qLimit = (qPrevTries == 0) and 0.75 or 2.2
+            if (now - (vp.inFlightQuery.at or 0)) < qLimit then
+                AP:ScheduleValdrisStep(0.10)
                 return false, "in_flight_query"
             end
-            vp.skip[vp.inFlightQuery.key] = "q_timeout"
-            MarkValdrisSkipItem(vp.inFlightQuery.entry, vp.inFlightQuery.sfx, vp.inFlightQuery.forge, "q_timeout")
+            local qTimed = vp.inFlightQuery
             vp.inFlightQuery = nil
+            vp.queryTimeouts = vp.queryTimeouts or {}
+            local qTries = qPrevTries + 1
+            vp.queryTimeouts[qTimed.key] = qTries
+            if qTries < 2 then
+                AP:ScheduleValdrisStep(0.05)
+                return false, "query_retry"
+            end
+            vp.skip[qTimed.key] = "q_timeout"
+            MarkValdrisSkipItem(qTimed.entry, qTimed.sfx, qTimed.forge, "q_timeout")
+            if DEFAULT_CHAT_FRAME then
+                AP.Chat("|cffff8040[Прогрессия]|r Пропуск " .. tostring(qTimed.link or qTimed.entry) .. ": сервер не ответил на проверку.")
+            end
         end
 
         local cands, _, needsWarm = AP:GetValdrisCandidates()
@@ -2383,7 +2408,27 @@ do
         end
 
         if not cand then
-            if needsWarm and (vp.warmRetries or 0) < 6 then
+            if not vp.endUnlockTried and type(GetContainerNumSlots) == "function" then
+                local anyLockedBag = false
+                for b = 0, 4 do
+                    local nS = GetContainerNumSlots(b) or 0
+                    for s = 1, nS do
+                        if IsBagSlotLocked(b, s) then
+                            anyLockedBag = true
+                            break
+                        end
+                    end
+                    if anyLockedBag then break end
+                end
+                if anyLockedBag then
+                    vp.endUnlockTried = true
+                    if ClearValdrisSlotIfLocked(true) then
+                        AP:ScheduleValdrisStep(0.06)
+                        return true, "unlock_retry"
+                    end
+                end
+            end
+            if needsWarm and (vp.warmRetries or 0) < 10 then
                 vp.warmRetries = (vp.warmRetries or 0) + 1
                 if vp.warmRetries == 1 and DEFAULT_CHAT_FRAME then
                     AP.Chat("|cff38bdf8[Прогрессия]|r Загрузка кэша предметов...")
@@ -2466,8 +2511,8 @@ do
         local rec = vp.readyInfo[cand.key]
         if not rec then
             -- Avoid colliding with server 250ms OnAddonMessage anti-flood right after ACMSG_IPROG_DO / ACMSG_IPROG_SYNC
-            local syncWait = (vp.lastSyncAt or 0) > 0 and ((vp.lastSyncAt + 0.30) - now) or 0
-            local doWait = (now < (vp.nextDoAt or 0) and (vp.lastDoSentAt or 0) > 0) and ((vp.lastDoSentAt + 0.25) - now) or 0
+            local syncWait = (vp.lastSyncAt or 0) > 0 and ((vp.lastSyncAt + 0.32) - now) or 0
+            local doWait = (now < (vp.nextDoAt or 0) and (vp.lastDoSentAt or 0) > 0) and ((vp.lastDoSentAt + 0.295) - now) or 0
             local qWait = math_max(syncWait, doWait)
             if qWait > 0 then
                 AP:ScheduleValdrisStep(math_max(0.02, qWait))
@@ -2564,6 +2609,9 @@ do
         vp.staleSlotHits = {}
         vp.unequipRetries = {}
         vp.bankTakeRetries = {}
+        vp.queryTimeouts = {}
+        vp.doTimeouts = {}
+        vp.endUnlockTried = false
         vp.throttleStreak = 0
         vp.blockedByTier = {}
         vp.blockedRules = {}
@@ -2858,6 +2906,9 @@ do
                 vp.cleanStreak = (vp.cleanStreak or 0) + 1
                 vp.throttleStreak = 0
                 vp.staleSlotHits = {}
+                vp.queryTimeouts = {}
+                vp.doTimeouts = {}
+                vp.endUnlockTried = false
                 if vp.swapAttempts and effEid > 0 then
                     vp.swapAttempts[effEid .. ":" .. (d.sfx or 0)] = 0
                 end
