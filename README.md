@@ -1,121 +1,127 @@
 <div align="center">
 
-<img src=".github/assets/banner.svg" alt="AttuneParser — WoW 3.3.5a / WoW Prime Addon" width="100%" />
+<img src=".github/assets/banner-drain.jpg" alt="AttuneParser — Attunement // Valdris Forge // ATREW // 3.3.5a" width="100%" />
 
 <br/>
 
-[![Latest Release](https://img.shields.io/github/v/release/Soodoqie/AttuneParser?style=for-the-badge&logo=github&color=38bdf8&labelColor=0d182b)](https://github.com/Soodoqie/AttuneParser/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Soodoqie/AttuneParser/total?style=for-the-badge&color=f59e0b&labelColor=0d182b&label=Скачивания)](https://github.com/Soodoqie/AttuneParser/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/Soodoqie/AttuneParser/release.yml?style=for-the-badge&logo=githubactions&color=34d399&labelColor=0d182b&label=Tests)](https://github.com/Soodoqie/AttuneParser/actions)
-[![WoW 3.3.5a](https://img.shields.io/badge/WoW-3.3.5a%20(WoW%20Prime)-818cf8?style=for-the-badge&labelColor=0d182b)](https://github.com/Soodoqie/AttuneParser)
-[![Telegram](https://img.shields.io/badge/Telegram-@sodooqie-26A5E4?style=for-the-badge&logo=telegram&logoColor=white&labelColor=0d182b)](https://t.me/sodooqie)
+[![Latest Release](https://img.shields.io/github/v/release/Soodoqie/AttuneParser?style=for-the-badge&logo=github&logoColor=e4e4e7&color=18181b&labelColor=050505&label=RELEASE)](https://github.com/Soodoqie/AttuneParser/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Soodoqie/AttuneParser/total?style=for-the-badge&color=18181b&labelColor=050505&label=DOWNLOADS)](https://github.com/Soodoqie/AttuneParser/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/Soodoqie/AttuneParser/release.yml?style=for-the-badge&logo=githubactions&logoColor=e4e4e7&color=18181b&labelColor=050505&label=TESTS)](https://github.com/Soodoqie/AttuneParser/actions)
+[![WoW 3.3.5a](https://img.shields.io/badge/WOW-3.3.5A%20PRIME-18181b?style=for-the-badge&labelColor=050505)](https://github.com/Soodoqie/AttuneParser)
+[![Telegram](https://img.shields.io/badge/TG-@sodooqie-18181b?style=for-the-badge&logo=telegram&logoColor=e4e4e7&labelColor=050505)](https://t.me/sodooqie)
 
 <p>
-  <a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><strong>Скачать последний релиз (ZIP)</strong></a>
-  &nbsp;•&nbsp;
-  <a href="#ключевые-возможности">Возможности</a>
-  &nbsp;•&nbsp;
-  <a href="#вкладки-главного-окна-ap">Вкладки</a>
-  &nbsp;•&nbsp;
-  <a href="#установка">Установка</a>
-  &nbsp;•&nbsp;
-  <a href="CHANGELOG.md">История изменений</a>
+  <a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><strong>† Скачать ZIP</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#features">Возможности</a>
+  &nbsp;·&nbsp;
+  <a href="#tabs">Вкладки</a>
+  &nbsp;·&nbsp;
+  <a href="#install">Установка</a>
+  &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.png" />
+  <img src=".github/assets/divider-light.png" alt="" width="520" />
+</picture>
 
 </div>
 
----
-
-**AttuneParser** — самодостаточный серверно-синхронизированный комбайн для системы **Поглощения предметов и ковки** на **WoW 3.3.5a (WoW Prime)**. Оформлен в едином стиле **WoW Prime**, защищён от combat taint и ошибок `#134`, мгновенно переживает `/reload` без шторма серверных запросов и служит общим ядром данных для [**TalorianTP**](https://github.com/Soodoqie/TalorianTP).
+**AttuneParser** — серверно-синхронизированное ядро для системы **Поглощения предметов и ковки** на **WoW 3.3.5a (WoW Prime)**. Оформлен в стиле интерфейса **WoW Prime**, защищён от combat taint и ошибок `#134`, мгновенно переживает `/reload` без шторма запросов и служит общим источником данных для [**TalorianTP**](https://github.com/Soodoqie/TalorianTP).
 
 ---
 
-## Ключевые возможности
+<a id="features"></a>
+
+### `// 01. FEATURES`
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
-### Топ инстов и свежая база
-- **Умный рейтинг рейдов и подземелий** в режимах *Новые*, *Ковка → 90%*, *Дар среды* и *С 1-го уровня*.
-- **Оффлайн-база клиента:** `20 937` предметов, `20 827` русских названий, `10 717` верифицированных профилей статов и `3 500` классовых масок.
-- **Гибкие фильтры:** класс/аккаунт, эра, сложность, без КД, без долгих квестов, **«Без зелени»** (скрывает треш-зелень в рейдах) и живой поиск.
+#### `†` Топ инстов и база `20 937` вещей
+- **Умный рейтинг рейдов и данжей** в режимах *Новые*, *Ковка → 90%*, *Дар среды* и *С 1-го уровня*.
+- **Свежая оффлайн-база клиента:** `20 937` предметов, `20 827` русских названий, `10 717` верифицированных профилей статов и `3 500` классовых масок.
+- **Точные фильтры:** класс/аккаунт, эра, сложность, без КД, без долгих квестов, **«Без зелени»** (скрывает треш-зелень в рейдах) и живой поиск.
 
 </td>
 <td width="50%" valign="top">
 
-### Вехи `ATREW_1129` и награды
+#### `†` Вехи `ATREW_1129` и награды
 - **Отдельное окно «Вехи и награды разделов»** с фильтрами и получением наград в 1 клик (`ACMSG_ATZ_CLAIM`).
-- **Недельный лимит Эмблем льда**, прогресс титанических вех и сундуков разделов.
-- **Живые индикаторы** готовых к сбору наград в шапке окна, Сводке, окне инстов и на медальоне у миникарты.
+- **Недельный лимит Эмблем льда**, трекинг титанических вех и сундуков разделов.
+- **Живые индикаторы** готовых наград в шапке `/ap`, Сводке, окне инстов и на медальоне у миникарты.
 
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
 
-### Автоковка Вальдриса и Банк вещей
+#### `†` Автоковка Вальдриса и Банк вещей
 - **Панель прямо в окне Вальдриса:** очередь подходящих вещей из сумок, Банка вещей и экипировки с выбором порядка (*сначала худшие*, `ilvl`, качество, статы).
-- **Безопасный возврат снятой экипировки** (включая BoE с автоподтверждением `EQUIP_BIND`) без зависаний, пауз и просадок FPS.
-- **Автоскладирование в Банк вещей:** не трогает дубли и поглощённые/готовые к ковке предметы, экономит место в сумках.
+- **Безопасный возврат снятой экипировки** (включая BoE с автоподтверждением `EQUIP_BIND`) без зависаний, пауз и фризов FPS.
+- **Умный автосклад в Банк вещей:** не трогает дубли и поглощённые / готовые к ковке предметы.
 
 </td>
 <td width="50%" valign="top">
 
-### Калькулятор статов, Аукцион и Мор'Кел
-- **Калькулятор `/ap stats`:** точная раскладка бонусов Поглощения, Paragon, `Custom_SlotEnchant` и остаточных множителей.
-- **Аукцион (`PrimeAH` и классический 3.3.5):** боковая панель выгодных лотов, автовыкуп, защита от фантомных покупок и фильтры дублей/рецептов.
-- **Путеводитель, Обмен и Мор'Кел:** подсказки по луту боссов, выгодности обмена (Trade), трекер распыления и интеграция с **PrimeHub (`/hub`)**.
+#### `†` Калькулятор статов, Аукцион и Мор'Кел
+- **Калькулятор `/ap stats`:** раскладка бонусов Поглощения, Paragon, `Custom_SlotEnchant` и остаточных множителей.
+- **Аукцион (`PrimeAH` и классический 3.3.5):** боковая панель выгодных лотов, автовыкуп с проверкой списания золота, фильтры дублей и рецептов.
+- **Путеводитель, Обмен и Мор'Кел:** бейджи лута боссов, оценка Trade в чате, распыление и плитка в **PrimeHub (`/hub`)**.
 
 </td>
 </tr>
 </table>
 
----
-
-## Быстрый `/reload` и архитектура
-
-- **Нулевой шторм на логине:** пассивная синхронизация с нативным клиентом WoW Prime + гидратация Атласа из `AttuneAtlasDB`, ленивая догрузка при открытии `/ap`, координация с `PrimeCacheWarmer`.
-- **Компактное хранение `SavedVariables`:** однострочная упаковка кэша статов (`CompactItemStatsDB`) без раздувания памяти и долгих сохранений на `/reload`.
-- **Zero-Taint & Lua 5.1 CI:** автоматическая проверка байткода (`OP_SETGLOBAL`, лимит локалов `< 195`, 0 символов `> 0x04FF`) и 35+ прогонов Lupa-тестов перед каждым релизом.
-
-```mermaid
-flowchart LR
-  SRV["Сервер WoW Prime<br/>ASMSG_* + FrameXML"] --> AP["AttuneParser (Ядро)<br/>База 20 937 • Кэш • Очередь"]
-  AP --> UI["Окно /ap & Вехи ATREW"]
-  AP --> VAL["Вальдрис & Банк вещей"]
-  AP --> AUC["Аукцион, EJ & Trade"]
-  AP --> TTP["TalorianTP<br/>Телепорты & Спутники"]
+```txt
+// reload & stability architecture
+> passive login sync + AttuneAtlasDB hydration  → 0 duplicate server whispers on /reload
+> lazy zone analysis + PrimeCacheWarmer.Busy()  → 0 GetItemInfo / SetHyperlink storms
+> CompactItemStatsDB (1-line SavedVariables)    → ~20x smaller disk & Lua 5.1 load footprint
+> CI bytecode audit (OP_SETGLOBAL, <195 locals) → 35+ Lupa test suites green before every tag
 ```
 
----
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.png" />
+  <img src=".github/assets/divider-light.png" alt="" width="460" />
+</picture>
+</div>
 
-## Вкладки главного окна (`/ap`)
+<a id="tabs"></a>
 
-| Вкладка | Назначение |
+### `// 02. INTERFACE TABS`
+
+| Вкладка `/ap` | Назначение |
 | --- | --- |
-| **Топ инстов** | Рейтинг рейдов и подземелий по профиту новых вещей, доковки до 90%, Дара среды и 1-го уровня. По ПКМ выбирает цель в **TalorianTP**. |
+| **Топ инстов** | Рейтинг рейдов и подземелий по профиту новых вещей, доковки до 90%, Дара среды и 1-го уровня. По ПКМ выставляет цель в **TalorianTP**. |
 | **Обзор и Дары** | Прогресс аккаунта, кнопка **Вех и наград разделов**, памятка *«Как идёт опыт?»*, запасы пыли, Paragon и сводка статов. |
 | **Сумки и Ковка** | Все непоглощённые и недокованные вещи из сумок, банка, Банка вещей, Сборщика и гильдбанка + чёрный список (`ЧС`). |
-| **Сеты T9 / T10** | Сводная матрица классовых комплектов T9 и T10 с быстрой проверкой недостающих слотов. |
+| **Сеты T9 / T10** | Сводная матрица классовых комплектов T9 и T10 с быстрой проверкой недостающих частей. |
 | **События и Боссы** | Автопоглощение, автопродажа, автонадевание/автосклад в Банк вещей, Мор'Кел, сундук M+ и таймеры мировых боссов. |
 | **Калькулятор (`/ap stats`)** | Детальный расчёт характеристик персонажа с учётом корзин Поглощения, Paragon и сокетов. |
-| **Настройки** | Мастер настройки блоков (`/ap blocks`), пресеты интерфейса, фильтр «Без зелени», интервал ковки и связка с **TalorianTP**. |
+| **Настройки** | Мастер блоков (`/ap blocks`), пресеты (*Всё включено*, *Только Топ*, *Фарм и Ковка*), фильтр «Без зелени», интервал ковки и связка с **TalorianTP**. |
 
----
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.png" />
+  <img src=".github/assets/divider-light.png" alt="" width="460" />
+</picture>
+</div>
 
-## Первый запуск и мастер блоков
+<a id="install"></a>
 
-При первом открытии `/ap` появляется **Мастер настройки блоков** — отключите любые ненужные вкладки и панели, чтобы интерфейс оставался лёгким:
-- Готовые пресеты: **«Всё включено»**, **«Минимум — Только Топ»**, **«Фарм и Ковка»**.
-- Открыть мастер повторно в любой момент: кнопка в **Настройках** или команда **`/ap blocks`**.
+### `// 03. INSTALL & COMMANDS`
 
----
-
-## Полезные команды
+1. Скачайте свежий **`AttuneParser-v*.zip`** со страницы [**Releases**](https://github.com/Soodoqie/AttuneParser/releases/latest).
+2. Распакуйте папку `AttuneParser` в `Interface\AddOns\`.
+3. **Рекомендуемая пара:** [**TalorianTP**](https://github.com/Soodoqie/TalorianTP/releases/latest) — работает напрямую поверх общего ядра `AttuneParser` (телепорты в 128 локаций, Талориан, сейф золота, Пепе и 3D-указатель).
 
 <details>
-<summary><strong>Показать список слэш-команд</strong></summary>
+<summary><strong><code>›</code> Список слэш-команд (/ap)</strong></summary>
 
 | Команда | Действие |
 | --- | --- |
@@ -129,20 +135,17 @@ flowchart LR
 
 </details>
 
----
+<div align="center">
 
-## Установка
+<br/>
 
-1. Скачайте свежий архив **`AttuneParser-v*.zip`** со страницы [**Releases**](https://github.com/Soodoqie/AttuneParser/releases/latest).
-2. Распакуйте папку `AttuneParser` в `Interface\AddOns\`.
-3. **Рекомендуется рядом:**
-   - [**TalorianTP**](https://github.com/Soodoqie/TalorianTP) — телепорты в 128 локаций, управление Талорианом, баффы, сейф золота и 3D-указатель (работает на общем ядре `AttuneParser`).
-   - **PrimeHub** (встроен в клиент WoW Prime) — фирменные текстуры, плитка в `/hub` и медальон у миникарты.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.png" />
+  <img src=".github/assets/divider-light.png" alt="" width="380" />
+</picture>
 
----
+<br/>
 
-## Поддержка и обратная связь
+<sub>† <a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><strong>Latest ZIP</strong></a> · <a href="CHANGELOG.md">Changelog</a> · <a href="https://t.me/sodooqie">t.me/sodooqie</a> · <a href="https://github.com/Soodoqie"><code>./soodoesqai.sh</code></a> †</sub>
 
-- **Скачать последний релиз:** https://github.com/Soodoqie/AttuneParser/releases/latest
-- **История изменений:** [CHANGELOG.md](CHANGELOG.md)
-- **Баги, идеи и предложения (Telegram):** https://t.me/sodooqie
+</div>
