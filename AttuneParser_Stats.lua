@@ -1247,9 +1247,11 @@ STATS.OnSlotSocketMsg = HandleSlotSocketMsg
 local function RequestSlotSocketsSync(force)
     if not force and slotSocketsState.loaded then return false end
     local now = (type(GetTime) == "function" and GetTime()) or 0
-    if (now - (slotSocketsState.lastSyncAt or 0)) < 3.0 then return false end
+    if (now - (slotSocketsState.lastSyncAt or 0)) < 6.0 then return false end
     slotSocketsState.lastSyncAt = now
-    if type(SendServerMessage) == "function" then
+    if type(AP.QueueServerRequest) == "function" then
+        return AP:QueueServerRequest("ACMSG_SSOCK_SYNC", "")
+    elseif type(SendServerMessage) == "function" then
         if type(GetTime) == "function" then AP._lastAddonWhispAt = GetTime() end
         return pcall(SendServerMessage, "ACMSG_SSOCK_SYNC", "")
     elseif type(AP.SendServerWhisp) == "function" then
@@ -3245,13 +3247,14 @@ do
     stEv:RegisterEvent("SOCKET_INFO_SUCCESS")
     stEv:SetScript("OnEvent", function(_, ev, unit)
         if (ev == "UNIT_AURA" or ev == "UNIT_STATS") and unit ~= "player" then return end
+        if ev == "UNIT_AURA" and not (calcFrame and calcFrame:IsShown()) then return end
         if ev == "PLAYER_EQUIPMENT_CHANGED" or ev == "SOCKET_INFO_SUCCESS" then
             scanCache.gearSig = nil
         elseif ev == "PLAYER_TALENT_UPDATE" or ev == "ACTIVE_TALENT_GROUP_CHANGED" then
             scanCache.talentSig = nil
         end
         if calcFrame and calcFrame:IsShown() then
-            AP.After(0.12, RefreshStatsWindow, "ap_stats_calc_ref")
+            AP.After(0.18, RefreshStatsWindow, "ap_stats_calc_ref")
         end
     end)
 

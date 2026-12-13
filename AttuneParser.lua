@@ -9,7 +9,7 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.5.3"
+AP.VERSION = "1.5.4"
 AP.GITHUB_URL = "https://github.com/Soodoqie/AttuneParser/releases/latest"
 AP.RELEASES_URL = AP.GITHUB_URL
 AP.TELEGRAM_URL = "https://t.me/sodooqie"
@@ -92,12 +92,20 @@ function AP.Print(msg, prefix)
 end
 
 function AP.HasBitMask(mask, flag)
-    mask = tonumber(mask) or 0
+    mask = math.floor(tonumber(mask) or 0)
+    flag = tonumber(flag)
     if not flag or flag <= 0 then return false end
-    if bit and bit.band then
+    flag = math.floor(flag)
+    if bit and bit.band and flag < 2147483648 and mask < 2147483648 and mask >= 0 then
         return bit.band(mask, flag) ~= 0
     end
     return (math.floor(mask / flag) % 2) == 1
+end
+
+function AP.HasBit(mask, bitIdx)
+    bitIdx = math.floor(tonumber(bitIdx) or 0)
+    if bitIdx < 0 then return false end
+    return AP.HasBitMask(mask, math.floor(2 ^ bitIdx))
 end
 
 function AP.ClampTwoDiffMask(dMask)
@@ -139,8 +147,12 @@ AP.serverSpawns = AP.serverSpawns or {}      -- [cid] = { {map, zone, x, y}, ...
 AP.serverMilestones = AP.serverMilestones or { loaded = false, count = 0, list = {}, claimable = 0 }
 AP.forgeEquip = AP.forgeEquip or {}          -- [invSlot] = tier (0..3)
 AP.forgeBag = AP.forgeBag or {}              -- [bag][slot] = tier
+AP.forgeBagEid = AP.forgeBagEid or {}        -- [bag][slot] = entryId (guards against stale slot tiers after bag moves)
 AP.forgeGuild = AP.forgeGuild or {}          -- [tab][slot] = tier
 AP.forgeByEntry = AP.forgeByEntry or {}      -- [entry] = tier
+AP._zoneEpoch = AP._zoneEpoch or 1
+AP._dataEpoch = AP._dataEpoch or 1
+AP._ownedEpoch = AP._ownedEpoch or 1
 AP.auctionForge = AP.auctionForge or {}      -- ["entry:buyout:count"] = tier
 AP.questCompleted = AP.questCompleted or {}  -- [questId] = true
 AP.xItemCache = AP.xItemCache or {}           -- [entry] = { v, m, l, a, s }
@@ -269,10 +281,56 @@ function AP.FormatMult(m)
     return (s == "" or s == "-0") and "1" or s
 end
 
+function AP.FormatStatValue(val)
+    val = math.floor(tonumber(val) or 0)
+    if val >= 1000 then
+        local hi = math.floor(val / 1000)
+        local lo = val % 1000
+        return string.format("%d %03d", hi, lo)
+    end
+    return tostring(val)
+end
+
+function AP.FormatShortNum(v)
+    v = tonumber(v) or 0
+    if v >= 1e9 then return string.format("%.2f млрд", v / 1e9)
+    elseif v >= 1e6 then return string.format("%.2f млн", v / 1e6)
+    elseif v >= 1e3 then return string.format("%.1f тыс.", v / 1e3)
+    end
+    return string.format("%.0f", v)
+end
+
+function AP.FormatGold(copper)
+    copper = math.floor(math.max(0, tonumber(copper) or 0))
+    local g = math.floor(copper / 10000)
+    local s = math.floor((copper % 10000) / 100)
+    local gs = tostring(g):reverse():gsub("(%d%d%d)", "%1 "):reverse():gsub("^%s+", "")
+    if s > 0 then
+        return string.format("%s зол. %02d сер.", gs, s)
+    end
+    return gs .. " зол."
+end
+
+function AP.ResolveIcon(iconName, fallback)
+    if not iconName or iconName == "" then
+        return fallback or "Interface\\Icons\\INV_Misc_QuestionMark"
+    end
+    if iconName:find("\\", 1, true) then return iconName end
+    return "Interface\\Icons\\" .. iconName
+end
+
+function AP.RegisterSpecialFrame(name)
+    if not name or type(_G.UISpecialFrames) ~= "table" then return end
+    for i = 1, #_G.UISpecialFrames do
+        if _G.UISpecialFrames[i] == name then return end
+    end
+    table.insert(_G.UISpecialFrames, name)
+end
+
 function AP:GetZoneIcon(zoneId, isRaid, isInstanceZone)
     local ic = AP.ZONE_ICONS and AP.ZONE_ICONS[zoneId]
     if ic then
-        return ic:find("\\", 1, true) and ic or ("Interface\\Icons\\" .. ic)
+        return AP.ResolveIcon(ic)
     end
     if isRaid == true then
         return "Interface\\Icons\\Achievement_Dungeon_GloryoftheRaider"
@@ -299,7 +357,9 @@ do
             end
         end
         if due then
-            table.sort(due, function(a, b) return a.t < b.t end)
+            if #due > 1 then
+                table.sort(due, function(a, b) return a.t < b.t end)
+            end
             for _, j in ipairs(due) do
                 local ok, err = pcall(j.f)
                 if not ok and geterrorhandler then
@@ -329,6 +389,78 @@ do
             if jobs[i].tag == tag then table.remove(jobs, i) end
         end
         if #jobs == 0 then jobFrame:Hide() end
+    end
+
+    local raiseQueue = {}
+    local raiseDriver = CreateFrame("Frame")
+    raiseDriver:Hide()
+    raiseDriver:SetScript("OnUpdate", function(self)
+        self:Hide()
+        for fr in pairs(raiseQueue) do
+            raiseQueue[fr] = nil
+            if fr and fr:IsShown() and type(fr.Raise) == "function" then
+                pcall(fr.Raise, fr)
+            end
+        end
+    end)
+
+    function AP.RaiseFrameFront(fr)
+        if not fr then return end
+        if type(fr.Raise) == "function" then pcall(fr.Raise, fr) end
+        raiseQueue[fr] = true
+        raiseDriver:Show()
+    end
+
+    function AP.Utf8CharLen(b)
+        if not b then return 1 end
+        if b >= 240 then return 4
+        elseif b >= 224 then return 3
+        elseif b >= 192 then return 2 end
+        return 1
+    end
+
+    function AP.Utf8CharCount(s)
+        if not s or s == "" then return 0 end
+        local n, i, len = 0, 1, #s
+        while i <= len do
+            local cl = AP.Utf8CharLen(s:byte(i))
+            n = n + 1
+            i = i + cl
+        end
+        return n
+    end
+
+    function AP.Utf8SubBytes(str, maxBytes)
+        if not str or #str <= maxBytes then return str or "" end
+        local res = {}
+        local i, len, used = 1, #str, 0
+        while i <= len do
+            local charLen = AP.Utf8CharLen(str:byte(i))
+            if i + charLen - 1 > len or used + charLen > maxBytes then break end
+            table.insert(res, str:sub(i, i + charLen - 1))
+            used = used + charLen
+            i = i + charLen
+        end
+        return table.concat(res)
+    end
+
+    function AP.Utf8CropChars(str, maxChars)
+        str = tostring(str or "")
+        if str == "" then return "" end
+        maxChars = tonumber(maxChars) or 24
+        local total, cutByte = 0, #str
+        local limit = (maxChars > 3) and (maxChars - 2) or maxChars
+        local i, len = 1, #str
+        while i <= len do
+            local charLen = AP.Utf8CharLen(str:byte(i))
+            if i + charLen - 1 > len then break end
+            total = total + 1
+            if total == limit then cutByte = i + charLen - 1 end
+            i = i + charLen
+        end
+        if total <= maxChars then return str end
+        if limit <= 0 then return ".." end
+        return str:sub(1, cutByte) .. ".."
     end
 
     local callbacks = {}
@@ -367,6 +499,9 @@ do
         zoneCache = {}
         statusCache = {}
         noReqCache = nil
+        AP._zoneEpoch = (AP._zoneEpoch or 1) + 1
+        AP._dataEpoch = (AP._dataEpoch or 1) + 1
+        AP._ownedEpoch = (AP._ownedEpoch or 1) + 1
         if not zoneOnly then
             for k in pairs(itemMetaCache) do itemMetaCache[k] = nil end
             AP._mem.itemMetaCache = itemMetaCache
@@ -379,6 +514,8 @@ do
     end
 
     function AP:InvalidateZoneCache(zoneId)
+        AP._zoneEpoch = (AP._zoneEpoch or 1) + 1
+        AP._dataEpoch = (AP._dataEpoch or 1) + 1
         if not zoneId then
             zoneCache = {}
             return
@@ -394,6 +531,8 @@ do
     end
 
     function AP:InvalidateItemStatus(eid)
+        AP._dataEpoch = (AP._dataEpoch or 1) + 1
+        AP._ownedEpoch = (AP._ownedEpoch or 1) + 1
         if eid then
             statusCache[eid] = nil
         else
@@ -461,6 +600,12 @@ do
             s = s:gsub("[\"'`.,:;!?%(%)%[%]]+", " ")
             s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
             return s
+        end
+
+        function AP.NormWords(s)
+            local n = AP.Norm(s)
+            if n == "" then return "" end
+            return n:gsub("[%-'/]+", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
         end
 
         AP.DEFAULT_SETTINGS = {
@@ -3986,7 +4131,7 @@ do
         info.link = link
         info.randProp = randProp
         info.uidEstimated = metaHint.uidEstimated or nil
-        info.uncachedMeta = (not rec0.statsKnown) and (type(GetItemInfo) == "function") and (GetItemInfo(eid) == nil) and (GetItemInfo(link) == nil)
+        info.uncachedMeta = (not (rec0 and rec0.statsKnown)) and (type(GetItemInfo) == "function") and (GetItemInfo(eid) == nil) and (GetItemInfo(link) == nil)
         if randProp ~= 0 then
             info.hasRandomSuffix = true
             -- Prefer full suffixed name from AH server / client cache over bare base template name
@@ -4051,7 +4196,10 @@ do
         if it.isBlacklisted then return false, "blacklist", "В черном списке" end
         if it.uncachedMeta then return false, "uncached", "Кэш предмета загружается..." end
         local dkey = it.dedupKey or tostring(it.itemId)
-        if opts.sessionBought and opts.sessionBought[dkey] then
+        local lotId = it.primeLot and it.primeLot.id
+        if lotId and opts.boughtLotIds and opts.boughtLotIds[lotId] then
+            return false, "bought", "Лот уже куплен в этой сессии"
+        elseif (not lotId) and opts.sessionBought and opts.sessionBought[dkey] then
             return false, "bought", "Уже куплено в этой сессии"
         end
         if opts.sessionSkipped and opts.sessionSkipped[dkey] then
@@ -4870,16 +5018,37 @@ do
         end
         for eid in pairs(items) do
             local sv = svStats[eid]
-            local needRefresh = (not sv) or (sv.eqLoc == nil) or ((sv.coreSum or 0) <= 0 and sv.clsScanned ~= true)
+            local needRefresh = (not sv) or (sv.eqLoc == nil) or ((sv.coreSum or 0) <= 0 and sv.clsScanned ~= true and sv.statsScanned ~= true)
             if needRefresh then
                 local rec = AP.ParseItemRecord(eid)
                 local zMeta = (rec.primaryZone and rec.primaryZone > 0) and zones[rec.primaryZone] or nil
                 local isInst = instItemSet[eid] or (zMeta and zMeta.exp and zMeta.exp > 0)
-                if isInst and (not rec.statsKnown or not rec.invKnown or (sv and (sv.coreSum or 0) <= 0 and sv.clsScanned ~= true)) and not rec.noAttune then
+                if isInst and (not rec.statsKnown or not rec.invKnown or (sv and (sv.coreSum or 0) <= 0 and sv.clsScanned ~= true and sv.statsScanned ~= true)) and not rec.noAttune then
                     table.insert(warmQueue, eid)
                 end
             end
         end
+    end
+
+    local function SampleListCached(list, sampleN, thresh)
+        local cnt = #list
+        if cnt == 0 then return true end
+        local n = math.min(cnt, sampleN or 120)
+        local hit = 0
+        for i = 1, n do
+            local eid = list[math.floor((i - 1) * cnt / n) + 1]
+            if eid and type(GetItemInfo) == "function" and GetItemInfo(eid) then
+                hit = hit + 1
+            end
+        end
+        return (hit / n) >= (thresh or 0.90)
+    end
+
+    local function NameJitter(maxSec)
+        local nm = (type(UnitName) == "function" and UnitName("player")) or ""
+        local h = 7
+        for i = 1, #nm do h = (h * 31 + string.byte(nm, i)) % 100000 end
+        return (h % math.max(1, math.floor((maxSec or 1) * 1000))) / 1000
     end
 
     local function BuildWarmZoneQueue()
@@ -4909,9 +5078,15 @@ do
             return true
         end
         local cw = rawget(_G, "PrimeCacheWarmer")
-        if type(cw) == "table" and type(cw.StoreBusy) == "function" then
-            local ok, busy = pcall(cw.StoreBusy)
-            if ok and busy then return true end
+        if type(cw) == "table" then
+            if type(cw.StoreBusy) == "function" then
+                local ok, busy = pcall(cw.StoreBusy)
+                if ok and busy then return true end
+            end
+            if type(cw.Running) == "function" then
+                local okR, run = pcall(cw.Running)
+                if okR and run then return true end
+            end
         end
         return false
     end
@@ -4921,7 +5096,7 @@ do
 
         -- Phase 1: pre-warm instance zone analyses gently 1 zone per tick (0.04s) while UI is closed
         if warmZoneActive then
-            if self.acc < 0.04 then return end
+            if self.acc < 0.06 then return end
             self.acc = 0
             if AP.IsInCombat() then
                 return
@@ -4961,6 +5136,10 @@ do
             warmActive = false
             warmRetry = {}
             self:Hide()
+            if type(AttuneParserDB) == "table" then
+                local bi = AP.Data and AP.Data.BuildInfo
+                AttuneParserDB.warmDoneVer = (bi and bi.items) or AP.VERSION
+            end
             if warmAnyChanged then
                 warmAnyChanged = false
                 AP:InvalidateCaches(true)
@@ -4993,6 +5172,7 @@ do
             if name then
                 local ext = AP.ExtractLiveStatsAndMeta(eid, nil)
                 if ext then
+                    ext.statsScanned = true
                     AttuneParserDB.itemStats[eid] = ext
                     if ext.allowCls and ext.allowCls > 0 then
                         AttuneParserDB.itemClassMask = AttuneParserDB.itemClassMask or {}
@@ -5162,9 +5342,37 @@ do
         return true
     end
 
-    function AP:StartBackgroundScan()
+    local function SampleZoneItemsCached(sampleN, thresh)
+        local zi = AP.Data and AP.Data.ZoneItems
+        if type(zi) ~= "table" or type(GetItemInfo) ~= "function" then return false end
+        local pool = {}
+        for _, list in pairs(zi) do
+            if type(list) == "table" and #list > 0 then
+                pool[#pool + 1] = list[1]
+                if #list >= 3 then pool[#pool + 1] = list[math.floor(#list / 2) + 1] end
+                if #pool >= (sampleN or 120) then break end
+            end
+        end
+        return SampleListCached(pool, sampleN or 120, thresh or 0.90)
+    end
+
+    function AP:StartBackgroundScan(autoMode)
+        if autoMode then
+            local bi = AP.Data and AP.Data.BuildInfo
+            local curVer = (bi and bi.items) or AP.VERSION
+            if type(AttuneParserDB) == "table" and AttuneParserDB.warmDoneVer == curVer
+               and SampleZoneItemsCached(120, 0.90) then
+                return 0
+            end
+        end
         if #warmQueue == 0 or warmIdx > #warmQueue then BuildWarmQueue() end
-        if #warmQueue == 0 then return 0 end
+        if #warmQueue == 0 then
+            if type(AttuneParserDB) == "table" then
+                local bi = AP.Data and AP.Data.BuildInfo
+                AttuneParserDB.warmDoneVer = (bi and bi.items) or AP.VERSION
+            end
+            return 0
+        end
         warmActive = true
         warmDriver:Show()
         return #warmQueue
@@ -5215,22 +5423,24 @@ do
     end
 
     local lastSyncTs = 0
+    local lastAutoPewSyncAt = 0
+    local lastRaidInfoAt = 0
     local zoneReqFrame = CreateFrame("Frame")
     zoneReqFrame:Hide()
     zoneReqFrame.acc = 0
-    zoneReqFrame.wait = 0.35
+    zoneReqFrame.wait = 0.52
     zoneReqFrame:SetScript("OnUpdate", function(self, elapsed)
         self.acc = self.acc + (elapsed or 0)
-        if self.acc < (self.wait or 0.35) then return end
+        if self.acc < (self.wait or 0.52) then return end
         local now = (type(GetTime) == "function" and GetTime()) or 0
-        if now < (AP._whisperHoldUntil or 0) or (now - (AP._lastAddonWhispAt or 0)) < 0.32 then return end
+        if now < (AP._whisperHoldUntil or 0) or (now - (AP._lastAddonWhispAt or 0)) < 0.46 then return end
         self.acc = 0
-        if #srvReqQueue == 0 then self.wait = 0.35; self:Hide(); return end
+        if #srvReqQueue == 0 then self.wait = 0.52; self:Hide(); return end
         if AP.IsInCombat() then return end
         local req = table.remove(srvReqQueue, 1)
         if req and HasPrimeTransport() then
             AP.SendPrimeMessage(req.p, req.b)
-            self.wait = (req.p == "ACMSG_ATM_CLAIM") and 1.75 or 0.35
+            self.wait = (req.p == "ACMSG_ATM_CLAIM") and 1.75 or 0.52
         end
     end)
 
@@ -5297,6 +5507,15 @@ do
         local eid = AP.ExtractItemId(itemId)
         if not eid or not HasPrimeTransport() then return end
         if not force and itemRequested[eid] then return end
+        if not force then
+            local pendingItemReqs = 0
+            for i = 1, #srvReqQueue do
+                if srvReqQueue[i].p == "ACMSG_ATC_ITEM" then
+                    pendingItemReqs = pendingItemReqs + 1
+                end
+            end
+            if pendingItemReqs >= 8 then return end
+        end
         itemRequested[eid] = true
         table.insert(srvReqQueue, { p = "ACMSG_ATC_ITEM", b = tostring(eid) })
         zoneReqFrame:Show()
@@ -5337,7 +5556,7 @@ do
         end
     end
 
-    local function QueueServerReq(p, b)
+    function AP:QueueServerRequest(p, b)
         if not p or not HasPrimeTransport() then return false end
         local bStr = b ~= nil and tostring(b) or nil
         for i = 1, #srvReqQueue do
@@ -5352,18 +5571,32 @@ do
         return true
     end
 
+    local function QueueServerReq(p, b)
+        return AP:QueueServerRequest(p, b)
+    end
+
     function AP:RequestServerSync(force)
         if not HasPrimeTransport() then return false end
         local now = GetTime()
-        if not force and (now - lastSyncTs) < 8 then return false end
+        if not force and (now - lastSyncTs) < 15 then return false end
         if AP.IsCombatLocked() then return false end
         lastSyncTs = now
-        -- Send first lightweight query immediately; pace the remaining queries via
-        -- srvReqQueue (0.35s gap) so server 250ms anti-burst throttles never drop them.
-        AP.SendPrimeMessage("ACMSG_ATC_SUMMARY")
-        QueueServerReq("ACMSG_ATC_ZONES")
-        QueueServerReq("ACMSG_ATM_LIST")
-        QueueServerReq("ACMSG_FORGE_SYNC")
+        -- Send first lightweight query (paced if whisper channel was just active); queue the rest
+        -- at >=0.52s intervals so server anti-flood cooldowns never trigger.
+        if (now - (AP._lastAddonWhispAt or 0)) < 0.46 then
+            QueueServerReq("ACMSG_ATC_SUMMARY")
+        else
+            AP.SendPrimeMessage("ACMSG_ATC_SUMMARY")
+        end
+        if force or not AP.serverZonesLoaded then
+            QueueServerReq("ACMSG_ATC_ZONES")
+        end
+        if force or not (AP.serverMilestones and AP.serverMilestones.loaded) then
+            QueueServerReq("ACMSG_ATM_LIST")
+        end
+        if force or not AP.forgeMapLoaded then
+            QueueServerReq("ACMSG_FORGE_SYNC")
+        end
         if not _G.ATC_StatsLoaded or _G.ATC_StatsDirty then
             QueueServerReq("ACMSG_ATTUNE_STATS_REQUEST")
         end
@@ -5381,11 +5614,7 @@ do
             if type(SendAddonMessage) == "function" then
                 local me = UnitName and UnitName("player")
                 if me and me ~= "" then
-                    AP.After(0.5, function()
-                        if not AP.IsInCombat() then
-                            AP.SendServerWhisp("ACMSG_PETLOOT", "state")
-                        end
-                    end, "ap_petloot_force")
+                    QueueServerReq("ACMSG_PETLOOT", "state")
                 end
             end
         end
@@ -5552,17 +5781,23 @@ do
         return v, n
     end
 
-    local function SetParagonState(lvl, curXP, maxXP)
-        AP.paragon = { level = lvl, curXP = curXP, maxXP = maxXP, loaded = true }
+    local function SetParagonState(lvl, curXP, maxXP, extra)
+        AP.paragon = {
+            level = lvl, curXP = curXP, maxXP = maxXP, loaded = true,
+            isParagonHT = extra and extra.isParagonHT or false,
+            maxLvl = extra and extra.maxLvl,
+            bonusPct = extra and extra.bonusPct,
+        }
         AP:Fire("PARAGON_UPDATED", AP.paragon)
     end
 
     local function HandleAttuneRefresh(msg, prefix)
+        AP.serverAttuneLoaded = true
         AP:InvalidateCaches(true)
         AP:Fire("ATTUNE_UPDATED", prefix)
         if prefix == "ASMSG_ATTUNE_GAINED" and HasPrimeTransport() then
             AP.After(3.0, function()
-                if not AP.IsInCombat() then AP.SendPrimeMessage("ACMSG_ATM_LIST") end
+                if not AP.IsInCombat() then AP:QueueServerRequest("ACMSG_ATM_LIST") end
             end, "ap_rew_after_gain")
         end
     end
@@ -5587,7 +5822,7 @@ do
     ADDON_MSG_HANDLERS.ASMSG_ATTUNE_LIST = HandleAttuneRefresh
 
     ADDON_MSG_HANDLERS.ASMSG_FORGE_MAP = function(msg, prefix)
-        AP.forgeEquip, AP.forgeBag, AP.forgeByEntry = {}, {}, {}
+        AP.forgeEquip, AP.forgeBag, AP.forgeBagEid, AP.forgeByEntry = {}, {}, {}, {}
         AP.forgeMapLoaded = true
         for _, rec in ipairs({ strsplit(";", msg) }) do
             if rec ~= "" then
@@ -5606,7 +5841,14 @@ do
                             lk = GetInventoryItemLink and GetInventoryItemLink("player", slot)
                         end
                         local eid = lk and AP.ExtractItemId(lk)
-                        if eid then AP.forgeByEntry[eid] = tier end
+                        if eid then
+                            AP.forgeByEntry[eid] = tier
+                            if slot >= 39 and slot <= 66 then
+                                local bSlot = slot - 38
+                                AP.forgeBagEid[-1] = AP.forgeBagEid[-1] or {}
+                                AP.forgeBagEid[-1][bSlot] = eid
+                            end
+                        end
                     end
                 elseif a == "B" then
                     local bg, slot, tier = tonumber(b), tonumber(c), tonumber(d)
@@ -5615,7 +5857,11 @@ do
                         AP.forgeBag[bg][slot] = tier
                         local lk = GetContainerItemLink and GetContainerItemLink(bg, slot)
                         local eid = lk and AP.ExtractItemId(lk)
-                        if eid then AP.forgeByEntry[eid] = tier end
+                        if eid then
+                            AP.forgeByEntry[eid] = tier
+                            AP.forgeBagEid[bg] = AP.forgeBagEid[bg] or {}
+                            AP.forgeBagEid[bg][slot] = eid
+                        end
                     end
                 end
             end
@@ -5723,6 +5969,7 @@ do
     end
 
     ADDON_MSG_HANDLERS.ASMSG_ATC_ZONES = function(msg, prefix)
+        AP.serverZonesLoaded = true
         local clear, payload = strsplit("\t", msg, 2)
         if clear == "1" then AP.serverZones = {} end
         if payload and payload ~= "" then
@@ -6015,24 +6262,30 @@ do
         local t = {}
         for k, v in msg:gmatch("([^:;]+):([^;]*)") do t[k] = v end
         if t.level ~= nil then
-            SetParagonState(tonumber(t.level) or 0, tonumber(t.experience) or 0, tonumber(t.expMax) or 0)
+            SetParagonState(tonumber(t.level) or 0, tonumber(t.experience) or 0, tonumber(t.expMax) or 0, { isParagonHT = true, maxLvl = 1000, bonusPct = 0 })
         end
     end
 
     ADDON_MSG_HANDLERS.ASMSG_PARAGON_XP = function(msg)
         local e, r, l = strsplit("\t", msg)
         local lv, ex, mx = tonumber(l), tonumber(e), tonumber(r)
-        if lv and ex and mx then SetParagonState(lv, ex, mx) end
+        if lv and ex and mx then
+            SetParagonState(lv, ex, mx, { isParagonHT = true, maxLvl = 1000, bonusPct = 0 })
+        end
     end
 
     ADDON_MSG_HANDLERS.ASMSG_NECK_INFO = function(msg)
-        local lvl, cur, mx = msg:match("(%d+):(%d+):(%d+)")
+        local lvl, cur, mx, mxx, bpp = strsplit(":", msg)
         local sd = rawget(_G, "serverData")
         local hasRealParagon = type(sd) == "table" and ((tonumber(sd.level) or 0) > 0 or (tonumber(sd.expMax) or 0) > 0)
-        if not lvl or hasRealParagon then return end
+        if not tonumber(lvl) or hasRealParagon or (AP.paragon and AP.paragon.isParagonHT) then return end
         local nl = tonumber(lvl) or 0
         if nl > 0 or not (AP.paragon and AP.paragon.loaded and (AP.paragon.level or 0) > 0) then
-            SetParagonState(nl, tonumber(cur) or 0, tonumber(mx) or 0)
+            SetParagonState(nl, tonumber(cur) or 0, tonumber(mx) or 0, {
+                isParagonHT = false,
+                maxLvl = tonumber(mxx) or 1000,
+                bonusPct = tonumber(bpp) or 0,
+            })
         end
     end
 
@@ -6103,6 +6356,21 @@ do
     local pendingQuestQuery = false
     local IsServerAddonMsg = AP.IsServerAddonMsg
 
+    local function CheckAuraDailyGift()
+        local ag = AP.activeGift
+        local prevKey = ag and ag.key
+        local prevElix = ag and ag.hasElixir
+        local prevExp = ag and ag.hasExpElixir
+        local prevHol = ag and ag.hasExpHoliday
+        local prevNb = ag and ag.hasNewbieBless
+        local g = AP:GetActiveDailyGift(true)
+        if g.key ~= prevKey or g.hasElixir ~= prevElix
+           or g.hasExpElixir ~= prevExp or g.hasExpHoliday ~= prevHol
+           or g.hasNewbieBless ~= prevNb then
+            AP:Fire("DAILY_GIFT_UPDATED", g)
+        end
+    end
+
     evFrame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         if event == "ADDON_LOADED" and a1 == "AttuneParser" then
             AttuneParserDB = AttuneParserDB or {}
@@ -6113,33 +6381,49 @@ do
             AP:EnsureSettings()
         elseif event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
             AP:EnsureSettings()
-            if type(RequestRaidInfo) == "function" then pcall(RequestRaidInfo) end
-            AP.After(2.0, function()
-                AP:GetActiveDailyGift(true)
-                if AP.IsCombatLocked() then
-                    pendingLoginSync = true
-                else
-                    AP:RequestServerSync(false)
-                end
-                AP:StartZonePrewarm()
-            end, "ap_login_sync")
-            if not questQueriedOnce then
-                AP.After(3.2, function()
-                    if not questQueriedOnce and type(QueryQuestsCompleted) == "function" then
-                        if AP.IsCombatLocked() then
-                            pendingQuestQuery = true
-                        else
-                            questQueriedOnce = true
-                            pcall(QueryQuestsCompleted)
-                        end
-                    end
-                end, "ap_quest_sync")
+            local nowEv = (type(GetTime) == "function" and GetTime()) or 0
+            if type(RequestRaidInfo) == "function" and (nowEv - lastRaidInfoAt) >= 30 then
+                lastRaidInfoAt = nowEv
+                pcall(RequestRaidInfo)
             end
-            AP.After(6.0, function()
-                if AP:GetSetting("autoWarmStats") ~= false then
-                    AP:StartBackgroundScan()
+            if (lastAutoPewSyncAt == 0) or (nowEv - lastAutoPewSyncAt) >= 60 then
+                lastAutoPewSyncAt = nowEv
+                local jitter = NameJitter(0.6)
+                AP.After(1.1 + jitter, function()
+                    AP:GetActiveDailyGift(true)
+                    if AP.IsCombatLocked() then
+                        pendingLoginSync = true
+                    else
+                        AP:RequestServerSync(false)
+                    end
+                end, "ap_login_sync")
+                AP.After(4.5 + jitter, function()
+                    if not AP.IsCombatLocked() then
+                        AP:StartZonePrewarm()
+                    end
+                end, "ap_zone_prewarm")
+                if not questQueriedOnce then
+                    AP.After(4.8, function()
+                        if not questQueriedOnce and type(QueryQuestsCompleted) == "function" then
+                            if AP.IsCombatLocked() then
+                                pendingQuestQuery = true
+                            else
+                                questQueriedOnce = true
+                                pcall(QueryQuestsCompleted)
+                            end
+                        end
+                    end, "ap_quest_sync")
                 end
-            end, "ap_bg_stats_scan")
+                local function TryAutoBgScan(attempt)
+                    if AP:GetSetting("autoWarmStats") == false then return end
+                    if AP:IsStoreCacheBusy() and (attempt or 1) < 4 then
+                        AP.After(8.0, function() TryAutoBgScan((attempt or 1) + 1) end, "ap_bg_stats_scan")
+                        return
+                    end
+                    AP:StartBackgroundScan(true)
+                end
+                AP.After(6.5, function() TryAutoBgScan(1) end, "ap_bg_stats_scan")
+            end
         elseif event == "PLAYER_REGEN_ENABLED" then
             if pendingLoginSync then
                 pendingLoginSync = false
@@ -6169,6 +6453,8 @@ do
                 AP:Fire("ATTUNE_UPDATED", event)
             end, "ap_gbank_sync")
         elseif event == "QUEST_QUERY_COMPLETE" then
+            questQueriedOnce = true
+            pendingQuestQuery = false
             if type(GetQuestsCompleted) == "function" then
                 AP.questCompleted = {}
                 pcall(GetQuestsCompleted, AP.questCompleted)
@@ -6184,20 +6470,7 @@ do
             AP:InvalidateZoneCache(nil)
             AP:Fire("ATTUNE_UPDATED", "QUEST_QUERY_COMPLETE")
         elseif event == "UNIT_AURA" and a1 == "player" then
-            AP.After(0.25, function()
-                local ag = AP.activeGift
-                local prevKey = ag and ag.key
-                local prevElix = ag and ag.hasElixir
-                local prevExp = ag and ag.hasExpElixir
-                local prevHol = ag and ag.hasExpHoliday
-                local prevNb = ag and ag.hasNewbieBless
-                local g = AP:GetActiveDailyGift(true)
-                if g.key ~= prevKey or g.hasElixir ~= prevElix
-                   or g.hasExpElixir ~= prevExp or g.hasExpHoliday ~= prevHol
-                   or g.hasNewbieBless ~= prevNb then
-                    AP:Fire("DAILY_GIFT_UPDATED", g)
-                end
-            end, "ap_unit_aura")
+            AP.After(AP.IsInCombat() and 0.80 or 0.25, CheckAuraDailyGift, "ap_unit_aura")
         elseif event == "CHAT_MSG_ADDON" then
             if type(a1) == "string" and IsServerAddonMsg(a3, a4) then
                 OnAddonMessage(a1, a2)

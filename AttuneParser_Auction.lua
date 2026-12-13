@@ -30,7 +30,7 @@ local TAG_BACKDROP = {
 do
     local math_max = math.max
     local math_min = math.min
-    local AH_GAP = 0.30
+    local AH_GAP = 0.34
     local AH_BUSY_RETRY = 0.40
     local AH_TIMEOUT = 6.0
     local QMASK_ATTUNE = 124 -- q=2..6 (Необычное..Артефакт; серые и белые не поглощаются)
@@ -101,6 +101,7 @@ do
 
         -- Session accounting & anti-dup
         sessionBought = {},
+        boughtLotIds = {},
         sessionSkipped = {},
         failedLotIds = {},
         boughtCount = 0,
@@ -154,6 +155,7 @@ do
             skipOwned = AP:GetSetting("aucSkipOwned") ~= false,
             money = moneyOverride,
             sessionBought = eng.sessionBought,
+            boughtLotIds = eng.boughtLotIds,
             sessionSkipped = eng.sessionSkipped,
         }
     end
@@ -523,6 +525,7 @@ do
 
     function AP:ResetAuctionSession()
         eng.sessionBought = {}
+        eng.boughtLotIds = {}
         eng.sessionSkipped = {}
         eng.failedLotIds = {}
         eng.boughtCount = 0
@@ -776,7 +779,15 @@ do
 
     function AP:BuySingleAuctionCandidate(it)
         if not it or not it.itemId then return false end
-        if eng.state ~= "IDLE" then return false end
+        if eng.state ~= "IDLE" then
+            if eng.timeoutAt and eng.timeoutAt > 0 and GetTime() > (eng.timeoutAt + 1.0) then
+                ResetEngineToIdle()
+            else
+                eng.statusText = "Дождитесь завершения текущей операции"
+                FireEngineUpdate()
+                return false
+            end
+        end
         local bo = tonumber(it.buyout) or 0
         if bo <= 0 then
             eng.statusText = "У лота нет цены выкупа"
@@ -1004,7 +1015,15 @@ do
                 pb.moneyBefore = (type(GetMoney) == "function" and tonumber(GetMoney())) or 0
                 eng.statusText = string.format("Выкуп %d/%d: %s (%s)",
                     eng.buyIdx, eng.buyTotal, tostring(pb.item.name or "?"), FormatCoinsPlain(pb.lot.buyout))
-                SendAH("BID", pb.lot.id, pb.lot.buyout)
+                if not SendAH("BID", pb.lot.id, pb.lot.buyout) then
+                    eng.failedLotIds[pb.lot.id] = true
+                    eng.failedCount = eng.failedCount + 1
+                    eng.pendingBid = nil
+                    eng.statusText = "Ошибка отправки выкупа"
+                    FireEngineUpdate()
+                    AdvanceBuyQueue()
+                    return
+                end
                 FireEngineUpdate()
             end
             return
@@ -1080,7 +1099,9 @@ do
                     local moneyBefore = (type(GetMoney) == "function" and tonumber(GetMoney())) or 0
                     local okCall = pcall(PlaceAuctionBid, "list", bestIdx, bestBo)
                     if okCall then
-                        eng.sessionBought[cur.dedupKey or tostring(cur.itemId)] = true
+                        local dkey = cur.dedupKey or tostring(cur.itemId)
+                        eng.sessionBought[dkey] = true
+                        eng.lastBlizzBuy = { dkey = dkey, buyout = bestBo, stats = cur.gainNowStats or 0, at = now }
                         eng.boughtCount = eng.boughtCount + 1
                         eng.spentCopper = eng.spentCopper + bestBo
                         local moneyAfter = (type(GetMoney) == "function" and tonumber(GetMoney())) or moneyBefore
@@ -1267,7 +1288,20 @@ do
                 end
                 if ok then
                     local dkey = pb.item.dedupKey or tostring(pb.item.itemId)
-                    eng.sessionBought[dkey] = true
+                    if pb.lot and pb.lot.id then
+                        eng.boughtLotIds = eng.boughtLotIds or {}
+                        eng.boughtLotIds[pb.lot.id] = true
+                    end
+                    if pb.item.count and pb.item.count > 0 then
+                        pb.item.count = math_max(0, pb.item.count - 1)
+                    end
+                    if (not pb.item.primeLot) and ((not eng.singleMode) or (pb.item.count or 0) <= 0) then
+                        eng.sessionBought[dkey] = true
+                    end
+                    if pb.item.primeLot and pah and pah.panels and pah.panels.itemBuy and pah.panels.itemBuy:IsShown()
+                       and pah.panels.itemBuy.ItemList and type(pah.panels.itemBuy.ItemList.Refresh) == "function" then
+                        pcall(pah.panels.itemBuy.ItemList.Refresh, pah.panels.itemBuy.ItemList)
+                    end
                     eng.boughtCount = eng.boughtCount + 1
                     local boPaid = pb.lot.buyout or 0
                     eng.spentCopper = eng.spentCopper + boPaid
@@ -1326,6 +1360,7 @@ do
     engEv:RegisterEvent("PLAYER_REGEN_DISABLED")
     engEv:RegisterEvent("PLAYER_MONEY")
     engEv:RegisterEvent("AUCTION_ITEM_LIST_UPDATE")
+    engEv:RegisterEvent("CHAT_MSG_SYSTEM")
     engEv:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         if event == "CHAT_MSG_ADDON" then
             if IsServerAHMsg(a3, a4) then
@@ -1333,6 +1368,24 @@ do
             end
         elseif event == "PLAYER_MONEY" then
             eng.pendingSpentCopper = 0
+        elseif event == "CHAT_MSG_SYSTEM" and type(a1) == "string" and eng.lastBlizzBuy then
+            local lb = eng.lastBlizzBuy
+            if (GetTime() - (lb.at or 0)) <= 2.5 then
+                local low = AP.Norm and AP.Norm(a1) or a1:lower()
+                if low:find("не удал", 1, true) or low:find("недостаточн", 1, true) or low:find("уже выкуп", 1, true)
+                   or low:find("лот не найд", 1, true) or low:find("слишком част", 1, true) or low:find("внутренн", 1, true) then
+                    eng.lastBlizzBuy = nil
+                    if lb.dkey then eng.sessionBought[lb.dkey] = nil end
+                    eng.boughtCount = math_max(0, (eng.boughtCount or 1) - 1)
+                    eng.spentCopper = math_max(0, (eng.spentCopper or 0) - (lb.buyout or 0))
+                    eng.gainedStats = math_max(0, (eng.gainedStats or 0) - (lb.stats or 0))
+                    eng.failedCount = (eng.failedCount or 0) + 1
+                    eng.statusText = a1
+                    FireEngineUpdate()
+                end
+            else
+                eng.lastBlizzBuy = nil
+            end
         elseif event == "AUCTION_ITEM_LIST_UPDATE" then
             if eng.state == "BLIZZ_BUY" then
                 local now = GetTime()
@@ -1938,10 +1991,7 @@ do
                     return
                 end
                 if IsAltKeyDown() and mBtn == "LeftButton" then
-                    local engBusy = AP.aucEngine and AP.aucEngine.state ~= "IDLE"
-                    local canSingle = (not engBusy) and (not it.own) and (not it.commodity) and ((it.buyout or 0) > 0)
-                        and self._eligCode ~= "bought" and (not it.isCompleted)
-                    if canSingle then
+                    if r._canAnySingle then
                         AP:BuySingleAuctionCandidate(it)
                     end
                     return
@@ -1956,12 +2006,19 @@ do
                         pcall(pah.panels.itemBuy.Select, pah.panels.itemBuy, it.primeLot)
                         return
                     end
-                    if it.primeRow then
+                    local openRow = it.primeRow or (it.itemId and {
+                        entry = it.itemId,
+                        randProp = it.randProp or 0,
+                        name = it.name,
+                        quality = it.quality,
+                        commodity = it.commodity and true or false,
+                    })
+                    if openRow then
                         if it.commodity and type(pah.ShowCommodityBuy) == "function" then
-                            pcall(pah.ShowCommodityBuy, it.primeRow)
+                            pcall(pah.ShowCommodityBuy, openRow)
                             return
                         elseif type(pah.ShowItemBuy) == "function" then
-                            pcall(pah.ShowItemBuy, it.primeRow)
+                            pcall(pah.ShowItemBuy, openRow)
                             return
                         end
                     end
@@ -1970,6 +2027,9 @@ do
                     end
                 elseif _G.BrowseName and it.name then
                     _G.BrowseName:SetText(it.name)
+                    if type(_G.AuctionFrameBrowse_Search) == "function" then
+                        pcall(_G.AuctionFrameBrowse_Search)
+                    end
                 end
             end)
 
@@ -2353,6 +2413,14 @@ do
             end)
             local pah = rawget(_G, "PrimeAH")
             if pah and type(hooksecurefunc) == "function" then
+                if type(pah.Send) == "function" and not hookState.primeSend then
+                    hookState.primeSend = true
+                    pcall(hooksecurefunc, pah, "Send", function()
+                        local tNow = GetTime()
+                        if AP.aucEngine then AP.aucEngine.lastSendAt = math.max(AP.aucEngine.lastSendAt or 0, tNow) end
+                        AP._lastAddonWhispAt = math.max(AP._lastAddonWhispAt or 0, tNow)
+                    end)
+                end
                 if type(pah.SetTab) == "function" then
                     pcall(hooksecurefunc, pah, "SetTab", function()
                         AP.After(0.05, function() AP:RefreshAuctionHelper() end, "ap_auc_tab")

@@ -233,10 +233,10 @@ do
         if not btn then return end
         btn:SetSize(sz or 26, sz or 26)
         local function hideText()
+            if btn._psFallbackTxt then btn._psFallbackTxt:Hide() end
             for _, rg in ipairs({ btn:GetRegions() }) do
                 if rg.GetObjectType and rg:GetObjectType() == "FontString" then rg:Hide() end
             end
-            if btn._psFallbackTxt then btn._psFallbackTxt:Hide() end
         end
         if PS.CheckPrimeTex("btn_close") then
             btn:SetBackdrop(nil)
@@ -482,6 +482,81 @@ do
         b.label = fs
         return b
     end
+    function PS.StyleCardRow(r)
+        if not r then return end
+        local h = (r.GetHeight and r:GetHeight()) or 36
+        if not r._psFlatBg then
+            local fb = r:CreateTexture(nil, "BACKGROUND")
+            fb:SetPoint("TOPLEFT", 1, -1)
+            fb:SetPoint("BOTTOMRIGHT", -1, 1)
+            fb:SetTexture(WHITE)
+            fb:SetVertexColor(0.045, 0.052, 0.072, 0.68)
+            r._psFlatBg = fb
+        end
+        if PS.CheckPbgTex("row") then
+            r:SetBackdrop(nil)
+            r._psRowBg = PS.MakeSlice3(r, PBG_TEX_DIR .. "row", "BACKGROUND", h, 0.25)
+            r._psRowSel = PS.MakeSlice3(r, PBG_TEX_DIR .. (PS.CheckPbgTex("row_sel") and "row_sel" or "row"), "BORDER", h, 0.25)
+            r._psRowSel:SetVertexColor(0.85, 0.70, 0.36, 0.68)
+            r._psRowSel:Hide()
+            r._psRowHov = PS.MakeSlice3(r, PBG_TEX_DIR .. (PS.CheckPbgTex("row_hover") and "row_hover" or "row"), "HIGHLIGHT", h, 0.25)
+            r._psRowHov:SetVertexColor(0.95, 0.78, 0.36)
+            r._psRowHov:SetAlpha(0.32)
+        elseif PS.CheckPrimeTex("btn_dark") then
+            r:SetBackdrop(nil)
+            r._psRowBg = PS.MakeSlice3(r, PRIME_TEX_DIR .. "btn_dark", "BACKGROUND", h, 0.25)
+            r._psRowBg:SetAlpha(0.28)
+            r._psRowHov = PS.MakeSlice3(r, PRIME_TEX_DIR .. PS.PrimeTex("btn_dark_hover", "btn_dark"):gsub(".*\\([^\\]+)$", "%1"), "HIGHLIGHT", h, 0.25)
+            r._psRowHov:SetAlpha(0.34)
+        end
+    end
+    function PS.PaintCardRow(r, isSelected, hasLock)
+        if not r then return end
+        if r._psFlatBg then
+            if isSelected then
+                r._psFlatBg:SetVertexColor(0.16, 0.13, 0.06, 0.86)
+            elseif hasLock then
+                r._psFlatBg:SetVertexColor(0.05, 0.15, 0.08, 0.76)
+            else
+                r._psFlatBg:SetVertexColor(0.045, 0.052, 0.072, 0.64)
+            end
+        end
+        if r._psRowBg then
+            if isSelected then
+                if r._psRowSel then r._psRowSel:Show() end
+                r._psRowBg:SetVertexColor(0.92, 0.78, 0.44, 0.48)
+                if r.selBar then r.selBar:Show() end
+                if r.title then r.title:SetTextColor(1, 0.93, 0.72, 1) end
+            elseif hasLock then
+                if r._psRowSel then r._psRowSel:Hide() end
+                r._psRowBg:SetVertexColor(0.34, 0.78, 0.44, 0.36)
+                if r.selBar then r.selBar:Hide() end
+                if r.title then r.title:SetTextColor(0.86, 0.98, 0.88, 1) end
+            else
+                if r._psRowSel then r._psRowSel:Hide() end
+                r._psRowBg:SetVertexColor(0.30, 0.34, 0.42, 0.20)
+                if r.selBar then r.selBar:Hide() end
+                if r.title then r.title:SetTextColor(0.94, 0.90, 0.82, 1) end
+            end
+            return
+        end
+        if isSelected then
+            r:SetBackdropColor(0.24, 0.19, 0.09, 0.94)
+            r:SetBackdropBorderColor(0.92, 0.76, 0.32, 0.90)
+            if r.selBar then r.selBar:Show() end
+            if r.title then r.title:SetTextColor(1, 0.93, 0.72, 1) end
+        elseif hasLock then
+            r:SetBackdropColor(0.08, 0.20, 0.11, 0.84)
+            r:SetBackdropBorderColor(0.24, 0.68, 0.34, 0.75)
+            if r.selBar then r.selBar:Hide() end
+            if r.title then r.title:SetTextColor(0.86, 0.98, 0.88, 1) end
+        else
+            r:SetBackdropColor(0.065, 0.072, 0.095, 0.74)
+            r:SetBackdropBorderColor(0.42, 0.38, 0.30, 0.34)
+            if r.selBar then r.selBar:Hide() end
+            if r.title then r.title:SetTextColor(0.94, 0.90, 0.82, 1) end
+        end
+    end
     function PS.StyleScrollRow(r, isOdd)
         if not r then return end
         if PS.CheckPbgTex("row") and PS.CheckPbgTex("row_hover") then
@@ -615,9 +690,10 @@ do
             tt:SetOwner(row, "ANCHOR_RIGHT")
         end
     end
-    function PS.AttachScroll(parent, listHeight, rowH, visCount, onUpdateFn)
-        local sf = CreateFrame("Frame", nil, parent)
+    function PS.AttachScroll(parent, listHeight, rowH, visCount, onUpdateFn, globalName)
+        local sf = CreateFrame("Frame", globalName, parent)
         sf.offset = 0
+        sf._offset = 0
         sf.total = 0
         sf.visCount = visCount
         sf:EnableMouseWheel(true)
@@ -690,6 +766,7 @@ do
             if newOff < 0 then newOff = 0 end
             if newOff > maxOff then newOff = maxOff end
             sf.offset = newOff
+            sf._offset = newOff
             layoutThumb()
             if onUpdateFn then onUpdateFn(sf.offset) end
         end
@@ -884,6 +961,14 @@ do
             sf.total = totalCount or 0
             clampAndRefresh(keepOffset and (sf.offset or 0) or 0)
         end
+        function sf:SyncCount(totalCount)
+            if self._inSync then return end
+            self._inSync = true
+            self._skipRender = true
+            self:SetTotal(totalCount or 0, true)
+            self._skipRender = false
+            self._inSync = false
+        end
         sf._bar = bar
         sf._up = up
         sf._dn = dn
@@ -897,7 +982,7 @@ do
         return sf
     end
 
-    local function ApplyCleanTexCoord(tex, path)
+    function PS.ApplyCleanCrop(tex, path)
         if not tex or not tex.SetTexCoord then return end
         if type(path) == "string" and path:find("PrimeHub\\tex\\", 1, true) then
             tex:SetTexCoord(0, 1, 0, 1)
@@ -905,22 +990,24 @@ do
             tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
         end
     end
+    local ApplyCleanTexCoord = PS.ApplyCleanCrop
     function PS.AttachBtnIcon(btn, primeRel, fallbackIcon, iconSz)
         if not btn then return nil end
         local sz = iconSz or 14
         local texPath = PS.PrimeTex(primeRel, fallbackIcon)
         if not texPath then return nil end
+        local lbl = btn.txt or btn.label
         local ic = btn._psIcon
         if not ic then
             ic = btn:CreateTexture(nil, "ARTWORK")
             ic:SetSize(sz, sz)
             ic:SetPoint("LEFT", btn, "LEFT", 6, 0)
             btn._psIcon = ic
-            if btn.label then
-                btn.label:ClearAllPoints()
-                btn.label:SetPoint("LEFT", ic, "RIGHT", 4, 0)
-                btn.label:SetPoint("RIGHT", btn, "RIGHT", -5, 0)
-                btn.label:SetJustifyH("CENTER")
+            if lbl then
+                lbl:ClearAllPoints()
+                lbl:SetPoint("LEFT", ic, "RIGHT", 4, 0)
+                lbl:SetPoint("RIGHT", btn, "RIGHT", -5, 0)
+                lbl:SetJustifyH("CENTER")
             end
         end
         ic:SetTexture(texPath)

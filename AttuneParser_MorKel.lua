@@ -1486,7 +1486,7 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                     warmRetry[#warmRetry + 1] = nextEid
                 end
             end
-            if (#warmQueue % 10) == 0 then
+            if (#warmQueue % 25) == 0 then
                 if warmPassChanged and type(AP.InvalidateCaches) == "function" then
                     warmPassChanged = false
                     AP:InvalidateCaches(true)

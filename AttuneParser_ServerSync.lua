@@ -12,10 +12,8 @@ local math_floor, math_max = math.floor, math.max
 local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
 local IsServerAddonMsg = AP.IsServerAddonMsg
 local SendAddonWhisp = AP.SendServerWhisp
-
-local function HasBit(mask, bitIdx)
-    return AP.HasBitMask(mask, 2 ^ bitIdx)
-end
+local HasBit = AP.HasBit
+local SendSrv = AP.SendPrimeMessage
 
 local function ToggleBitVal(mask, bitVal, maxMask, on)
     mask = tonumber(mask) or 0
@@ -32,17 +30,6 @@ local function ToggleBitVal(mask, bitVal, maxMask, on)
     else
         return (mask - bitVal) % maxMask
     end
-end
-
-local function SendSrv(prefix, body)
-    if type(SendServerMessage) == "function" then
-        if type(GetTime) == "function" then AP._lastAddonWhispAt = GetTime() end
-        if body ~= nil then
-            return pcall(SendServerMessage, prefix, tostring(body))
-        end
-        return pcall(SendServerMessage, prefix)
-    end
-    return SendAddonWhisp(prefix, body and tostring(body) or "")
 end
 
 local function CharKey()
@@ -599,7 +586,15 @@ function AP.IsValdrisBusy(includeFrame, extraGraceSec)
     return false
 end
 
-function AP:RequestWhereItemsSync()
+function AP:RequestWhereItemsSync(force)
+    local now = (type(GetTime) == "function" and GetTime()) or 0
+    if not force and (now - (SS.wh.lastReqAt or 0)) < 15 then
+        return false
+    end
+    SS.wh.lastReqAt = now
+    if type(AP.QueueServerRequest) == "function" then
+        return AP:QueueServerRequest("ACMSG_WH_SYNC", "")
+    end
     return SendAddonWhisp("ACMSG_WH_SYNC", "")
 end
 
@@ -608,13 +603,16 @@ function AP:RequestWorldBossCD(force)
     local wt = rawget(_G, "WaveTrial")
     if wt and wt.enabled and type(wt.RequestBosses) == "function" then
         local needWv = force or not (wt.D and wt.D.bosses and wt.D.bosses.list and #wt.D.bosses.list > 0)
-        if needWv and (now - (SS.wb.wvReqAt or 0)) >= 4 then
+        if needWv and (now - (SS.wb.wvReqAt or 0)) >= 12 then
             SS.wb.wvReqAt = now
             pcall(wt.RequestBosses)
         end
     end
-    if not force and (now - (SS.wb.lastReq or 0)) < 2 then return false end
+    if not force and (now - (SS.wb.lastReq or 0)) < 15 then return false end
     SS.wb.lastReq = now
+    if type(AP.QueueServerRequest) == "function" then
+        return AP:QueueServerRequest("ACMSG_WB_CD")
+    end
     return SendSrv("ACMSG_WB_CD")
 end
 
@@ -1219,17 +1217,17 @@ do
             if type(pc) ~= "table" or type(pc.RequestData) ~= "function" then return end
             local now = (type(GetTime) == "function" and GetTime()) or 0
             local sinceW = now - (AP._lastAddonWhispAt or 0)
-            if sinceW < 0.32 then
+            if sinceW < 0.46 then
                 -- Hold background queues briefly so Paragon is never starved by srvReqQueue / ibAutoPut
                 AP._whisperHoldUntil = math_max(AP._whisperHoldUntil or 0, now + 0.65)
-                ScheduleParagonSafeRequest(force, math_max(0.08, 0.34 - sinceW), attempt)
+                ScheduleParagonSafeRequest(force, math_max(0.10, 0.48 - sinceW), attempt)
                 return
             end
             AP._lastAddonWhispAt = now
-            AP._whisperHoldUntil = math_max(AP._whisperHoldUntil or 0, now + 0.38)
+            AP._whisperHoldUntil = math_max(AP._whisperHoldUntil or 0, now + 0.50)
             pcall(pc.RequestData, true)
-            if not force and attempt < 3 then
-                AP.After(3.8, function()
+            if not force and attempt < 2 then
+                AP.After(5.0, function()
                     if not HasParagonServerData() then
                         ScheduleParagonSafeRequest(false, 0.1, attempt + 1)
                     end
@@ -1267,13 +1265,13 @@ do
             -- Stagger secondary requests so they never collide with the server's 250ms whisper anti-flood
             -- (firing ACMSG_ATC_SUMMARY + ACMSG_WH_SYNC + ACMSG_WB_CD + ACMSG_PARAGON_DATA_REQUEST in 0ms
             -- caused the server to silently drop ACMSG_PARAGON_DATA_REQUEST on /reload!).
-            AP.After(1.6, function()
+            AP.After(2.0, function()
                 if not AP.IsInCombat() and (force or not SS.wh.loaded) then
-                    AP:RequestWhereItemsSync()
+                    AP:RequestWhereItemsSync(false)
                 end
             end, "ap_sync_wh")
-            AP.After(2.1, function()
-                if not AP.IsInCombat() then
+            AP.After(2.6, function()
+                if not AP.IsInCombat() and (force or not SS.wb.loaded) then
                     AP:RequestWorldBossCD(force)
                 end
             end, "ap_sync_wb")
@@ -1867,7 +1865,7 @@ function SyncTab.BuildLeftCard(skin, box, leftCard)
     addCheck(10, -360, 132, "Автосклад",
         function() return AP:GetSetting("ibAutoPut") == true end,
         function() AP:SetItemBankAutoPut(not (AP:GetSetting("ibAutoPut") == true)) end,
-        "Автоматически переносит лишние вещи из сумок в Банк вещей, оставляя предметы под ковку, продажу и комплекты.")
+        "Автоматически переносит непоглощенные вещи и поглощенные нераспыляемые сеты в Банк вещей, оставляя поглощенную экипировку под ковку.")
 
     local ibPutModeBtn = skin.MakeBtn(leftCard, 170, 19, "Режим: Неосвоенные", "dark")
     ibPutModeBtn:SetPoint("TOPLEFT", leftCard, "TOPLEFT", 146, -360)

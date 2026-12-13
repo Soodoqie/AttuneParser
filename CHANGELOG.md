@@ -1,5 +1,22 @@
 # История изменений AttuneParser
 
+## [v1.5.4] - 2026-12-13
+
+- **Оптимизация входа и `/reload` (устранение шторма серверных запросов):**
+  - Добавлена общая очередь серверных запросов `AP:QueueServerRequest`, координация с `PrimeCacheWarmer.Running()` в `IsStoreCacheBusy()`, пре-чек кэша `SampleZoneItemsCached` + `warmDoneVer` перед фоновым прогревом, дедупликация `QueryQuestsCompleted()` и статическая проверка `CheckAuraDailyGift` в бою.
+  - Синхронизированы задержки и повторные запросы в `AttuneParser_ServerSync.lua`, `AttuneParser_Stats.lua`, `AttuneParser_MorKel.lua` и `AttuneParser_Valdris.lua`.
+- **Банк предметов (`AttuneParser_ItemBank.lua`):**
+  - Устранён боевой taint `[BLOCKED] AttuneParser -> EquipCursorItem()` (408x в бою ЦЛК): сумковый `EquipCursorItem()` перенесён на `PLAYER_REGEN_ENABLED` (при этом серверный `ACMSG_IB_EQUIP` в бою сохраняется), добавлена проверка залипания курсора и 15-секундный бэкофф `bagFailUntil`.
+  - Автоскладирование (`EvaluateIBPutPlan`, `ClassifyBagItem`): запрещён перенос дублей (уже лежащих в Банке вещей, дублей в сумках, `wh.ibg` с неизвестным суффиксом и `recentPutKeys`) и поглощённых / доступных к ковке предметов (проверка `doneTier >= bagForge` для всех тиров, синхронизация `AP.forgeBagEid` и очистка пустых слотов в `SS.onIBBagUpdate`).
+- **Аукцион (`AttuneParser_Auction.lua`, `AttuneParser.lua`):**
+  - Клик по строке в `PrimeAH` открывает карточку лота вместо перезаписи строки поиска; в классическом аукционе добавлен откат оптимистичного `"ОК"` при системной ошибке `CHAT_MSG_SYSTEM` и учёт индивидуальных лотов `boughtLotIds` в `itemBuy`.
+  - Добавлен хук `PrimeAH.Send` для синхронизации с антиспамом и чистая обработка отказа `SendAH("BID")`.
+- **Прогрессия Вальдриса (`AttuneParser_Valdris.lua`):**
+  - Исправлено зависание после снятия надетой экипировки: добавлены `pcall`-обёртки, таймауты и лимиты попыток в `RestoreActiveEquippedItem` (включая залоченные слоты сумок) и `ReturnActiveBankItem`, сброс зависших состояний при повторном открытии окна (`OnShow`) и ПКМ-рескане, а также разнос `ACMSG_IPROG_SYNC` и `ACMSG_IPROG_QUERY` по времени.
+- **UI (`AttuneParser_UI.lua`):**
+  - Исправлена ошибка `HighlightText` (`bugEdit:HighlightText()`) при нажатии кнопки «Выделить» на ссылке Telegram.
+- **Тесты (`tests/test_hardmode_tracks.py`):** добавлены регрессионные проверки `40.25`–`40.27`.
+
 ## [v1.5.3] - 2026-12-11
 
 - **Исправлено окно «Модификация AttuneParser заблокирована…» (`ADDON_ACTION_FORBIDDEN`) при двойном прыжке Пепе (`AttuneParser.lua`, `AttuneParser_Valdris.lua`, `AttuneParser_ItemBank.lua`, `AttuneParser_ServerSync.lua`):**

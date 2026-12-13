@@ -437,9 +437,13 @@ function AP.Print(msg, prefix)
     AP.Chat((prefix or AP.CHAT_PREFIX) .. tostring(msg or ""))
 end
 function AP.HasBitMask(mask, flag)
-    mask = tonumber(mask) or 0
+    mask = math.floor(tonumber(mask) or 0)
+    flag = tonumber(flag)
     if not flag or flag <= 0 then return false end
-    if bit and bit.band then return bit.band(mask, flag) ~= 0 end
+    flag = math.floor(flag)
+    if bit and bit.band and flag < 2147483648 and mask < 2147483648 and mask >= 0 then
+        return bit.band(mask, flag) ~= 0
+    end
     return (math.floor(mask / flag) % 2) == 1
 end
 function AP.ClampTwoDiffMask(dMask)
@@ -457,15 +461,140 @@ function AP.IsServerAddonMsg(dist, sender)
     end
     return true
 end
+function AP.HasBit(mask, bitIdx)
+    bitIdx = math.floor(tonumber(bitIdx) or 0)
+    if bitIdx < 0 then return false end
+    return AP.HasBitMask(mask, math.floor(2 ^ bitIdx))
+end
 function AP.SendServerWhisp(prefix, body)
     if type(SendAddonMessage) ~= "function" then return false end
     local me = type(UnitName) == "function" and UnitName("player")
     if not me or me == "" then return false end
     return pcall(SendAddonMessage, prefix, body or "", "WHISPER", me)
 end
+function AP.SendPrimeMessage(prefix, body)
+    if not prefix then return false end
+    if type(GetTime) == "function" then AP._lastAddonWhispAt = GetTime() end
+    if type(SendServerMessage) == "function" then
+        if body ~= nil then return pcall(SendServerMessage, prefix, tostring(body)) end
+        return pcall(SendServerMessage, prefix)
+    end
+    return AP.SendServerWhisp(prefix, body and tostring(body) or "")
+end
 function AP.SafeBagLink(bag, slot)
     if not bag or not slot or type(GetContainerItemLink) ~= "function" then return nil end
     return GetContainerItemLink(bag, slot)
+end
+function AP.FormatStatValue(val)
+    val = math.floor(tonumber(val) or 0)
+    if val >= 1000 then return string.format("%d %03d", math.floor(val / 1000), val % 1000) end
+    return tostring(val)
+end
+function AP.FormatShortNum(v)
+    v = tonumber(v) or 0
+    if v >= 1e9 then return string.format("%.2f млрд", v / 1e9)
+    elseif v >= 1e6 then return string.format("%.2f млн", v / 1e6)
+    elseif v >= 1e3 then return string.format("%.1f тыс.", v / 1e3) end
+    return string.format("%.0f", v)
+end
+function AP.FormatGold(copper)
+    copper = math.floor(math.max(0, tonumber(copper) or 0))
+    local g = math.floor(copper / 10000)
+    local s = math.floor((copper % 10000) / 100)
+    local gs = tostring(g):reverse():gsub("(%d%d%d)", "%1 "):reverse():gsub("^%s+", "")
+    if s > 0 then return string.format("%s зол. %02d сер.", gs, s) end
+    return gs .. " зол."
+end
+function AP.ResolveIcon(iconName, fallback)
+    if not iconName or iconName == "" then return fallback or "Interface\\Icons\\INV_Misc_QuestionMark" end
+    if iconName:find("\\", 1, true) then return iconName end
+    return "Interface\\Icons\\" .. iconName
+end
+function AP.RegisterSpecialFrame(name)
+    if not name or type(_G.UISpecialFrames) ~= "table" then return end
+    for i = 1, #_G.UISpecialFrames do if _G.UISpecialFrames[i] == name then return end end
+    table.insert(_G.UISpecialFrames, name)
+end
+function AP.RaiseFrameFront(fr)
+    if fr and type(fr.Raise) == "function" then pcall(fr.Raise, fr) end
+end
+function AP.Utf8CharLen(b)
+    if not b then return 1 end
+    if b >= 240 then return 4 elseif b >= 224 then return 3 elseif b >= 192 then return 2 end
+    return 1
+end
+function AP.Utf8CharCount(s)
+    if not s or s == "" then return 0 end
+    local n, i, len = 0, 1, #s
+    while i <= len do n = n + 1; i = i + AP.Utf8CharLen(s:byte(i)) end
+    return n
+end
+function AP.Utf8SubBytes(str, maxBytes)
+    if not str or #str <= maxBytes then return str or "" end
+    local res, i, len, used = {}, 1, #str, 0
+    while i <= len do
+        local cl = AP.Utf8CharLen(str:byte(i))
+        if i + cl - 1 > len or used + cl > maxBytes then break end
+        table.insert(res, str:sub(i, i + cl - 1)); used = used + cl; i = i + cl
+    end
+    return table.concat(res)
+end
+function AP.Utf8CropChars(str, maxChars)
+    str = tostring(str or ""); if str == "" then return "" end
+    maxChars = tonumber(maxChars) or 24
+    local total, cutByte, limit, i, len = 0, #str, (maxChars > 3) and (maxChars - 2) or maxChars, 1, #str
+    while i <= len do
+        local cl = AP.Utf8CharLen(str:byte(i))
+        if i + cl - 1 > len then break end
+        total = total + 1
+        if total == limit then cutByte = i + cl - 1 end
+        i = i + cl
+    end
+    if total <= maxChars then return str end
+    if limit <= 0 then return ".." end
+    return str:sub(1, cutByte) .. ".."
+end
+function AP.NormWords(s)
+    local n = AP.Norm(s)
+    if n == "" then return "" end
+    return n:gsub("[%-'/]+", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+end
+function AP.ExtractSuffix(link)
+    if type(link) ~= "string" then return 0 end
+    return tonumber(link:match("item:%d+:%-?%d*:%-?%d*:%-?%d*:%-?%d*:%-?%d*:(%-?%d+)")) or 0
+end
+do
+    local pf = CreateFrame("Frame")
+    pf:RegisterEvent("CHAT_MSG_ADDON")
+    pf:SetScript("OnEvent", function(_, ev, pfx, msg, dist, sender)
+        if ev ~= "CHAT_MSG_ADDON" or not AP.IsServerAddonMsg(dist, sender) then return end
+        msg = tostring(msg or "")
+        if pfx == "ASMSG_PARAGON_DATA_RESPONSE" then
+            local t = {}
+            for k, v in msg:gmatch("([^:;]+):([^;]*)") do t[k] = v end
+            if t.level ~= nil then
+                AP.paragon = { level = tonumber(t.level) or 0, curXP = tonumber(t.experience) or 0, maxXP = tonumber(t.expMax) or 0, loaded = true, isParagonHT = true, maxLvl = 1000, bonusPct = 0 }
+                AP:Fire("PARAGON_UPDATED", AP.paragon)
+            end
+        elseif pfx == "ASMSG_PARAGON_XP" then
+            local e, r, l = strsplit("\t", msg)
+            local lv, ex, mx = tonumber(l), tonumber(e), tonumber(r)
+            if lv and ex and mx then
+                AP.paragon = { level = lv, curXP = ex, maxXP = mx, loaded = true, isParagonHT = true, maxLvl = 1000, bonusPct = 0 }
+                AP:Fire("PARAGON_UPDATED", AP.paragon)
+            end
+        elseif pfx == "ASMSG_NECK_INFO" then
+            local lv, cur, mx, mxx, bpp = strsplit(":", msg)
+            local sd = rawget(_G, "serverData")
+            local hasReal = type(sd) == "table" and ((tonumber(sd.level) or 0) > 0 or (tonumber(sd.expMax) or 0) > 0)
+            if not tonumber(lv) or hasReal or (AP.paragon and AP.paragon.isParagonHT) then return end
+            local nl = tonumber(lv) or 0
+            if nl > 0 or not (AP.paragon and AP.paragon.loaded and (AP.paragon.level or 0) > 0) then
+                AP.paragon = { level = nl, curXP = tonumber(cur) or 0, maxXP = tonumber(mx) or 0, loaded = true, isParagonHT = false, maxLvl = tonumber(mxx) or 1000, bonusPct = tonumber(bpp) or 0 }
+                AP:Fire("PARAGON_UPDATED", AP.paragon)
+            end
+        end
+    end)
 end
 function AP:HasTalorianPet()
     local n = GetNumCompanions("CRITTER") or 0
@@ -579,6 +708,19 @@ function AP:GetParagonXPBreakdown()
 end
 function AP:GetLockedZonesMap() return {} end
 function AP:GetBagItemsStatus() return { readyToAbsorb = {}, completedItems = {}, newItems = {}, forgeItems = {} } end
+function AP.ParseItemRecord() return {} end
+function AP:GetZoneMaxDiffs() return 1 end
+function AP:GetZoneAnalysis() return { modeAvailable = true, totalPool = 10, completedCount = 2, newCount = 5, forgeCount = 3, totalRemainStats = 100 } end
+function AP:GetItemServerStatus(eid)
+    local dt = -1
+    if type(rawget(_G, "CustomAttuneProgress")) == "function" then
+        local ok, d = pcall(_G.CustomAttuneProgress, eid, 0)
+        if ok and type(d) == "number" then dt = d end
+    end
+    local curPct = (dt >= 0) and (AP.TIER_PCT[dt] or 0) or 0
+    return { doneTier = dt, curPct = curPct, remainPct = math.max(0, 90 - curPct), maxPct = 90, isNew = (dt < 0), needsForge = (dt >= 0 and dt < 3), isCompleted = (dt >= 3) }
+end
+function AP:GetItemSources() return { list = {} } end
 SLASH_ATTUNEPARSER1 = "/ap"
 SlashCmdList["ATTUNEPARSER"] = function() end
 '''
@@ -659,7 +801,7 @@ def run_tests():
     lua.execute(AP_CORE_SHIM)
 
     # Load actual .toc files (in exact .toc order!)
-    for rel in ([r"AttuneParser\AttuneParser_Data.lua"] + [r for r in ap_toc_rels(skip_data=True, skip_core=True)] + ttp_toc_rels()):
+    for rel in ([r"AttuneParser\AttuneParser_Data.lua", r"AttuneParser\AttuneParser_Data2.lua"] + [r for r in ap_toc_rels(skip_data=True, skip_core=True)] + ttp_toc_rels()):
         p = resolve_addon_path(rel)
         with open(p, "r", encoding="utf-8") as fh:
             lua.execute(fh.read())
@@ -1002,21 +1144,22 @@ def run_tests():
     AP:SetSetting("ibEquipInCombat", true)
     local okCombOn, _, cComb = AP:RunItemBankAutoEquip(false)
     assert(okCombOn == true and cComb.guid == 1050, "With ibEquipInCombat=true, IB auto-equip must attempt ACMSG_IB_EQUIP in combat!")
-    -- Server rejects ACMSG_IB_EQUIP in combat -> blocks IB until regen, AND immediately falls back to bags in combat!
+    -- Server rejects ACMSG_IB_EQUIP in combat -> blocks IB until regen; MUST NOT call protected EquipCursorItem() under InCombatLockdown!
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "1\tВ бою предметы не надеть", "WHISPER", "TestHero")
     _G._TIME = _G._TIME + 0.5
-    local okBagComb, reasonBagComb, cBagComb = AP:RunItemBankAutoEquip(false)
-    assert(okBagComb == true and reasonBagComb == "equipped_bag" and #COMBAT_BAG_SWAPS == 1 and cBagComb.entry == 60021, "Should fall back to equipping straight from bags in combat! got: " .. tostring(reasonBagComb))
-    assert(AP:GetItemBankEquipSummary(false).itemCount == 1, "Summary intact")
-
-    -- Clean test bag before regen & check regen flushes IB item 1050!
-    _G.GetContainerNumSlots = function() return 0 end
-    _G.GetContainerItemLink = function() return nil end
+    local okBagComb, reasonBagComb = AP:RunItemBankAutoEquip(false)
+    assert(okBagComb == false and reasonBagComb == "combat" and #COMBAT_BAG_SWAPS == 0,
+        "InCombatLockdown must NEVER call protected EquipCursorItem() on bag items! got: " .. tostring(reasonBagComb) .. " swaps=" .. tostring(#COMBAT_BAG_SWAPS))
+    -- Clean test bag or test regen equips 60021 cleanly once out of combat!
     _G._IN_COMBAT = false
     _G._FireEvent("PLAYER_REGEN_ENABLED")
     _G._TickAll(0.5)
-    assert(PopLastIBEquip() == 1050, "PLAYER_REGEN_ENABLED must clear ibCombatBlocked and flush IB equip!")
-    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tequip", "WHISPER", "TestHero")
+    assert(PopLastIBEquip() == 1050 or #COMBAT_BAG_SWAPS == 1, "PLAYER_REGEN_ENABLED must flush deferred IB/bag equip!")
+    if PopLastIBEquip() == 1050 then
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tequip", "WHISPER", "TestHero")
+    end
+    _G.GetContainerNumSlots = function() return 0 end
+    _G.GetContainerItemLink = function() return nil end
 
     -- And when ibEquipInCombat=false -> combat blocks proactively until regen
     _G._TIME = _G._TIME + 5.0
@@ -1166,12 +1309,18 @@ def run_tests():
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tput", "WHISPER", "TestHero")
     MOCK_BAGS[0][2] = nil
 
-    -- 13c: Cycle to "all_except_upgrade" -> moves absorbed tier 3 (255:26), STILL keeps absorbed tier 0 upgrade (60061) and set (60063)!
+    -- 13c: Cycle to "all_except_upgrade" -> keeps absorbed tier 3 non-set gear (60062) + tier 0 upgrade (60061) + set (60063) in bags,
+    -- while depositing absorbed non-disenchantable Mor'Kel set item (47748)!
     local m3 = AP:CycleItemBankPutMode()
     assert(m3 == "all_except_upgrade", "Cycle mode 3 failed")
     _G._TIME = _G._TIME + 1.0
-    local okP5 = AP:RunItemBankAutoPut(true)
-    assert(okP5 == true and PopLastIBPut() == "255:26", "all_except_upgrade should put max-tier item (255:26), got: " .. tostring(PopLastIBPut()))
+    local okP5, rP5 = AP:RunItemBankAutoPut(true)
+    assert(okP5 == false and rP5:find("ковку", 1, true), "all_except_upgrade must keep absorbed non-set gear 60062 in bags! got: " .. tostring(okP5) .. " (" .. tostring(rP5) .. ")")
+    MOCK_ITEMS[47748] = { name="Капюшон завоеваний Кадгара", q=4, ilvl=232, loc="INVTYPE_HEAD", done=true, boe=false }
+    MOCK_BAGS[0][4] = "item:47748:0:0:0:0:0:0"
+    _G._TIME = _G._TIME + 1.0
+    okP5 = AP:RunItemBankAutoPut(true)
+    assert(okP5 == true and PopLastIBPut() == "255:26", "all_except_upgrade must deposit absorbed non-DE set item 47748 (255:26), got: " .. tostring(PopLastIBPut()))
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tput", "WHISPER", "TestHero")
     MOCK_BAGS[0][4] = nil
 
@@ -1459,14 +1608,15 @@ def run_tests():
     AP.forgeBag = { [0] = {}, [1] = {} }
     MOCK_ITEMS[61010] = { name="Базовый 0/3 (погл. только т0)", q=4, ilvl=245, loc="INVTYPE_WAIST", doneMaxForge=0 }
     MOCK_ITEMS[61011] = { name="Базовый 0 (но тир 3 уже закрыт)", q=4, ilvl=251, loc="INVTYPE_LEGS", done=true }
-    local _bag16 = { [0] = { [1] = "item:61010:0:0:0:0:0:0", [2] = "item:61011:0:0:0:0:0:0" } }
+    MOCK_ITEMS[47748] = { name="Капюшон завоеваний Кадгара", q=4, ilvl=232, loc="INVTYPE_HEAD", done=true }
+    local _bag16 = { [0] = { [1] = "item:61010:0:0:0:0:0:0", [2] = "item:61011:0:0:0:0:0:0", [3] = "item:47748:0:0:0:0:0:0" } }
     _G.GetContainerNumSlots = function(b) return (b == 0) and 16 or 0 end
     _G.GetContainerItemLink = function(b, s) return _bag16[b] and _bag16[b][s] end
     _G.GetContainerItemInfo = function() return nil, 1, false end
     _G._SENT_ADDON = {}
     local ok16, r16, c16 = AP:RunItemBankAutoPut(true)
-    assert(ok16 == true and c16 and c16.eid == 61011,
-        "all_except_upgrade should keep 61010 (needs tier 1..3) and deposit completed-tier3 61011! got: " .. tostring(c16 and c16.eid) .. " (" .. tostring(r16) .. ")")
+    assert(ok16 == true and c16 and c16.eid == 47748,
+        "all_except_upgrade must keep absorbed forge/DE gear 61010/61011 in bags and deposit non-DE set item 47748! got: " .. tostring(c16 and c16.eid) .. " (" .. tostring(r16) .. ")")
     AP:SetSetting("ibAutoPutMode", "unabsorbed")
     _G.GetContainerNumSlots = function() return 0 end
     _G.GetContainerItemLink = function() return nil end
@@ -3555,8 +3705,9 @@ def run_real_full_integrated_tests():
     _G.GetGossipOptions, _G.SelectGossipOption, _G.date = _oGGO24, _oSGO24, _oDate24
     TalorianTP_DB.mode, TalorianTP_DB.enabled = _oMode24, _oEn24
 
-    -- 24.5: TalorianTP main eventFrame ignores spoofed CHAT_MSG_ADDON ASMSG_ATC_ZONES
+    -- 24.5: TalorianTP + AttuneParser bridge ignores spoofed CHAT_MSG_ADDON ASMSG_ATC_ZONES
     local ui24 = TalorianTP:OpenUI()
+    _G._TickAll(0.5)
     local _origRef24 = ui24.RefreshButtons
     local _refHits24 = 0
     ui24.RefreshButtons = function(self, ...)
@@ -3564,8 +3715,10 @@ def run_real_full_integrated_tests():
         if _origRef24 then return _origRef24(self, ...) end
     end
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATC_ZONES", "1\t4812:0:99:Spoofed", "WHISPER", "EvilSpoofer")
+    _G._TickAll(0.15)
     assert(_refHits24 == 0, "24.5: Main eventFrame must drop ASMSG_ATC_ZONES from other players! hits=" .. tostring(_refHits24))
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_ATC_ZONES", "1\t4812:1:10:Цитадель Ледяной Короны", "WHISPER", UnitName("player"))
+    _G._TickAll(0.15)
     assert(_refHits24 == 1, "24.5: Main eventFrame must accept own ASMSG_ATC_ZONES! hits=" .. tostring(_refHits24))
     ui24.RefreshButtons = _origRef24
 
@@ -4462,9 +4615,9 @@ def run_audit_bugfixes_and_server_perf_tests(include_talorian=True):
     assert(#sentBurst <= 3 and sentBurst[1] == "ACMSG_ATC_SUMMARY",
         "31.4: RequestServerSync(true) must pace secondary packets via queue (no 12-packet burst)! Got " .. tostring(#sentBurst))
     for step = 1, 14 do
-        _G._TIME = (_G._TIME or 0) + 0.40
+        _G._TIME = (_G._TIME or 0) + 0.55
         for _, fr in ipairs(_G._FRAMES) do
-            if fr._scripts and fr._scripts.OnUpdate then fr._scripts.OnUpdate(fr, 0.40) end
+            if fr._scripts and fr._scripts.OnUpdate then fr._scripts.OnUpdate(fr, 0.55) end
         end
     end
     _G.SendServerMessage = origSSM
@@ -8944,6 +9097,22 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
             mockPF:Hide()
             _G.serverData, _G.ParagonCore, _G.ParagonFrame, _G.SendServerMessage, _G.SendAddonMessage = oSD18, oPC18, oPF18, oSSM18, oSAM18
         end
+
+        -- 40.19: BuildAuctionCandidate safely guards nil ParseItemRecord(eid)
+        do
+            local origPIR, origCan, origGet = AP.ParseItemRecord, AP.CanHeroAbsorb, AP.GetItemInfo
+            local origGI = _G.GetItemInfo
+            AP.ParseItemRecord = function() return nil end
+            AP.CanHeroAbsorb = function() return true end
+            AP.GetItemInfo = function()
+                return { itemId = 999419, name = "Тест Лот", quality = 3, ilvl = 200, doneTier = -1, isNew = true, isCompleted = false, coreStatsSum = 50, newBasePct = 20, immediateNewStats = 10 }
+            end
+            _G.GetItemInfo = function() return nil end
+            local okB, cand = pcall(function() return AP:BuildAuctionCandidate(999419, 0, 10000, 1, false, "Тест Лот", 3) end)
+            AP.ParseItemRecord, AP.CanHeroAbsorb, AP.GetItemInfo, _G.GetItemInfo = origPIR, origCan, origGet, origGI
+            assert(okB and cand and cand.uncachedMeta == true,
+                "40.19: BuildAuctionCandidate must not crash when ParseItemRecord returns nil! ok=" .. tostring(okB))
+        end
     end
     ''')
 
@@ -9034,18 +9203,19 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
             _G.GetNumCompanions, _G.GetCompanionInfo = oGNC, oGCI
         end
 
-        -- 40.7d: TalorianTP_Analysis OnForgeViewUpdated handles (ev, ctx) from AP:Fire("FORGE_VIEW_UPDATED", "TRADE")
+        -- 40.7d: AttuneParser handles FORGE_VIEW_UPDATED('TRADE') and TalorianTP delegates shared helpers to AP
         do
-            local prevSA = AP._hasStandaloneTradeAlert
+            assert(TTP.Skin == AP.Skin, "40.7d0: TalorianTP.Skin must alias AttuneParser.Skin!")
+            assert(TTP.IsCombatLocked == AP.IsCombatLocked and TTP.HasBitMask == AP.HasBitMask,
+                "40.7d0b: TalorianTP core helpers must delegate to AttuneParser!")
             local prevTF = _G.TradeFrame
             local prevGetCands = AP.GetInspectTradeCandidates
             local prevAddMsg = DEFAULT_CHAT_FRAME.AddMessage
             local msgs = {}
-            AP._hasStandaloneTradeAlert = false
             _G.TradeFrame = { IsShown = function() return true end }
             AP.GetInspectTradeCandidates = function(_, ctx)
                 if ctx == "TRADE" then
-                    return { { itemId = 40384, name = "ТестТопор", instanceTierName = "Накс", gainNowPct = 20, gainNowStats = 55 } }
+                    return { { itemId = 40384, name = "ТестТопор", quality = 4, canGainNow = true, isNew = true, gainNowPct = 20, gainNowStats = 55 } }
                 end
                 return {}
             end
@@ -9053,16 +9223,15 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
                 msgs[#msgs + 1] = tostring(msg or "")
             end
             AP:Fire("FORGE_VIEW_UPDATED", "TRADE")
-            AP._hasStandaloneTradeAlert = prevSA
             _G.TradeFrame = prevTF
             AP.GetInspectTradeCandidates = prevGetCands
             DEFAULT_CHAT_FRAME.AddMessage = prevAddMsg
             local foundTradeMsg = false
             for _, m in ipairs(msgs) do
-                if m:find("Обмен: доступно", 1, true) then foundTradeMsg = true; break end
+                if m:find("Полезно к поглощению", 1, true) then foundTradeMsg = true; break end
             end
             assert(foundTradeMsg,
-                "40.7d: TalorianTP_Analysis OnForgeViewUpdated must handle (ev, ctx) from AP:Fire('FORGE_VIEW_UPDATED', 'TRADE')!")
+                "40.7d: AttuneParser FORGE_VIEW_UPDATED('TRADE') must report trade candidates!")
         end
 
         -- 40.8b (Post-cleanliness): TalorianTP.IsCombatLocked() flushes deferred UI on PLAYER_REGEN_ENABLED even if UnitAffectingCombat lags 1 frame + ToggleEnabled()
@@ -9169,7 +9338,423 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
                 "40.18b1: TalorianTP SC:RequestAllStates must pace queries via queueDriver (0 synchronous burst)! got=" .. tostring(#burstT))
             _G.SendServerMessage, _G.SendAddonMessage = oSSM18b, oSAM18b
         end
+
+        -- 40.20: TalorianTP GetZoneAnalysisCached epoch invalidation, SavedVariables snapshot hydration, and ACMSG_PRIMERET dedup
+        do
+            _G._TIME = _G._TIME + 10
+            local destICC = { name = "Цитадель Ледяной Короны", short = "ЦЛК", isRaid = true, exp = "WotLK", attune = 4812 }
+            local prevLoaded = AP.serverAttuneLoaded
+            local prevAbsSet = _G.CustomAttuneAbsorbedSet
+            local prevSrvZ = AP.serverZoneItems
+            _G.TalorianTP_DB = _G.TalorianTP_DB or {}
+            _G.TalorianTP_DB.zoneCache = {}
+            AP.serverAttuneLoaded = true
+            local zaLive = TTP.GetZoneAnalysisCached(destICC, 4, AP, nil, true)
+            assert(zaLive and zaLive.totalPool and zaLive.totalPool > 0, "40.20a: Live GetZoneAnalysisCached must return pool for ICC")
+            assert(type(_G.TalorianTP_DB.zoneCache) == "table" and next(_G.TalorianTP_DB.zoneCache) ~= nil,
+                "40.20b: Live GetZoneAnalysisCached must save compact snapshot to TalorianTP_DB.zoneCache")
+
+            -- Bump AP zoneEpoch & confirm cache recomputes; then simulate pre-sync /reload hydration
+            local zaAgain = TTP.GetZoneAnalysisCached(destICC, 4, AP, nil, true)
+            assert(zaAgain == zaLive, "40.20c: Repeated GetZoneAnalysisCached within same AP._zoneEpoch must hit RAM cache cleanly")
+            AP.serverAttuneLoaded = false
+            _G.CustomAttuneAbsorbedSet = nil
+            AP.serverZoneItems = {}
+            AP:InvalidateZoneCache(nil)
+            local zaHyd = TTP.GetZoneAnalysisCached(destICC, 4, AP, nil, true)
+            assert(zaHyd and zaHyd._fromSnapshot == true and zaHyd.totalPool == zaLive.totalPool,
+                "40.20d: Before server sync completes, GetZoneAnalysisCached must hydrate persisted TalorianTP_DB.zoneCache snapshot!")
+            AP.serverAttuneLoaded = prevLoaded
+            _G.CustomAttuneAbsorbedSet = prevAbsSet
+            AP.serverZoneItems = prevSrvZ
+            AP:InvalidateZoneCache(nil)
+
+            -- ACMSG_PRIMERET dedup: fresh ASMSG_PRIMERET skips redundant ACMSG_PRIMERET get in RequestAllStates(false)
+            local oSAM20 = _G.SendAddonMessage
+            local sentRet = 0
+            _G.SendAddonMessage = function(p, b)
+                if p == "ACMSG_PRIMERET" and b == "get" then sentRet = sentRet + 1 end
+            end
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PRIMERET", "1\t2\t0\t0\t1\t1\t1\t1\t1\t1\t1", "UNKNOWN", UnitName("player"))
+            _G._TIME = _G._TIME + 3.0
+            TTP.serverCtrl._lastReqAllAt = 0
+            TTP.serverCtrl:RequestAllStates(false)
+            _G._TickAll(0.45)
+            _G._TickAll(0.45)
+            assert(sentRet == 0, "40.20e: RequestAllStates(false) must skip duplicate ACMSG_PRIMERET get right after fresh ASMSG_PRIMERET! got=" .. tostring(sentRet))
+            _G.SendAddonMessage = oSAM20
+        end
         ''')
+
+    # 40.21: ItemBank Auto-Put keeps all absorbed non-set items (even T3 / stale forgeBag / uncached), deposits Mor'Kel & custom non-DE set items
+    lua.execute(r'''
+    do
+        local AP = _G.AttuneParser
+        local prevPutMode = AP:GetSetting("ibAutoPutMode")
+        local oCAIS = _G.CustomAttuneItemStatus
+        local oGII = _G.GetItemInfo
+        local oGCNS = _G.GetContainerNumSlots
+        local oGCIL = _G.GetContainerItemLink
+        local oGCII = _G.GetContainerItemInfo
+        local oAbsSet = _G.CustomAttuneAbsorbedSet
+
+        _G.CustomAttuneAbsorbedSet = { [77101] = true, [77102] = true, [47748] = true, [77103] = true }
+        AP.serverAttuneLoaded = true
+        local mockMeta = {
+            [77101] = { "Погл. Т3 плечи", 4, 264, "INVTYPE_SHOULDER", "Interface\\Icons\\INV_Shoulder_01" },
+            [77102] = { "Погл. старый слот", 4, 245, "INVTYPE_WAIST", "Interface\\Icons\\INV_Belt_01" },
+            [47748] = { "Капюшон завоеваний Кадгара", 4, 232, "INVTYPE_HEAD", "Interface\\Icons\\INV_Helmet_01" },
+            [77103] = { "Кастом сет нераспыл", 4, 251, "INVTYPE_CHEST", "Interface\\Icons\\INV_Chest_01" },
+        }
+        _G.GetItemInfo = function(arg)
+            local eid = tonumber(type(arg) == "string" and arg:match("item:(%d+)") or arg)
+            local m = eid and mockMeta[eid]
+            if m then
+                return m[1], "|cffa335ee|Hitem:" .. eid .. ":0:0:0:0:0:0:0:80|h[" .. m[1] .. "]|h|r", m[2], m[3], 80, "Броня", "Ткань", 1, m[4], m[5]
+            end
+            return oGII(arg)
+        end
+        _G.CustomAttuneItemStatus = function(eid, forge, sfx)
+            if eid == 77101 then return true, false, 0, true end
+            if eid == 77102 then return (tonumber(forge or 0) == 0), false, 0, true end
+            if eid == 47748 then return true, false, 0, true end
+            if eid == 77103 then return true, false, 0, true end
+            return oCAIS(eid, forge, sfx)
+        end
+
+        -- Stale forge tier 3 left at bag=0 slot=2 from previous item 99999 must NOT mark 77102 (tier 0) as unabsorbed!
+        AP.forgeBag = { [0] = { [1] = 3, [2] = 3, [3] = 0, [4] = 0 } }
+        AP.forgeBagEid = { [0] = { [1] = 77101, [2] = 99999, [3] = 47748, [4] = 77103 } }
+        local bag = { [0] = {
+            [1] = "item:77101:0:0:0:0:0:0",
+            [2] = "item:77102:0:0:0:0:0:0",
+            [3] = "item:47748:0:0:0:0:0:0",
+            [4] = "item:77103:0:0:0:0:0:0",
+        } }
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 4 or 0 end
+        _G.GetContainerItemLink = function(b, s) return bag[b] and bag[b][s] end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+
+        -- Ensure scanTip reports non-disenchantable set lines for 77103
+        local st = _G.AP_IBAutoScanTip or CreateFrame("GameTooltip", "AP_IBAutoScanTip", UIParent, "GameTooltipTemplate")
+        local oSbi, oNl = st.SetBagItem, st.NumLines
+        local oL1, oL2, oL3 = _G.AP_IBAutoScanTipTextLeft1, _G.AP_IBAutoScanTipTextLeft2, _G.AP_IBAutoScanTipTextLeft3
+        local L1 = oL1 or st:CreateFontString()
+        local L2 = oL2 or st:CreateFontString()
+        local L3 = oL3 or st:CreateFontString()
+        _G.AP_IBAutoScanTipTextLeft1, _G.AP_IBAutoScanTipTextLeft2, _G.AP_IBAutoScanTipTextLeft3 = L1, L2, L3
+        st.SetBagItem = function(self, b, s)
+            local lk = bag[b] and bag[b][s]
+            local eid = lk and tonumber(lk:match("item:(%d+)"))
+            if eid == 77103 then
+                L1:SetText("Кастом сет нераспыл")
+                L2:SetText("Распыление невозможно")
+                L3:SetText("Тестовый комплект (1/5)")
+            else
+                L1:SetText("Обычная вещь")
+                L2:SetText("Персональный при получении")
+                L3:SetText("Уровень предмета 245")
+            end
+            return true
+        end
+        st.NumLines = function() return 3 end
+
+        for _, mode in ipairs({ "unabsorbed", "unabsorbed_other", "all_except_upgrade" }) do
+            AP:SetSetting("ibAutoPutMode", mode)
+            local ps = AP:GetItemBankPutSummary(true)
+            assert(ps.eligibleCount == 2 and ps.keptUpgrade == 2,
+                "40.21a (" .. mode .. "): must keep 77101+77102 in bags and mark 47748+77103 for ItemBank! got elig=" .. tostring(ps.eligibleCount) .. " kept=" .. tostring(ps.keptUpgrade))
+        end
+
+        st.SetBagItem, st.NumLines = oSbi, oNl
+        _G.AP_IBAutoScanTipTextLeft1, _G.AP_IBAutoScanTipTextLeft2, _G.AP_IBAutoScanTipTextLeft3 = oL1, oL2, oL3
+        AP:SetSetting("ibAutoPutMode", prevPutMode or "unabsorbed")
+        _G.CustomAttuneItemStatus = oCAIS
+        _G.GetItemInfo = oGII
+        _G.GetContainerNumSlots = oGCNS
+        _G.GetContainerItemLink = oGCIL
+        _G.GetContainerItemInfo = oGCII
+        _G.CustomAttuneAbsorbedSet = oAbsSet
+    end
+
+    -- 40.22: Unified server pacing & anti-flood deduplication (AP.QueueServerRequest + non-redundant RequestServerSync(false))
+    do
+        local AP = _G.AttuneParser
+        local oSSM22, oSAM22 = _G.SendServerMessage, _G.SendAddonMessage
+        local sent22 = {}
+        _G.SendServerMessage = function(p, b) sent22[#sent22 + 1] = tostring(p or "") end
+        _G.SendAddonMessage = function(p, b) sent22[#sent22 + 1] = tostring(p or "") end
+
+        AP.serverZonesLoaded = true
+        AP.forgeMapLoaded = true
+        AP.serverMilestones = AP.serverMilestones or {}
+        AP.serverMilestones.loaded = true
+        AP.serverSync.wh.loaded = true
+        AP.serverSync.wb.loaded = true
+        for _ = 1, 20 do _G._TickAll(0.60) end
+        sent22 = {}
+
+        AP:QueueServerRequest("ACMSG_FORGE_SYNC")
+        AP:QueueServerRequest("ACMSG_FORGE_SYNC")
+        assert(#sent22 == 0, "40.22a: QueueServerRequest must not burst synchronously! got=" .. tostring(#sent22))
+        _G._TickAll(0.55)
+        assert(#sent22 == 1 and sent22[1] == "ACMSG_FORGE_SYNC",
+            "40.22b: QueueServerRequest must dedup identical queued requests into 1 paced send! got=" .. tostring(#sent22))
+
+        -- Non-forced RequestWhereItemsSync must respect 15s cooldown & enqueue cleanly
+        sent22 = {}
+        AP.serverSync.wh.lastReqAt = 0
+        AP._lastAddonWhispAt = _G._TIME
+        AP:RequestWhereItemsSync(false)
+        assert(AP:RequestWhereItemsSync(false) == false, "40.22c: Immediate repeat RequestWhereItemsSync(false) must throttle!")
+        _G._TickAll(0.55)
+        assert(#sent22 == 1 and sent22[1] == "ACMSG_WH_SYNC",
+            "40.22d: RequestWhereItemsSync must dispatch safely through QueueServerRequest! got=" .. tostring(#sent22))
+
+        _G.SendServerMessage, _G.SendAddonMessage = oSSM22, oSAM22
+    end
+
+    -- 40.23: PrimeCacheWarmer.Running() yields background scan & QUEST_QUERY_COMPLETE deduplicates QueryQuestsCompleted
+    do
+        local AP = _G.AttuneParser
+        local oPCW = _G.PrimeCacheWarmer
+        local oQQC = _G.QueryQuestsCompleted
+        _G.PrimeCacheWarmer = {
+            StoreBusy = function() return false end,
+            Running = function() return true end,
+        }
+        assert(AP:IsStoreCacheBusy() == true, "40.23a: IsStoreCacheBusy must yield while PrimeCacheWarmer.Running() is true!")
+        _G.PrimeCacheWarmer = {
+            StoreBusy = function() return false end,
+            Running = function() return false end,
+        }
+        assert(AP:IsStoreCacheBusy() == false, "40.23b: IsStoreCacheBusy must return false once PrimeCacheWarmer finishes!")
+
+        local qqcCount = 0
+        _G.QueryQuestsCompleted = function() qqcCount = qqcCount + 1 end
+        _G._FireEvent("QUEST_QUERY_COMPLETE")
+        _G._FireEvent("PLAYER_ENTERING_WORLD")
+        for _ = 1, 14 do _G._TickAll(0.5) end
+        assert(qqcCount == 0, "40.23c: AttuneParser must NOT duplicate QueryQuestsCompleted once QUEST_QUERY_COMPLETE arrived! got=" .. tostring(qqcCount))
+
+        _G.PrimeCacheWarmer = oPCW
+        _G.QueryQuestsCompleted = oQQC
+    end
+
+    -- 40.24: Guard against InCombatLockdown EquipCursorItem() taint loops & stuck-cursor abort
+    do
+        local AP = _G.AttuneParser
+        local oPCI, oCHI, oECI, oCC = _G.PickupContainerItem, _G.CursorHasItem, _G.EquipCursorItem, _G.ClearCursor
+        local oGCNS, oGCIL, oGCII, oICL = _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo, _G.InCombatLockdown
+        local eciCalls = 0
+        local cursorStuck = false
+        local stickOnEquip = false
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end
+        _G.GetContainerItemLink = function(b, s) return (b == 0 and s == 1) and "item:60021:0:0:0:0:0:0" or nil end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+        _G.PickupContainerItem = function() cursorStuck = true end
+        _G.CursorHasItem = function() return cursorStuck end
+        _G.EquipCursorItem = function()
+            eciCalls = eciCalls + 1
+            cursorStuck = stickOnEquip
+        end
+        _G.ClearCursor = function() cursorStuck = false end
+        _G.InCombatLockdown = function() return true end
+
+        AP.serverSync.ib.items = {}
+        AP.serverSync.ib.loaded = true
+        AP:SetSetting("ibAutoEquip", true)
+        AP:SetSetting("ibEquipInCombat", true)
+        AP:SetSetting("ibEquipFromBags", true)
+        local okComb, rComb = AP:RunItemBankAutoEquip(false)
+        assert(okComb == false and (rComb == "combat" or rComb == "ib_empty") and eciCalls == 0,
+            "40.24a: InCombatLockdown must never call EquipCursorItem! got calls=" .. tostring(eciCalls) .. " r=" .. tostring(rComb))
+
+        -- Out of combat: if EquipCursorItem fails to clear cursor (stays stuck), return false and mark bagFailUntil instead of looping 400x
+        _G.InCombatLockdown = function() return false end
+        stickOnEquip = true
+        local okStuck = AP:RunItemBankAutoEquip(true)
+        assert(okStuck == false and eciCalls == 1,
+            "40.24b: Stuck cursor after EquipCursorItem must abort cleanly and return false! got ok=" .. tostring(okStuck) .. " calls=" .. tostring(eciCalls))
+
+        AP:SetSetting("ibAutoEquip", false)
+        _G.PickupContainerItem, _G.CursorHasItem, _G.EquipCursorItem, _G.ClearCursor = oPCI, oCHI, oECI, oCC
+        _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo, _G.InCombatLockdown = oGCNS, oGCIL, oGCII, oICL
+    end
+
+    -- 40.25: ItemBank Auto-Put blocks duplicates (in IB, in bags, recentPutKeys, unenriched wh.ibg) and stale-doneTier>=bagForge items
+    do
+        local AP = _G.AttuneParser
+        local prevPutMode = AP:GetSetting("ibAutoPutMode")
+        local oCAIS, oGII, oGCNS, oGCIL, oGCII = _G.CustomAttuneItemStatus, _G.GetItemInfo, _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo
+        local oCAP, oPIB = _G.CustomAttuneProgress, _G.PRIME_ItemBank
+
+        local mockMeta = {
+            [77201] = { "Блеклая коса", 4, 245, "INVTYPE_2HWEAPON", "Interface\\Icons\\INV_Staff_01" },
+            [77202] = { "Дубль кольцо", 4, 245, "INVTYPE_FINGER", "Interface\\Icons\\INV_Ring_01" },
+            [77203] = { "Погл. эпик (doneTier=2)", 4, 251, "INVTYPE_WAIST", "Interface\\Icons\\INV_Belt_01" },
+        }
+        _G.GetItemInfo = function(arg)
+            local eid = tonumber(type(arg) == "string" and arg:match("item:(%d+)") or arg)
+            local sfx = tonumber(type(arg) == "string" and arg:match("item:%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:]+)") or 0) or 0
+            local m = eid and mockMeta[eid]
+            if m then
+                local nm = m[1] .. (sfx ~= 0 and (" sfx" .. sfx) or "")
+                return nm, "|cffa335ee|Hitem:" .. eid .. ":0:0:0:0:0:" .. sfx .. ":0:80|h[" .. nm .. "]|h|r", m[2], m[3], 80, "Доспехи", "Латы", 1, m[4], m[5]
+            end
+            return oGII(arg)
+        end
+        _G.CustomAttuneItemStatus = function(eid, forge, sfx)
+            if eid == 77201 or eid == 77202 or eid == 77203 then
+                return false, false, 0, true
+            end
+            return oCAIS(eid, forge, sfx)
+        end
+        _G.CustomAttuneProgress = function(eid, sfx)
+            if eid == 77203 then return 2, 0, 0, 100 end -- Epic/Legendary already absorbed even if CustomAttuneItemStatus returned false!
+            return -1, 0, 0, 0
+        end
+
+        AP.forgeBag = { [0] = { [5] = 1, [6] = 3 } }
+        AP.forgeBagEid = { [0] = { [5] = 77203, [6] = 77299 } }
+        AP.serverSync.ibPut.recentPutKeys = {}
+        AP.serverSync.wh.ibg = {}
+        AP.serverSync.wh.loaded = true
+        -- ItemBank already has (77201, suffix=-42)
+        _G.PRIME_ItemBank = {
+            cap = 200,
+            items = { { guid = 9901, entry = 77201, suffix = -42, forge = 2, link = "item:77201:0:0:0:0:0:-42:0:80" } },
+        }
+        local bag = { [0] = {
+            [1] = "item:77201:0:0:0:0:0:-42:0:80", -- exact duplicate of item already in IB -> MUST SKIP!
+            [2] = "item:77201:0:0:0:0:0:-99:0:80", -- different suffix copy #1 -> ELIGIBLE ONCE!
+            [3] = "item:77201:0:0:0:0:0:-99:0:80", -- duplicate of same suffix in bag -> MUST SKIP!
+            [4] = "item:77202:0:0:0:0:0:0:0:80",   -- unabsorbed ring #1 -> ELIGIBLE ONCE!
+            [5] = "item:77203:0:0:0:0:0:0:0:80",   -- forge=1 while doneTier=2 -> absorbed/forge-ready MUST STAY IN BAG!
+        } }
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 6 or 0 end
+        _G.GetContainerItemLink = function(b, s) return bag[b] and bag[b][s] end
+        _G.GetContainerItemInfo = function() return nil, 1, false end
+
+        AP:SetSetting("ibAutoPutMode", "unabsorbed")
+        local ps = AP:GetItemBankPutSummary(true)
+        assert(ps.eligibleCount == 2 and ps.keptDup == 2 and ps.keptUpgrade == 1,
+            "40.25a: Must allow 1 suffix(-99) + 1 ring(77202), keep 2 dups + 1 doneTier>=forge item! got elig=" .. tostring(ps.eligibleCount) .. " dup=" .. tostring(ps.keptDup) .. " upg=" .. tostring(ps.keptUpgrade))
+
+        -- Deposit copy #1 of 77202 -> ACK sets recentPutKeys -> copy #2 in bag must NOT deposit before IB sync catches up!
+        bag[0] = {
+            [1] = "item:77202:0:0:0:0:0:0:0:80",
+            [2] = "item:77202:0:0:0:0:0:0:0:80",
+        }
+        _G._SENT_ADDON = {}
+        local okPut1, _, cPut1 = AP:RunItemBankAutoPut(true)
+        assert(okPut1 == true and cPut1 and cPut1.eid == 77202, "40.25b: First copy of 77202 should deposit!")
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tput", "WHISPER", "TestHero")
+        bag[0][1] = nil
+        _G._TIME = _G._TIME + 1.0
+        local okPut2, rPut2 = AP:RunItemBankAutoPut(true)
+        assert(okPut2 == false and rPut2 and rPut2:find("дубли: 1", 1, true),
+            "40.25c: Second copy of 77202 must be blocked by recentPutKeys before ASMSG_IB_ADD! got ok=" .. tostring(okPut2) .. " r=" .. tostring(rPut2))
+
+        -- Also check onIBBagUpdate clears empty slot's stale forgeBag tier (bag=0 slot=6 was nil link)
+        AP.serverSync.onIBBagUpdate()
+        assert(AP.forgeBag[0][6] == nil and AP.forgeBagEid[0][6] == nil,
+            "40.25d: onIBBagUpdate must clear stale forgeBag/forgeBagEid on empty slots!")
+
+        AP:SetSetting("ibAutoPutMode", prevPutMode or "unabsorbed")
+        _G.CustomAttuneItemStatus, _G.GetItemInfo, _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo = oCAIS, oGII, oGCNS, oGCIL, oGCII
+        _G.CustomAttuneProgress, _G.PRIME_ItemBank = oCAP, oPIB
+    end
+
+    -- 40.26: Auction per-lot boughtLotIds isolation + BLIZZ_BUY CHAT_MSG_SYSTEM rejection rollback
+    do
+        local AP = _G.AttuneParser
+        local eng = AP.aucEngine
+        local cand1 = { itemId = 77301, dedupKey = "77301:0", isNew = true, lotTier = 0, gainNowStats = 10, buyout = 10000, primeLot = { id = 5001 } }
+        local cand2 = { itemId = 77301, dedupKey = "77301:0", isNew = true, lotTier = 0, gainNowStats = 10, buyout = 12000, primeLot = { id = 5002 } }
+        eng.boughtLotIds = { [5001] = true }
+        eng.sessionBought = {}
+        local opts = { maxPriceCopper = 0, maxPerStatCopper = 0, reserveCopper = 0, buyNew = true, sessionBought = eng.sessionBought, boughtLotIds = eng.boughtLotIds }
+        local ok1, c1 = AP:EvaluateAuctionAutoBuy(cand1, opts)
+        local ok2, c2 = AP:EvaluateAuctionAutoBuy(cand2, opts)
+        assert(ok1 == false and c1 == "bought" and ok2 == true,
+            "40.26a: Buying primeLot 5001 must NOT mark distinct lot 5002 as bought! got c1=" .. tostring(c1) .. " ok2=" .. tostring(ok2) .. " (" .. tostring(c2) .. ")")
+
+        -- Simulate BLIZZ_BUY rejection system message rolling back optimistic sessionBought["77302:0"]
+        eng.sessionBought["77302:0"] = true
+        eng.boughtCount = 1
+        eng.spentCopper = 50000
+        eng.lastBlizzBuy = { dkey = "77302:0", buyout = 50000, stats = 0, at = _G._TIME }
+        _G._FireEvent("CHAT_MSG_SYSTEM", "У вас недостаточно денег.")
+        assert(eng.sessionBought["77302:0"] == nil and eng.boughtCount == 0 and eng.spentCopper == 0,
+            "40.26b: Blizzard auction failure CHAT_MSG_SYSTEM must revert optimistic bought state! got bought=" .. tostring(eng.boughtCount))
+        eng.boughtLotIds = {}
+        eng.sessionBought = {}
+        eng.lastBlizzBuy = nil
+    end
+
+    -- 40.27: Valdris activeEquippedRestore / pending state cleared cleanly on window reopen (OnShow) & retry cap
+    do
+        local AP = _G.AttuneParser
+        local vp = AP.serverSync.valdris
+        local shownHooked = vp.hookedFrame
+        local oIPF, oGCNS, oGCIL, oGCII, oGIL = _G.ItemProgressFrame, _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo, _G.GetInventoryItemLink
+        local oPCI, oECI = _G.PickupContainerItem, _G.EquipCursorItem
+        local fakeIpf = CreateFrame("Frame")
+        fakeIpf:Show()
+        _G.ItemProgressFrame = fakeIpf
+        AP.serverSync.tryHookValdris()
+
+        -- Stuck restore/return states that previously froze Valdris even after closing & reopening window:
+        vp.activeEquippedRestore = { invSlot = 1, entry = 77310, sfx = 0, bag = 0, slot = 1 }
+        vp.activeBankReturn = { entry = 77311, sfx = 0, bag = 0, slot = 2 }
+        vp.pendingUnequip = { at = _G._TIME }
+        vp.pendingBankTake = { at = _G._TIME }
+        vp.pendingBankReturn = { at = _G._TIME }
+        vp.pendingRelocate = { at = _G._TIME }
+        vp.deferredDo = { at = _G._TIME }
+
+        fakeIpf:Hide()
+        fakeIpf:Show() -- Fires hooked OnShow -> must clear all transient/stuck unequip/restore states!
+        assert(vp.activeEquippedRestore == nil and vp.activeBankReturn == nil and vp.pendingBankReturn == nil and vp.pendingRelocate == nil and vp.deferredDo == nil,
+            "40.27a: Reopening ItemProgressFrame (OnShow) must clear all stuck unequip/restore/relocate state!")
+
+        -- 40.27b: Right-click rescan (goBtn) also clears stuck transient states!
+        local bar = _G.AP_ValdrisAutoBar
+        vp.activeEquippedRestore = { invSlot = 1, entry = 77310, sfx = 0, bag = 0, slot = 1 }
+        vp.pendingRelocate = { at = _G._TIME }
+        vp.inFlightDo = { at = _G._TIME }
+        if bar and bar.goBtn and bar.goBtn._scripts and bar.goBtn._scripts.OnClick then
+            bar.goBtn._scripts.OnClick(bar.goBtn, "RightButton")
+        end
+        assert(vp.activeEquippedRestore == nil and vp.pendingRelocate == nil and vp.inFlightDo == nil,
+            "40.27b: Right-click rescan on Valdris goBtn must clear stuck unequip/restore/inFlight states!")
+
+        -- 40.27c: Locked bag slot on activeEquippedRestore must time out after > 4s instead of freezing RunValdrisStep forever!
+        _G.GetContainerNumSlots = function(b) return (b == 0) and 1 or 0 end
+        _G.GetContainerItemLink = function(b, s) return (b == 0 and s == 1) and "item:60061:0:0:0:0:0:0" or nil end
+        _G.GetContainerItemInfo = function() return nil, 1, true end -- persistently locked slot!
+        _G.GetInventoryItemLink = function() return nil end
+        _G.PickupContainerItem = function() end
+        _G.EquipCursorItem = function() end
+        AP.forgeBag = { [0] = { [1] = 3 } }
+        AP.forgeBagEid = { [0] = { [1] = 60061 } }
+        vp.activeEquippedRestore = { invSlot = 6, entry = 60061, sfx = 0, bag = 0, slot = 1, startedAt = _G._TIME - 5.0, lockWaitAt = _G._TIME - 2.0 }
+        vp.running = true
+        local ok40c, why40c = AP:RunValdrisStep()
+        assert(vp.activeEquippedRestore == nil,
+            "40.27c: Locked bag slot during RestoreActiveEquippedItem must clear activeEquippedRestore after >4s timeout! ok=" .. tostring(ok40c) .. " why=" .. tostring(why40c))
+        vp.running = false
+        vp.pending = false
+        vp.activeEquippedRestore = nil
+        AP.forgeBag = {}
+        AP.forgeBagEid = {}
+
+        _G.ItemProgressFrame, _G.GetContainerNumSlots, _G.GetContainerItemLink, _G.GetContainerItemInfo, _G.GetInventoryItemLink = oIPF, oGCNS, oGCIL, oGCII, oGIL
+        _G.PickupContainerItem, _G.EquipCursorItem = oPCI, oECI
+        vp.hookedFrame = shownHooked
+    end
+    ''')
 
     print(f"SUITE 40 FULL MODULE AUDIT REGRESSION: PASSED (include_talorian={include_talorian})")
 

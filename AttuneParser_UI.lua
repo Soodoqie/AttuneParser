@@ -6,6 +6,9 @@ if not AP then return end
 local PS = AP.Skin
 local BD_SOLID_1 = PS.BD_SOLID_1
 local BD_FILL = PS.BD_FILL
+local RaiseFrameFront = AP.RaiseFrameFront or function(fr)
+    if fr and type(fr.Raise) == "function" then pcall(fr.Raise, fr) end
+end
 
 local function CreateTabTopBar(box, h)
     local topBar = CreateFrame("Frame", nil, box)
@@ -2370,7 +2373,7 @@ local function BuildBagsTab(parent)
         local putOn = (AP:GetSetting("ibAutoPut") == true)
         PS.PaintBtn(ibPutBtn, putOn and "green" or "dark")
         ibPutBtn.label:SetText("Автосклад в банк: " .. (putOn and "|cff4ade80ВКЛ|r" or "|cff94a3b8ВЫКЛ|r"))
-        foot:SetText(string.format("|cff94a3b8Надеть сейчас: |cff4ade80%d|r (+%d стат)  |  Ковка: |cfffbbf24%d|r  |  Сборщик: %d  |  ЧС: %d  |cff64748b(ЛКМ: Вещи инста | ПКМ: в ЧС)|r",
+        foot:SetText(string.format("|cff94a3b8Надеть сейчас: |cff4ade80%d|r|cff94a3b8 (+%d стат)  |  Ковка: |cfffbbf24%d|r|cff94a3b8  |  Сборщик: %d  |  ЧС: %d|r  |cff64748b(ЛКМ: Вещи инста | ПКМ: в ЧС)|r",
             readyCnt, totGain, forgeCnt, petCnt, blCnt))
     end
 
@@ -2881,7 +2884,7 @@ local function BuildSetsTab(parent)
                 mcFoot = string.format(" | Мор'Кел: %d шагов (откройте НПЦ для цен)", grandCost.totalSteps or 0)
             end
         end
-        foot:SetText(string.format("|cffb0a080Наборов: %d | 90%%: |cff40ff40%d/%d|r|cffb0a080 | До 90%%: |cffffd200+%d стат|r%s",
+        foot:SetText(string.format("|cffb0a080Наборов: %d | 90%%: |cff40ff40%d/%d|r|cffb0a080 | До 90%%: |cffffd200+%d стат|r|cffb0a080%s|r",
             #box.groups, res.totalTit or 0, res.totalPieces or 0, res.totalRemainStats or 0, mcFoot))
     end
 
@@ -3263,7 +3266,7 @@ local function BuildSettingsTab(parent)
     bugCopyBtn:SetScript("OnClick", function()
         bugEdit:SetText(tgUrl)
         if bugEdit.SetFocus then bugEdit:SetFocus() end
-        if bugEdit.HighlightText then bugEdit.HighlightText() end
+        if bugEdit.HighlightText then bugEdit:HighlightText() end
     end)
     bugCopyBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -3378,26 +3381,7 @@ local function BuildSettingsTab(parent)
     return box
 end
 
-local raiseQueue = {}
-local raiseDriver = CreateFrame("Frame")
-raiseDriver:Hide()
-raiseDriver:SetScript("OnUpdate", function(self)
-    self:Hide()
-    for fr in pairs(raiseQueue) do
-        raiseQueue[fr] = nil
-        if fr and fr:IsShown() and type(fr.Raise) == "function" then
-            pcall(fr.Raise, fr)
-        end
-    end
-end)
-
-local function RaiseFrameFront(fr)
-    if not fr then return end
-    if type(fr.Raise) == "function" then pcall(fr.Raise, fr) end
-    raiseQueue[fr] = true
-    raiseDriver:Show()
-end
-AP.RaiseFrameFront = RaiseFrameFront
+-- Autoloaded RaiseFrameFront lives in AttuneParser.lua (AP.RaiseFrameFront).
 
 ---------------------------------------------------------------------------
 -- Автономное окно "Вещи по инстам" (если TalorianTP не загружен)
@@ -5028,11 +5012,49 @@ do
 end
 
 ---------------------------------------------------------------------------
--- 5. P2P проверка версий (AP_VER), окно предложения обновить и копируемая ссылка
+-- 5. Общая фабрика P2P проверки версий, окна обновления и копируемой ссылки
 ---------------------------------------------------------------------------
-do
-    local VER_PREFIX = "AP_VER"
-    local ADDON_TITLE = "AttuneParser"
+local function ParseSemVersion(v)
+    if type(v) ~= "string" then return nil end
+    local maj, min, pat = v:match("^%s*[vV]?(%d+)%.(%d+)%.?(%d*)%s*$")
+    maj = tonumber(maj)
+    min = tonumber(min)
+    pat = tonumber(pat) or 0
+    if not maj or not min or maj > 99 or min > 999 or pat > 9999 then return nil end
+    return maj, min, pat
+end
+
+local function BaseCompareVersions(_, a, b)
+    local a1, a2, a3 = ParseSemVersion(a)
+    local b1, b2, b3 = ParseSemVersion(b)
+    if not a1 or not b1 then return 0 end
+    if a1 ~= b1 then return (a1 > b1) and 1 or -1 end
+    if a2 ~= b2 then return (a2 > b2) and 1 or -1 end
+    if a3 ~= b3 then return (a3 > b3) and 1 or -1 end
+    return 0
+end
+AP.CompareVersions = BaseCompareVersions
+
+local function BaseGetUpdateTodayKey(self)
+    if type(self) == "table" and type(self._GetTodayKey) == "function" then
+        return tostring(self._GetTodayKey())
+    end
+    if type(date) == "function" then
+        local ok, s = pcall(date, "%Y-%m-%d")
+        if ok and type(s) == "string" and s ~= "" then return s end
+    end
+    if type(time) == "function" then
+        return tostring(math.floor((tonumber(time()) or 0) / 86400))
+    end
+    return "day-0"
+end
+AP.GetUpdateTodayKey = BaseGetUpdateTodayKey
+
+function AP:CreateVersionChecker(cfg)
+    local target = cfg.addon or AP
+    local VER_PREFIX = cfg.prefix
+    local ADDON_TITLE = cfg.title or "Addon"
+    local FRAME_PFX = cfg.framePrefix or ADDON_TITLE
     local CHANNEL_COOLDOWN = 45
     local REPLY_COOLDOWN = 10
 
@@ -5044,55 +5066,32 @@ do
     local lastReplyAt = {}
     local promptFrame, linkFrame
 
-    local function ParseVersion(v)
-        if type(v) ~= "string" then return nil end
-        local maj, min, pat = v:match("^%s*[vV]?(%d+)%.(%d+)%.?(%d*)%s*$")
-        maj = tonumber(maj)
-        min = tonumber(min)
-        pat = tonumber(pat) or 0
-        if not maj or not min or maj > 99 or min > 999 or pat > 9999 then return nil end
-        return maj, min, pat
-    end
-
-    function AP:CompareVersions(a, b)
-        local a1, a2, a3 = ParseVersion(a)
-        local b1, b2, b3 = ParseVersion(b)
-        if not a1 or not b1 then return 0 end
-        if a1 ~= b1 then return (a1 > b1) and 1 or -1 end
-        if a2 ~= b2 then return (a2 > b2) and 1 or -1 end
-        if a3 ~= b3 then return (a3 > b3) and 1 or -1 end
-        return 0
-    end
-
-    function AP:GetUpdateTodayKey()
-        if type(AP._GetTodayKey) == "function" then
-            return tostring(AP._GetTodayKey())
-        end
-        if type(date) == "function" then
-            local ok, s = pcall(date, "%Y-%m-%d")
-            if ok and type(s) == "string" and s ~= "" then return s end
-        end
-        if type(time) == "function" then
-            return tostring(math.floor((tonumber(time()) or 0) / 86400))
-        end
-        return "day-0"
+    local function GetCurVer()
+        return tostring(target.VERSION or cfg.version or "0.0.0")
     end
 
     local function EnsureUpdateDB()
+        if type(cfg.getDB) == "function" then
+            return cfg.getDB()
+        end
         AttuneParserDB = AttuneParserDB or {}
         return AttuneParserDB
     end
 
-    function AP:GetAvailableUpdateVersion()
-        if remoteBestVer and AP:CompareVersions(remoteBestVer, AP.VERSION) > 0 then
+    target.CompareVersions = BaseCompareVersions
+    target.GetUpdateTodayKey = BaseGetUpdateTodayKey
+
+    function target:GetAvailableUpdateVersion()
+        local cur = GetCurVer()
+        if remoteBestVer and target:CompareVersions(remoteBestVer, cur) > 0 then
             return remoteBestVer, remoteBestSender
         end
         return nil, nil
     end
 
-    function AP:IsUpdateDismissedToday()
+    function target:IsUpdateDismissedToday()
         local db = EnsureUpdateDB()
-        return db.updateDismissDay == AP:GetUpdateTodayKey()
+        return db.updateDismissDay == target:GetUpdateTodayKey()
     end
 
     local function CreatePopupDialog(name, w, h, yOff, titleText)
@@ -5108,7 +5107,11 @@ do
         f:SetScript("OnDragStop", f.StopMovingOrSizing)
         f:SetClampedToScreen(true)
         PS.ApplyWindow(f, 38)
-        table.insert(UISpecialFrames, name)
+        if AP.RegisterSpecialFrame then
+            AP.RegisterSpecialFrame(name)
+        elseif type(UISpecialFrames) == "table" then
+            table.insert(UISpecialFrames, name)
+        end
 
         local cl = CreateFrame("Button", nil, f)
         cl:SetPoint("TOPRIGHT", f, "TOPRIGHT", -10, -9)
@@ -5116,7 +5119,7 @@ do
         cl:SetScript("OnClick", function() f:Hide() end)
 
         if PS.MakeMedallion then
-            local emb = PS.MakeMedallion(f, 24, "ii_attune", "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
+            local emb = PS.MakeMedallion(f, 24, cfg.medallionTex or "ii_attune", cfg.medallionFallback or "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater", false)
             emb:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -9)
         end
 
@@ -5126,20 +5129,20 @@ do
         return f
     end
 
-    function AP:ShowGithubLinkDialog(remoteVer)
-        local url = tostring(AP.RELEASES_URL or AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser/releases/latest")
+    function target:ShowGithubLinkDialog(remoteVer)
+        local url = tostring(target.RELEASES_URL or target.GITHUB_URL or cfg.urlFallback or "")
         if not linkFrame then
-            local f = CreatePopupDialog("AttuneParserLinkDialogFrame", 496, 166, 40, "|cffffd200Последний релиз " .. ADDON_TITLE .. " (GitHub)|r")
+            local f = CreatePopupDialog(FRAME_PFX .. "LinkDialogFrame", 496, 166, cfg.linkY or 40, "|cffffd200Последний релиз " .. ADDON_TITLE .. " (GitHub)|r")
 
             f.sub = PS.MakeText(f, "R", 11.5)
             f.sub:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -52)
             f.sub:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -52)
             f.sub:SetJustifyH("LEFT")
 
-            local eb = CreateFrame("EditBox", "AttuneParserLinkDialogEditBox", f)
+            local eb = CreateFrame("EditBox", FRAME_PFX .. "LinkDialogEditBox", f)
             eb:SetSize(464, 26)
             eb:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -84)
-            PS.StyleInput(eb)
+            if PS.StyleInput then PS.StyleInput(eb) else PS.StyleBox(eb, 0.65) end
             PS.WireEditBox(eb)
             PS.ApplyFont(eb, "B", 11.5)
             if eb.SetTextInsets then eb:SetTextInsets(8, 8, 0, 0) end
@@ -5161,7 +5164,7 @@ do
                 end)
             end
             eb:SetScript("OnTextChanged", function(self)
-                if self:GetText() ~= url then
+                if self.GetText and self:GetText() ~= url then
                     self:SetText(url)
                     if self.HighlightText then self:HighlightText() end
                 end
@@ -5190,11 +5193,12 @@ do
             linkFrame = f
         end
 
-        local rVer = remoteVer or AP:GetAvailableUpdateVersion()
+        local curVer = GetCurVer()
+        local rVer = remoteVer or target:GetAvailableUpdateVersion()
         if rVer then
             linkFrame.sub:SetText(string.format(
                 "Доступна версия |cff4ade80v%s|r (у вас v%s). Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на последний релиз:",
-                tostring(rVer), tostring(AP.VERSION)
+                tostring(rVer), curVer
             ))
         else
             linkFrame.sub:SetText("Нажмите |cffffd200Ctrl+C|r, чтобы скопировать ссылку на последний релиз на GitHub:")
@@ -5207,12 +5211,13 @@ do
         return linkFrame
     end
 
-    function AP:ShowUpdatePrompt(remoteVer, force)
-        local rVer = remoteVer or AP:GetAvailableUpdateVersion()
-        if not rVer or AP:CompareVersions(rVer, AP.VERSION) <= 0 then return nil end
-        local today = AP:GetUpdateTodayKey()
+    function target:ShowUpdatePrompt(remoteVer, force)
+        local curVer = GetCurVer()
+        local rVer = remoteVer or target:GetAvailableUpdateVersion()
+        if not rVer or target:CompareVersions(rVer, curVer) <= 0 then return nil end
+        local today = target:GetUpdateTodayKey()
         if not force then
-            if promptedDay == today or AP:IsUpdateDismissedToday() then return nil end
+            if promptedDay == today or target:IsUpdateDismissedToday() then return nil end
             if AP.IsCombatLocked() then
                 pendingPrompt = true
                 return nil
@@ -5222,7 +5227,7 @@ do
         pendingPrompt = false
 
         if not promptFrame then
-            local f = CreatePopupDialog("AttuneParserUpdatePromptFrame", 408, 184, 70, "|cffffd200Доступно обновление " .. ADDON_TITLE .. "|r")
+            local f = CreatePopupDialog(FRAME_PFX .. "UpdatePromptFrame", 408, 184, cfg.promptY or 70, "|cffffd200Доступно обновление " .. ADDON_TITLE .. "|r")
 
             f.body = PS.MakeText(f, "R", 12)
             if f.body.SetSpacing then f.body:SetSpacing(3) end
@@ -5235,7 +5240,7 @@ do
             yesBtn:SetScript("OnClick", function()
                 local v = f._remoteVer
                 f:Hide()
-                AP:ShowGithubLinkDialog(v)
+                target:ShowGithubLinkDialog(v)
             end)
             f.yesBtn = yesBtn
 
@@ -5243,7 +5248,7 @@ do
             noBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -16, 16)
             noBtn:SetScript("OnClick", function()
                 local db = EnsureUpdateDB()
-                db.updateDismissDay = AP:GetUpdateTodayKey()
+                db.updateDismissDay = target:GetUpdateTodayKey()
                 f:Hide()
             end)
             f.noBtn = noBtn
@@ -5254,7 +5259,7 @@ do
         promptFrame._remoteVer = rVer
         promptFrame.body:SetText(string.format(
             "Обнаружена более новая версия аддона %s!\nТекущая: |cff94a3b8v%s|r   ->   Новая: |cff4ade80v%s|r\n\nОткрыть окно с копируемой ссылкой на последний релиз?",
-            ADDON_TITLE, tostring(AP.VERSION), tostring(rVer)
+            ADDON_TITLE, curVer, tostring(rVer)
         ))
         promptFrame:Show()
         RaiseFrameFront(promptFrame)
@@ -5268,10 +5273,10 @@ do
             return false
         end
         lastSentAt[ch] = now
-        return pcall(SendAddonMessage, VER_PREFIX, kind .. ":" .. tostring(AP.VERSION), ch)
+        return pcall(SendAddonMessage, VER_PREFIX, kind .. ":" .. GetCurVer(), ch)
     end
 
-    function AP:CheckForUpdates(forceBroadcast)
+    function target:CheckForUpdates(forceBroadcast)
         local kind = "Q"
         if type(IsInGuild) == "function" and IsInGuild() then
             SendVerOnChannel("GUILD", kind, forceBroadcast)
@@ -5297,33 +5302,33 @@ do
         end
         local kind, ver = msg:match("^([VQ]):([%d%.]+)$")
         if not kind or not ver then return end
-        local cmp = AP:CompareVersions(ver, AP.VERSION)
+        local curVer = GetCurVer()
+        local cmp = target:CompareVersions(ver, curVer)
         if cmp > 0 then
-            if not remoteBestVer or AP:CompareVersions(ver, remoteBestVer) > 0 then
+            if not remoteBestVer or target:CompareVersions(ver, remoteBestVer) > 0 then
                 remoteBestVer = ver
                 remoteBestSender = sender
                 local db = EnsureUpdateDB()
                 db.lastSeenRemoteVer = ver
             end
-            if mainFrame and mainFrame:IsShown() then
-                AP.After(0.05, function() AP:RefreshUI() end, "ap_ver_ui_ref")
+            if type(cfg.onRemoteUpdate) == "function" then
+                pcall(cfg.onRemoteUpdate, remoteBestVer)
             end
-            if promptedDay ~= AP:GetUpdateTodayKey() and not AP:IsUpdateDismissedToday() then
+            if promptedDay ~= target:GetUpdateTodayKey() and not target:IsUpdateDismissedToday() then
                 if AP.IsCombatLocked() then
                     pendingPrompt = true
                 else
-                    AP:ShowUpdatePrompt(remoteBestVer, false)
+                    target:ShowUpdatePrompt(remoteBestVer, false)
                 end
             end
         elseif kind == "V" and cmp >= 0 and dist and dist ~= "" and dist ~= "WHISPER" then
-            -- Another peer already broadcast an up-to-date version on this channel: suppress reply storm
             lastReplyAt[dist] = GetTime()
         elseif kind == "Q" and cmp < 0 and dist and dist ~= "" and dist ~= "WHISPER" then
             local now = GetTime()
             if not lastReplyAt[dist] or (now - lastReplyAt[dist]) >= REPLY_COOLDOWN then
                 lastReplyAt[dist] = now
                 if type(SendAddonMessage) == "function" then
-                    pcall(SendAddonMessage, VER_PREFIX, "V:" .. tostring(AP.VERSION), dist)
+                    pcall(SendAddonMessage, VER_PREFIX, "V:" .. curVer, dist)
                 end
             end
         end
@@ -5339,19 +5344,43 @@ do
     verEv:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         if event == "PLAYER_LOGIN" then
             local db = EnsureUpdateDB()
-            if db.lastSeenRemoteVer and AP:CompareVersions(db.lastSeenRemoteVer, AP.VERSION) > 0 then
+            if type(db.lastSeenRemoteVer) == "string" and target:CompareVersions(db.lastSeenRemoteVer, GetCurVer()) > 0 then
                 remoteBestVer = db.lastSeenRemoteVer
             end
         elseif event == "CHAT_MSG_ADDON" then
             OnVersionAddonMessage(a1, a2, a3, a4)
         elseif event == "PLAYER_ENTERING_WORLD" then
-            AP.After(4.0, function() AP:CheckForUpdates(false) end, "ap_ver_enter")
+            AP.After(cfg.enterDelay or 4.0, function() target:CheckForUpdates(false) end, cfg.enterTag or (VER_PREFIX .. "_enter"))
         elseif event == "PARTY_MEMBERS_CHANGED" or event == "RAID_ROSTER_UPDATE" then
-            AP.After(2.0, function() AP:CheckForUpdates(false) end, "ap_ver_group")
+            AP.After(2.0, function() target:CheckForUpdates(false) end, cfg.groupTag or (VER_PREFIX .. "_group"))
         elseif event == "PLAYER_REGEN_ENABLED" then
-            if pendingPrompt and remoteBestVer and promptedDay ~= AP:GetUpdateTodayKey() and not AP:IsUpdateDismissedToday() then
-                AP:ShowUpdatePrompt(remoteBestVer, false)
+            if pendingPrompt and remoteBestVer and promptedDay ~= target:GetUpdateTodayKey() and not target:IsUpdateDismissedToday() then
+                target:ShowUpdatePrompt(remoteBestVer, false)
             end
         end
     end)
 end
+
+AP:CreateVersionChecker({
+    addon = AP,
+    prefix = "AP_VER",
+    title = "AttuneParser",
+    framePrefix = "AttuneParser",
+    urlFallback = "https://github.com/Soodoqie/AttuneParser/releases/latest",
+    medallionTex = "ii_attune",
+    medallionFallback = "Interface\\Icons\\INV_Enchant_EssenceCosmicGreater",
+    linkY = 40,
+    promptY = 70,
+    enterDelay = 4.0,
+    enterTag = "ap_ver_enter",
+    groupTag = "ap_ver_group",
+    getDB = function()
+        AttuneParserDB = AttuneParserDB or {}
+        return AttuneParserDB
+    end,
+    onRemoteUpdate = function()
+        if mainFrame and mainFrame:IsShown() then
+            AP.After(0.05, function() AP:RefreshUI() end, "ap_ver_ui_ref")
+        end
+    end,
+})
