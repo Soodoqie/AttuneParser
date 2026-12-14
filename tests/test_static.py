@@ -2,6 +2,8 @@
 """Static and Lua 5.1 safety checks for AttuneParser (and optional sibling TalorianTP)."""
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import re
@@ -388,7 +390,7 @@ def read_toc_lua_files(root, toc_name):
 ALLOWED_GLOBALS = {
     "AttuneParser": {
         "AttuneParser", "AttuneParserDB",
-        "SLASH_ATTUNEPARSER1", "SLASH_ATTUNEPARSER2",
+        "SLASH_ATTUNEPARSER1", "SLASH_ATTUNEPARSER2", "SLASH_ATTUNEPARSER3",
     },
     "TalorianTP": {
         "TalorianTP", "TalorianTP_DB", "TalorianLootDB",
@@ -566,6 +568,50 @@ def audit_addon(root, name, check_lua_files, quiet=False):
     return module_peaks
 
 
+def verify_release_signatures(ap_root, tdir=None):
+    """Verify RSA-1024 (RSASSA-PKCS1-v1_5 + SHA-256) VERSION_SIG using only the embedded public key."""
+    ui_txt = open(os.path.join(ap_root, "AttuneParser_UI.lua"), encoding="utf-8").read()
+    m_pub = re.search(r'AP\.VERSION_PUBKEY_HEX\s*=\s*"([0-9a-fA-F]{256})"', ui_txt)
+    if not m_pub:
+        raise AssertionError("AP.VERSION_PUBKEY_HEX (256 hex chars) missing in AttuneParser_UI.lua")
+    pub_n = int(m_pub.group(1), 16)
+    asn1 = bytes.fromhex("3031300d060960864801650304020105000420")
+
+    def check_one(addon_dir, toc_name, lua_name, prefix, ver_pat, sig_pat):
+        toc_txt = open(os.path.join(addon_dir, toc_name), encoding="utf-8").read()
+        lua_txt = open(os.path.join(addon_dir, lua_name), encoding="utf-8").read()
+        m_toc = re.search(r'^##\s*Version:\s*([^\r\n]+)', toc_txt, re.M)
+        m_ver = re.search(ver_pat, lua_txt)
+        m_sig = re.search(sig_pat, lua_txt)
+        if not m_toc or not m_ver or not m_sig:
+            raise AssertionError(f"Missing Version or VERSION_SIG in {addon_dir}/{lua_name}")
+        toc_ver = m_toc.group(1).strip()
+        lua_ver = m_ver.group(1).strip()
+        sig_b64 = m_sig.group(1).strip()
+        if toc_ver != lua_ver:
+            raise AssertionError(f"TOC/Lua version mismatch in {lua_name}: toc={toc_ver} lua={lua_ver}")
+        if len(sig_b64) != 171:
+            raise AssertionError(f"Invalid VERSION_SIG length in {lua_name}: {len(sig_b64)} (expected 171)")
+        sig_bytes = base64.urlsafe_b64decode(sig_b64 + "=")
+        if len(sig_bytes) != 128:
+            raise AssertionError(f"Decoded VERSION_SIG length != 128 in {lua_name}")
+        em = pow(int.from_bytes(sig_bytes, "big"), 65537, pub_n).to_bytes(128, "big")
+        digest = hashlib.sha256(f"WOWPRIME-VER-V1|{prefix}|{lua_ver}".encode("utf-8")).digest()
+        expected = b"\x00\x01" + (b"\xff" * 74) + b"\x00" + asn1 + digest
+        if em != expected:
+            raise AssertionError(f"RSA-1024 VERSION_SIG verification FAILED for {prefix} v{lua_ver} in {lua_name} (run sign_prime_addons.py)")
+
+    check_one(
+        ap_root, "AttuneParser.toc", "AttuneParser.lua", "AP_VER",
+        r'AP\.VERSION\s*=\s*"([^"]+)"', r'AP\.VERSION_SIG\s*=\s*"([^"]+)"',
+    )
+    if tdir:
+        check_one(
+            tdir, "TalorianTP.toc", "TalorianTP.lua", "TTP_VER",
+            r'local\s+TALORIAN_VERSION\s*=\s*"([^"]+)"', r'TalorianTP\.VERSION_SIG\s*=\s*"([^"]+)"',
+        )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
@@ -590,6 +636,7 @@ def main():
             summary["modules"].update(audit_addon(tdir, "TalorianTP", ttp_files, quiet=args.quiet))
         elif not args.quiet:
             print("TalorianTP sibling directory not found; skipped cross-addon static check.")
+        verify_release_signatures(AP_ROOT, tdir)
         for mod, info in summary["modules"].items():
             if info["peak"] > summary["max_locals"]:
                 summary["max_locals"] = info["peak"]

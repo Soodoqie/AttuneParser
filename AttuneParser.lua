@@ -9,7 +9,8 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.6.0"
+AP.VERSION = "1.6.1"
+AP.VERSION_SIG = "bXqXjNdqwawyuzDVQC12-mvXwzns7_vpcL5BEtCon_BXJjy1x7Nm8mSgd5Sd3c8J1SzZa3MyEkO8zXVNrOuc_ybgLTY-EDGPxXPUzUJxsejjwblcRN2tZX7RN-y6HQ8QbRC-lqECfKwSYIYkFhgcQEW-hJuyDHYmcJ-HbkLO9go"
 AP.GITHUB_URL = "https://github.com/Soodoqie/AttuneParser/releases/latest"
 AP.RELEASES_URL = AP.GITHUB_URL
 AP.TELEGRAM_URL = "https://t.me/sodooqie"
@@ -7277,6 +7278,7 @@ do
 
     SLASH_ATTUNEPARSER1 = "/ap"
     SLASH_ATTUNEPARSER2 = "/attuneparser"
+    SLASH_ATTUNEPARSER3 = "/atp"
     SlashCmdList["ATTUNEPARSER"] = function(msg)
         local rawMsg = (msg or ""):gsub("^%s+", ""):gsub("%s+$", "")
         msg = AP.Norm(rawMsg)
@@ -7301,10 +7303,19 @@ do
                 AP:CheckForUpdates(true)
             end
             local rem = (type(AP.GetAvailableUpdateVersion) == "function") and AP:GetAvailableUpdateVersion() or nil
+            local st = (type(AP.GetVersionSecurityStats) == "function") and AP:GetVersionSecurityStats() or nil
+            local sigTag = ""
+            if st then
+                sigTag = st.authentic and " |cff4ade80[RSA OK]|r" or (" |cffff6b6b[подпись не валидна: " .. tostring(st.authReason or "err") .. " - рассылка отключена]|r")
+                if (st.blockedCount or 0) > 0 then
+                    sigTag = sigTag .. " |cff94a3b8(заблок. спам: " .. tostring(st.blockedCount) .. ")|r"
+                end
+            end
             AP.Chat(string.format(
-                "|cff38bdf8[AttuneParser]|r Версия: |cffffffffv%s|r%s | Последний релиз: |cff38bdf8%s|r | По багам (TG): |cff38bdf8%s|r",
+                "|cff38bdf8[AttuneParser]|r Версия: |cffffffffv%s|r%s%s | Последний релиз: |cff38bdf8%s|r | По багам (TG): |cff38bdf8%s|r",
                 tostring(AP.VERSION),
                 rem and (" (|cff40ff40доступна v" .. tostring(rem) .. "|r)") or " (актуально)",
+                sigTag,
                 tostring(AP.RELEASES_URL or AP.GITHUB_URL or "https://github.com/Soodoqie/AttuneParser/releases/latest"),
                 tostring(AP.TELEGRAM_URL or "https://t.me/sodooqie")
             ))

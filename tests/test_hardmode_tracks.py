@@ -5079,22 +5079,112 @@ def run_suite_32_auction_autobuy():
 
 
 def run_suite_33_version_check_and_github(include_talorian=True):
-    """Suite 33: P2P version checking (AP_VER / TTP_VER), copyable GitHub links in settings/info,
-    Yes/No update prompt, Yes -> copyable link dialog, No -> snooze until next calendar day,
+    """Suite 33: Hardened P2P version checking (AP_VER / TTP_VER) with RSA-1024 + SHA-256 signatures,
+    anti-spoof bounds, channel whitelist, anti-flood/version-hop auto-mute, anti-CPU-DoS RSA budget,
+    self-tamper outbound guard, SavedVariables auto-heal, copyable GitHub links, Yes/No/Skip prompt,
     and combat deferral."""
+    import base64
+    import hashlib
+    import math
+    import secrets
+
+    def _is_prime(n, k=20):
+        if n < 2:
+            return False
+        for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47):
+            if n == p:
+                return True
+            if n % p == 0:
+                return False
+        d, r = n - 1, 0
+        while d % 2 == 0:
+            d //= 2
+            r += 1
+        for _ in range(k):
+            a = secrets.randbelow(n - 3) + 2
+            x = pow(a, d, n)
+            if x in (1, n - 1):
+                continue
+            for _ in range(r - 1):
+                x = pow(x, 2, n)
+                if x == n - 1:
+                    break
+            else:
+                return False
+        return True
+
+    def _gen_prime(bits):
+        while True:
+            c = secrets.randbits(bits) | (3 << (bits - 2)) | 1
+            if _is_prime(c):
+                return c
+
+    # Ephemeral test-only RSA-1024 keypair for synthetic future versions (production key verified separately)
+    _e = 65537
+    while True:
+        _p, _q = _gen_prime(512), _gen_prime(512)
+        if _p == _q:
+            continue
+        _tn = _p * _q
+        if _tn.bit_length() != 1024:
+            continue
+        _phi = (_p - 1) * (_q - 1)
+        if math.gcd(_e, _phi) == 1:
+            _td = pow(_e, -1, _phi)
+            break
+    _tn_hex = format(_tn, "0256x")
+    _asn1 = bytes.fromhex("3031300d060960864801650304020105000420")
+
+    def _sign_test(prefix, ver):
+        dig = hashlib.sha256(f"WOWPRIME-VER-V1|{prefix}|{ver}".encode("utf-8")).digest()
+        em = b"\x00\x01" + (b"\xff" * 74) + b"\x00" + _asn1 + dig
+        sb = pow(int.from_bytes(em, "big"), _td, _tn).to_bytes(128, "big")
+        return base64.urlsafe_b64encode(sb).decode("ascii").rstrip("=")
+
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
     lua.execute(WOW_SHIM)
+    # Regression guard: simulate WoW 3.3.5a's broken signed-int32 `bit.*` library
+    # (clamps values >= 2^31 to -2147483648) to guarantee SHA-256 + RSA-1024 NEVER touches `_G.bit`.
+    lua.execute(r'''
+    local function wow335_to_i32(x)
+        x = tonumber(x) or 0
+        if x >= 2147483648 or x < -2147483648 then return -2147483648 end
+        return math.floor(x)
+    end
+    _G.bit = {
+        band = function(a, b) return wow335_to_i32(a) + wow335_to_i32(b) end,
+        bor  = function(a, b) return wow335_to_i32(a) + wow335_to_i32(b) end,
+        bxor = function(a, b) return wow335_to_i32(a) - wow335_to_i32(b) end,
+        rshift = function(a, n) return wow335_to_i32(a) end,
+        lshift = function(a, n) return wow335_to_i32(a) end,
+        bnot = function(a) return -wow335_to_i32(a) end,
+    }
+    ''')
     for fn in read_toc_lua_files(AP_ROOT, "AttuneParser.toc"):
         lua.execute(open(os.path.join(AP_ROOT, fn), encoding="utf-8").read())
     if include_talorian:
         for fn in read_toc_lua_files(TALORIAN_DIR, "TalorianTP.toc"):
             lua.execute(open(os.path.join(TALORIAN_DIR, fn), encoding="utf-8").read())
 
+    g = lua.globals()
+    g._TEST_PUB_HEX = _tn_hex
+    g._SIG_AP_160_TEST = _sign_test("AP_VER", "1.6.0")
+    g._SIG_AP_161 = _sign_test("AP_VER", "1.6.1")
+    g._SIG_AP_162 = _sign_test("AP_VER", "1.6.2")
+    g._SIG_AP_163 = _sign_test("AP_VER", "1.6.3")
+    g._SIG_AP_999 = _sign_test("AP_VER", "9.9.9")
+    g._SIG_TTP_451_TEST = _sign_test("TTP_VER", "4.5.1")
+    g._SIG_TTP_452 = _sign_test("TTP_VER", "4.5.2")
+    g._SIG_TTP_453 = _sign_test("TTP_VER", "4.5.3")
+    g._SIG_TTP_454 = _sign_test("TTP_VER", "4.5.4")
+
     lua.execute(r'''
     local AP = AttuneParser
     local sentVer = {}
     local inCombat = false
     local mockDay = "2026-12-04"
+    local mockNow = 1000
+    _G.GetTime = function() return mockNow end
     _G.InCombatLockdown = function() return inCombat end
     _G.IsInGuild = function() return true end
     _G.GetNumPartyMembers = function() return 2 end
@@ -5104,13 +5194,25 @@ def run_suite_33_version_check_and_github(include_talorian=True):
     end
     AP._GetTodayKey = function() return mockDay end
 
-    -- 33.1: Semver comparison & sanity checks
+    -- 33.1: Strict semver comparison, sanity caps & plausible jump bounds
     assert(AP:CompareVersions("1.3.19", "1.3.18") == 1, "33.1a: 1.3.19 > 1.3.18")
     assert(AP:CompareVersions("1.4.0", "1.3.99") == 1, "33.1b: 1.4.0 > 1.3.99")
     assert(AP:CompareVersions("1.3.18", "1.3.18") == 0, "33.1c: equal versions")
     assert(AP:CompareVersions("1.3.17", "1.3.18") == -1, "33.1d: older version")
     assert(AP:CompareVersions("999999.0.0", "1.3.18") == 0, "33.1e: reject absurd spoof version")
-    assert(AP:CompareVersions("bad", "1.3.18") == 0, "33.1f: reject garbage string")
+    assert(AP:CompareVersions("1.6.999999", "1.6.0") == 0, "33.1f: reject 1.6.999999 spoof")
+    assert(AP:CompareVersions("bad", "1.3.18") == 0, "33.1g: reject garbage string")
+    assert(AP.IsPlausibleUpgrade("1.6.1", "1.6.0") == true, "33.1h: +1 patch plausible")
+    assert(AP.IsPlausibleUpgrade("2.0.0", "1.6.0") == true, "33.1i: +1 major plausible")
+    assert(AP.IsPlausibleUpgrade("9.9.9", "1.6.0") == false, "33.1j: +8 major jump rejected")
+    assert(AP.IsPlausibleUpgrade("1.6.99", "1.6.0") == false, "33.1k: +99 patch jump rejected")
+    assert(AP.IsPlausibleUpgrade("01.6.1", "1.6.0") == false, "33.1l: leading-zero spoof rejected")
+
+    -- 33.1m: Production RSA-1024 release signature verifies against real embedded public key!
+    assert(AP:IsLocalBuildAuthentic() == true, "33.1m: Production AttuneParser VERSION_SIG must verify!")
+    assert(AP.VerifyVersionSignature("AP_VER", AP.VERSION, AP.VERSION_SIG) == true, "33.1n: Direct AP RSA verify")
+    assert(AP.VerifyVersionSignature("AP_VER", "1.6.999999", AP.VERSION_SIG) == false, "33.1o: Replayed sig for 1.6.999999 must FAIL")
+    assert(AP.VerifyVersionSignature("TTP_VER", AP.VERSION, AP.VERSION_SIG) == false, "33.1p: Cross-addon sig replay must FAIL")
 
     -- 33.2: Copyable GitHub latest-release + Telegram links in AttuneParser Settings/Info tab + OnChar protection + focus clear
     AP:OpenUI("settings")
@@ -5132,88 +5234,226 @@ def run_suite_33_version_check_and_github(include_talorian=True):
     AP:OpenUI("top")
     assert(apTg:HasFocus() == false, "33.2e: Leaving Settings tab must clear focus on AttuneParserBugLinkEditBox!")
 
-    -- 33.3: Peer asking with older version gets V:<MY_VERSION> reply; self packet ignored
+    -- 33.3: SavedVariables auto-heal on PLAYER_LOGIN (wipes poisoned unsigned/absurd lastSeenRemoteVer!)
+    AttuneParserDB.lastSeenRemoteVer = "1.6.999999"
+    AttuneParserDB.lastSeenRemoteSig = "forged"
+    _G._FireEvent("PLAYER_LOGIN")
+    assert(AttuneParserDB.lastSeenRemoteVer == nil and AP:GetAvailableUpdateVersion() == nil,
+        "33.3a: PLAYER_LOGIN must purge poisoned SavedVariables lastSeenRemoteVer!")
+
+    -- 33.4: Legacy peer Q:1.0.0 gets V:<MY_VERSION> reply; signed R:1.5.0 gets S:<MY_VERSION>:<SIG>; self ignored
     local beforeRep = #sentVer
     _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "Q:1.0.0", "GUILD", "OldGuildmate")
     assert(#sentVer == beforeRep + 1 and sentVer[#sentVer].p == "AP_VER" and sentVer[#sentVer].m == ("V:" .. AP.VERSION) and sentVer[#sentVer].ch == "GUILD",
-        "33.3a: Outdated guild peer Q:1.0.0 must receive V:" .. AP.VERSION .. " reply!")
-    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:9.9.9", "GUILD", "TestHero") -- self!
-    assert(AP:GetAvailableUpdateVersion() == nil, "33.3b: Self broadcast must be ignored!")
+        "33.4a: Outdated legacy guild peer Q:1.0.0 must receive V:" .. AP.VERSION .. " reply!")
+    -- Cooldown blocks immediate amplification reply
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "Q:1.0.0", "GUILD", "OldGuildmate2")
+    assert(#sentVer == beforeRep + 1, "33.4b: REPLY_COOLDOWN must block immediate reply amplification!")
+    mockNow = mockNow + 25
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "R:1.5.0:" .. AP.VERSION_SIG, "GUILD", "HardenedOldPeer")
+    assert(#sentVer == beforeRep + 2 and sentVer[#sentVer].m == ("S:" .. AP.VERSION .. ":" .. AP.VERSION_SIG),
+        "33.4c: Signed R: query from older peer must receive signed S:<ver>:<sig> reply!")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:1.6.1", "GUILD", "TestHero") -- self!
+    assert(AP:GetAvailableUpdateVersion() == nil, "33.4d: Self broadcast must be ignored!")
 
-    -- 33.4: Newer version arriving in combat defers prompt until PLAYER_REGEN_ENABLED
+    -- 33.5: ANTI-SPOOF ATTACK SUITE on production AP_VER (every spoof must be rejected!)
+    -- 33.5a: 1.6.999999 troll spoof
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:1.6.999999", "GUILD", "TrollOne")
+    assert(AP:GetAvailableUpdateVersion() == nil and AttuneParserDB.lastSeenRemoteVer == nil,
+        "33.5a: 1.6.999999 spoof must be rejected and NEVER touch DB!")
+    assert(AP:GetVersionSecurityStats().lastRejectReason == "invalid_ver", "33.5a2: invalid_ver reason")
+
+    -- 33.5b: Realistic unsigned +1 bump rejected; 2nd strike mutes sender
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:1.6.9", "GUILD", "SneakyTroll")
+    assert(AP:GetAvailableUpdateVersion() == nil and AP:GetVersionSecurityStats().lastRejectReason == "unsigned",
+        "33.5b: Unsigned V:1.6.9 must be rejected!")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:1.6.9", "GUILD", "SneakyTroll")
+    assert(AP:GetVersionSecurityStats().lastRejectReason == "unsigned_spoof", "33.5b2: 2nd unsigned spoof mutes sender")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:1.6.9", "GUILD", "SneakyTroll")
+    assert(AP:GetVersionSecurityStats().lastRejectReason == "sender_muted", "33.5b3: Muted sender dropped in O(1)")
+
+    -- 33.5c: Replayed current signature claimed as 1.6.9 -> RSA reject + instant mute
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.9:" .. AP.VERSION_SIG, "GUILD", "ReplayTroll")
+    assert(AP:GetAvailableUpdateVersion() == nil and AP:GetVersionSecurityStats().lastRejectReason == "bad_signature",
+        "33.5c: Replayed signature for 1.6.9 must fail RSA and mute sender!")
+
+    -- 33.5d: WHISPER channel spoofing blocked immediately
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.9:" .. AP.VERSION_SIG, "WHISPER", "DalaranSpammer")
+    assert(AP:GetVersionSecurityStats().lastRejectReason == "bad_channel", "33.5d: WHISPER must be blocked!")
+
+    -- 33.5e: Version-hopping sender muted immediately
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "Q:1.5.1", "RAID", "Hopper")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "Q:1.5.2", "RAID", "Hopper")
+    assert(AP:GetVersionSecurityStats().lastRejectReason == "version_hop", "33.5e: Version-hopping must mute sender!")
+
+    -- 33.5f: Flood rate-limit (>4 msgs in 30s) mutes sender
+    for i = 1, 5 do
+        _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "Q:1.5.0", "PARTY", "FloodBot")
+    end
+    assert(AP:GetVersionSecurityStats().lastRejectReason == "flood", "33.5f: >4 msgs/30s must mute FloodBot!")
+
+    -- 33.5g: Global uncached RSA DoS budget (>4 unique forged sigs from distinct bots in 10s)
+    mockNow = mockNow + 50
+    local badBase = string.rep("A", 168)
+    for b = 1, 6 do
+        local fakeSig = badBase .. string.format("%03d", b)
+        _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.9:" .. fakeSig, "GUILD", "BotNet" .. b)
+    end
+    assert(AP:GetVersionSecurityStats().lastRejectReason == "rsa_rate_limit",
+        "33.5g: Multi-bot uncached RSA flood must hit rsa_rate_limit! got=" .. tostring(AP:GetVersionSecurityStats().lastRejectReason))
+
+    -- 33.5h: Self-tamper outbound guard (if user edits AP.VERSION to 1.6.999999 in Lua, client refuses to broadcast!)
+    local origVer = AP.VERSION
+    AP.VERSION = "1.6.999999"
+    assert(AP:IsLocalBuildAuthentic() == false, "33.5h1: Tampered AP.VERSION must fail IsLocalBuildAuthentic!")
+    local beforeTamper = #sentVer
+    assert(AP:CheckForUpdates(true) == false and #sentVer == beforeTamper,
+        "33.5h2: Tampered local client must NOT broadcast anything to guild/raid/party!")
+    -- Also test TOC mismatch self-tamper guard even with valid signature
+    AP.VERSION = origVer
+    _G.GetAddOnMetadata = function(nm, key)
+        if nm == "AttuneParser" and key == "Version" then return "1.6.999999" end
+        return nil
+    end
+    assert(AP:IsLocalBuildAuthentic() == false, "33.5h3: TOC/Lua version mismatch must block broadcast!")
+    _G.GetAddOnMetadata = function(nm, key)
+        if nm == "AttuneParser" and key == "Version" then return origVer end
+        if nm == "TalorianTP" and key == "Version" then return TalorianTP and TalorianTP.VERSION or nil end
+        return nil
+    end
+    assert(AP:IsLocalBuildAuthentic() == true, "33.5h4: Restored matching TOC/Lua + valid sig is authentic!")
+
+    -- 33.6: Valid SIGNED update flow using ephemeral test RSA-1024 keypair
+    -- (Combat deferral -> Yes/No/Skip -> SavedVariables persistence -> Implausible signed jump still blocked!)
+    local testAddon = { VERSION = "1.6.0", VERSION_SIG = _G._SIG_AP_160_TEST, RELEASES_URL = "https://github.com/Soodoqie/AttuneParser/releases/latest" }
+    local testDB = {}
+    testAddon._GetTodayKey = function() return mockDay end
+    AP:CreateVersionChecker({
+        addon = testAddon,
+        addonName = "AttuneParserTest",
+        prefix = "AP_VER",
+        title = "AttuneParserTest",
+        framePrefix = "APSecTest",
+        pubKeyHex = _G._TEST_PUB_HEX,
+        getDB = function() return testDB end,
+    })
+    assert(testAddon:IsLocalBuildAuthentic() == true, "33.6a: Ephemeral test RSA keypair authentic")
+
+    -- Even a cryptographically SIGNED 9.9.9 jump is blocked by Layer 2 jump bounds!
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:9.9.9:" .. _G._SIG_AP_999, "GUILD", "CompromisedKeyJump")
+    assert(testAddon:GetAvailableUpdateVersion() == nil and testAddon:GetVersionSecurityStats().lastRejectReason == "implausible_jump",
+        "33.6b: Implausible +8 major jump must be rejected even if signed!")
+
+    -- Signed valid 1.6.1 arriving in WHISPER is still blocked by Layer 3 channel whitelist!
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.1:" .. _G._SIG_AP_161, "WHISPER", "WhisperPeer")
+    assert(testAddon:GetAvailableUpdateVersion() == nil, "33.6c: Signed WHISPER must still be blocked!")
+
+    -- Signed valid 1.6.1 arriving on GUILD during combat defers prompt until PLAYER_REGEN_ENABLED
+    mockNow = mockNow + 50
     inCombat = true
-    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:9.9.9", "GUILD", "NewerMate")
-    assert(AP:GetAvailableUpdateVersion() == "9.9.9", "33.4a: Newer peer version must be recorded")
-    assert(not (_G.AttuneParserUpdatePromptFrame and _G.AttuneParserUpdatePromptFrame:IsShown()),
-        "33.4b: Prompt must NOT appear during combat!")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.1:" .. _G._SIG_AP_161, "GUILD", "VerifiedMate1")
+    assert(testAddon:GetAvailableUpdateVersion() == "1.6.1", "33.6d: Valid signed 1.6.1 must be accepted!")
+    assert(testDB.lastSeenRemoteVer == "1.6.1" and testDB.lastSeenRemoteSig == _G._SIG_AP_161,
+        "33.6d2: Valid signed ver+sig persisted in DB")
+    assert(not (_G.APSecTestUpdatePromptFrame and _G.APSecTestUpdatePromptFrame:IsShown()),
+        "33.6e: Prompt must NOT appear during combat!")
     inCombat = false
     _G._FireEvent("PLAYER_REGEN_ENABLED")
-    local pr = _G.AttuneParserUpdatePromptFrame
-    assert(pr and pr:IsShown(), "33.4c: Deferred update prompt must appear right after leaving combat!")
+    local pr = _G.APSecTestUpdatePromptFrame
+    assert(pr and pr:IsShown(), "33.6f: Deferred update prompt must appear after combat!")
 
-    -- 33.5: Clicking 'Нет' closes prompt, stores today's date, suppresses same-day prompts, re-asks next day!
+    -- Clicking 'Нет' closes prompt, snoozes today, re-asks next day
     pr.noBtn._scripts.OnClick(pr.noBtn, "LeftButton")
-    assert(not pr:IsShown(), "33.5a: Clicking No must hide update prompt")
-    assert(AttuneParserDB.updateDismissDay == "2026-12-04" and AP:IsUpdateDismissedToday() == true,
-        "33.5b: Clicking No must persist dismiss day in AttuneParserDB!")
-    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:9.9.10", "GUILD", "AnotherMate")
-    assert(not pr:IsShown(), "33.5c: Same-day newer broadcast must NOT re-open prompt after No!")
+    assert(not pr:IsShown() and testDB.updateDismissDay == "2026-12-04" and testAddon:IsUpdateDismissedToday() == true,
+        "33.6g: Clicking No must snooze for today!")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.2:" .. _G._SIG_AP_162, "GUILD", "VerifiedMate2")
+    assert(not pr:IsShown(), "33.6h: Same-day signed broadcast must NOT re-open after No!")
 
-    -- Advance to next calendar day -> must prompt again!
     mockDay = "2026-12-05"
-    assert(AP:IsUpdateDismissedToday() == false, "33.5d: Next day must expire dismiss snooze!")
-    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:9.9.10", "GUILD", "AnotherMate")
-    assert(pr:IsShown(), "33.5e: Next-day broadcast must re-open update prompt!")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.2:" .. _G._SIG_AP_162, "GUILD", "VerifiedMate3")
+    assert(pr:IsShown(), "33.6i: Next-day signed broadcast must re-open prompt!")
 
-    -- 33.6: Clicking 'Да' closes prompt and opens copyable GitHub link dialog!
+    -- Clicking 'Пропустить v1.6.2' permanently ignores 1.6.2 even on future days, until 1.6.3 arrives!
+    pr.skipBtn._scripts.OnClick(pr.skipBtn, "LeftButton")
+    assert(not pr:IsShown() and testDB.ignoredRemoteVer == "1.6.2" and testAddon:IsUpdateIgnored("1.6.2") == true,
+        "33.6j: Clicking Skip must persist ignoredRemoteVer = 1.6.2!")
+    mockDay = "2026-12-06"
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.2:" .. _G._SIG_AP_162, "GUILD", "VerifiedMate4")
+    assert(not pr:IsShown(), "33.6k: Ignored v1.6.2 must NOT prompt even on a future day!")
+
+    -- Newer signed 1.6.3 overrides ignored 1.6.2 -> opens prompt -> Yes opens copyable GitHub dialog!
+    mockNow = mockNow + 50
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.3:" .. _G._SIG_AP_163, "GUILD", "VerifiedMate5")
+    assert(pr:IsShown(), "33.6l: Newer signed v1.6.3 must prompt even when v1.6.2 was skipped!")
     pr.yesBtn._scripts.OnClick(pr.yesBtn, "LeftButton")
-    local ld = _G.AttuneParserLinkDialogFrame
-    assert(not pr:IsShown() and ld and ld:IsShown(), "33.6a: Clicking Yes must close prompt and open LinkDialog!")
+    local ld = _G.APSecTestLinkDialogFrame
+    assert(not pr:IsShown() and ld and ld:IsShown(), "33.6m: Clicking Yes must open LinkDialog!")
     assert(ld.editBox and ld.editBox:GetText() == "https://github.com/Soodoqie/AttuneParser/releases/latest",
-        "33.6b: LinkDialog EditBox must show AttuneParser latest release URL!")
+        "33.6n: LinkDialog EditBox must show AttuneParser latest release URL!")
     ld:Hide()
     ''')
 
     if include_talorian:
         lua.execute(r'''
+        local AP = AttuneParser
         local TTP = TalorianTP
-        local sentTtp = {}
         local mockDay = "2026-12-04"
+        local mockNow = 2000
         local inCombat = false
+        _G.GetTime = function() return mockNow end
         _G.InCombatLockdown = function() return inCombat end
         _G.IsInGuild = function() return true end
-        _G.SendAddonMessage = function(p, m, ch)
-            table.insert(sentTtp, { p = p, m = m, ch = ch })
-        end
         TTP._GetTodayKey = function() return mockDay end
 
-        -- 33.7: Copyable GitHub link in TalorianTP Settings/Info card + focus clear on tab switch
+        -- 33.7: Production TalorianTP RSA-1024 authenticity + spoof rejection + Settings link
+        assert(TTP:IsLocalBuildAuthentic() == true, "33.7a: Production TalorianTP VERSION_SIG must verify!")
+        assert(AP.VerifyVersionSignature("TTP_VER", TTP.VERSION, TTP.VERSION_SIG) == true, "33.7b: Direct TTP RSA verify")
+        assert(AP.VerifyVersionSignature("AP_VER", TTP.VERSION, TTP.VERSION_SIG) == false, "33.7c: TTP sig must NOT work for AP_VER")
+
+        _G._FireEvent("CHAT_MSG_ADDON", "TTP_VER", "V:4.5.999999", "GUILD", "TtpSpoofer")
+        assert(TTP:GetAvailableUpdateVersion() == nil and TalorianTP_DB.lastSeenRemoteVer == nil,
+            "33.7d: TTP 4.5.999999 spoof must be blocked!")
+        _G._FireEvent("CHAT_MSG_ADDON", "TTP_VER", "V:4.5.9", "GUILD", "TtpUnsigned")
+        assert(TTP:GetAvailableUpdateVersion() == nil, "33.7e: TTP unsigned V:4.5.9 must be blocked!")
+
         TTP:OpenUI(4)
         local tGh = _G.TalorianGithubLinkEditBox
         assert(tGh and tGh:GetText() == "https://github.com/Soodoqie/TalorianTP/releases/latest",
-            "33.7a: TalorianGithubLinkEditBox must contain TalorianTP latest release URL! got=" .. tostring(tGh and tGh:GetText()))
+            "33.7f: TalorianGithubLinkEditBox must contain TalorianTP latest release URL! got=" .. tostring(tGh and tGh:GetText()))
         tGh:SetFocus()
         TTP:OpenUI(1)
-        assert(tGh:HasFocus() == false, "33.7b: Leaving Tab 4 must clear focus on TalorianGithubLinkEditBox!")
+        assert(tGh:HasFocus() == false, "33.7g: Leaving Tab 4 must clear focus on TalorianGithubLinkEditBox!")
 
-        -- 33.8: Peer update detection -> Prompt -> No snoozes until next day -> Next day prompts -> Yes opens link dialog
-        _G._FireEvent("CHAT_MSG_ADDON", "TTP_VER", "V:9.0.1", "GUILD", "GuildLead")
-        local tpr = _G.TalorianUpdatePromptFrame
-        assert(tpr and tpr:IsShown(), "33.8a: TalorianUpdatePromptFrame must open on newer TTP_VER!")
+        -- 33.8: Signed TalorianTP update flow with ephemeral test keypair
+        local ttpTest = { VERSION = "4.5.1", VERSION_SIG = _G._SIG_TTP_451_TEST, RELEASES_URL = "https://github.com/Soodoqie/TalorianTP/releases/latest" }
+        local ttpTestDB = {}
+        ttpTest._GetTodayKey = function() return mockDay end
+        AP:CreateVersionChecker({
+            addon = ttpTest,
+            addonName = "TalorianTPTest",
+            prefix = "TTP_VER",
+            title = "TalorianTP",
+            framePrefix = "TtpSecTest",
+            pubKeyHex = _G._TEST_PUB_HEX,
+            getDB = function() return ttpTestDB end,
+        })
+        _G._FireEvent("CHAT_MSG_ADDON", "TTP_VER", "S:4.5.2:" .. _G._SIG_TTP_452, "GUILD", "GuildLead1")
+        local tpr = _G.TtpSecTestUpdatePromptFrame
+        assert(tpr and tpr:IsShown(), "33.8a: TtpSecTestUpdatePromptFrame must open on signed TTP_VER!")
         tpr.noBtn._scripts.OnClick(tpr.noBtn, "LeftButton")
-        assert(not tpr:IsShown() and TalorianTP_DB.updateDismissDay == "2026-12-04",
+        assert(not tpr:IsShown() and ttpTestDB.updateDismissDay == "2026-12-04",
             "33.8b: Clicking No in TalorianTP must close prompt and save today's date!")
-        _G._FireEvent("CHAT_MSG_ADDON", "TTP_VER", "V:9.0.2", "GUILD", "GuildLead")
-        assert(not tpr:IsShown(), "33.8c: Same-day TalorianTP broadcast must NOT re-prompt!")
+        _G._FireEvent("CHAT_MSG_ADDON", "TTP_VER", "S:4.5.3:" .. _G._SIG_TTP_453, "GUILD", "GuildLead2")
+        assert(not tpr:IsShown(), "33.8c: Same-day signed TalorianTP broadcast must NOT re-prompt!")
 
         mockDay = "2026-12-05"
-        _G._FireEvent("CHAT_MSG_ADDON", "TTP_VER", "V:9.0.2", "GUILD", "GuildLead")
-        assert(tpr:IsShown(), "33.8d: Next-day TalorianTP broadcast must prompt again!")
+        _G._FireEvent("CHAT_MSG_ADDON", "TTP_VER", "S:4.5.3:" .. _G._SIG_TTP_453, "GUILD", "GuildLead3")
+        assert(tpr:IsShown(), "33.8d: Next-day signed TalorianTP broadcast must prompt again!")
         tpr.yesBtn._scripts.OnClick(tpr.yesBtn, "LeftButton")
-        local tld = _G.TalorianLinkDialogFrame
-        assert(not tpr:IsShown() and tld and tld:IsShown(), "33.8e: Clicking Yes must open TalorianLinkDialogFrame!")
+        local tld = _G.TtpSecTestLinkDialogFrame
+        assert(not tpr:IsShown() and tld and tld:IsShown(), "33.8e: Clicking Yes must open Talorian link dialog!")
         assert(tld.editBox and tld.editBox:GetText() == "https://github.com/Soodoqie/TalorianTP/releases/latest",
-            "33.8f: TalorianLinkDialogFrame EditBox must hold TalorianTP latest release URL!")
+            "33.8f: Talorian link dialog EditBox must hold TalorianTP latest release URL!")
         tld:Hide()
         ''')
 
