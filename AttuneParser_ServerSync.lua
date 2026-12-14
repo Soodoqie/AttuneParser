@@ -1310,6 +1310,27 @@ do
             if not origReqSync(self, force, opts) then return false end
             TryHookParagonShow()
             local isLogin = (type(opts) == "table" and opts.login == true) and not force
+            local isUiOpen = (type(opts) == "table" and opts.uiOpen == true) and not force
+            local activeTab = (type(opts) == "table" and opts.tab) or nil
+            -- On passive UI open of "top" / "sets" / "settings", do NOT burst WH_SYNC / WB_CD / PARAGON;
+            -- those sync lazily when the user actually visits "bags" or "server" (or clicks manual refresh).
+            if isUiOpen then
+                if (activeTab == "bags" or activeTab == "server") and not SS.wh.loaded then
+                    AP.After(1.6, function()
+                        if not AP.IsInCombat() and not SS.wh.loaded then
+                            AP:RequestWhereItemsSync(false)
+                        end
+                    end, "ap_sync_wh")
+                end
+                if activeTab == "server" and not SS.wb.loaded then
+                    AP.After(2.2, function()
+                        if not AP.IsInCombat() and not SS.wb.loaded then
+                            AP:RequestWorldBossCD(false)
+                        end
+                    end, "ap_sync_wb")
+                end
+                return true
+            end
             -- Stagger secondary requests so they never collide with the server's 250ms whisper anti-flood
             -- (firing ACMSG_ATC_SUMMARY + ACMSG_WH_SYNC + ACMSG_WB_CD + ACMSG_PARAGON_DATA_REQUEST in 0ms
             -- caused the server to silently drop ACMSG_PARAGON_DATA_REQUEST on /reload!).

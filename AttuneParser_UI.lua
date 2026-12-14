@@ -4551,12 +4551,38 @@ local function CreateMainWindow()
     content:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -18, 16)
     f.content = content
 
-    f.tabPanels.top = BuildTopTab(content)
-    f.tabPanels.summary = BuildSummaryTab(content)
-    f.tabPanels.bags = BuildBagsTab(content)
-    f.tabPanels.sets = BuildSetsTab(content)
-    f.tabPanels.settings = BuildSettingsTab(content)
-    f.tabPanels.server = (type(AP.BuildServerSyncTab) == "function") and AP.BuildServerSyncTab(content) or CreateFrame("Frame", nil, content)
+    -- Lazy-build tab panels on first visit (cuts first minimap click from ~519 C++ frames to ~125!)
+    -- Metatable __index transparently constructs a tab if external code or tests access f.tabPanels[key].
+    local tabBuilders = {
+        top = BuildTopTab,
+        summary = BuildSummaryTab,
+        bags = BuildBagsTab,
+        sets = BuildSetsTab,
+        settings = BuildSettingsTab,
+        server = function(parent)
+            if type(AP.BuildServerSyncTab) == "function" then
+                return AP.BuildServerSyncTab(parent)
+            end
+            return CreateFrame("Frame", nil, parent)
+        end,
+    }
+    f._tabBuilders = tabBuilders
+    local function EnsureTabPanel(key)
+        local existing = rawget(f.tabPanels, key)
+        if existing then return existing end
+        local builder = tabBuilders[key]
+        if type(builder) ~= "function" then return nil end
+        local panel = builder(content)
+        if panel and panel.Hide then panel:Hide() end
+        rawset(f.tabPanels, key, panel)
+        return panel
+    end
+    f.EnsureTabPanel = EnsureTabPanel
+    setmetatable(f.tabPanels, {
+        __index = function(_, key)
+            return EnsureTabPanel(key)
+        end,
+    })
 
     f.activeTab = "top"
     f:SetScript("OnShow", function()
@@ -4582,8 +4608,12 @@ function AP:RefreshUI()
         local bb = rawget(_G, "AttuneParserBugLinkEditBox")
         if bb and bb.ClearFocus then bb:ClearFocus() end
     end
+    local activeKey = mainFrame.activeTab or "top"
+    if mainFrame.EnsureTabPanel then
+        mainFrame.EnsureTabPanel(activeKey)
+    end
     for k, panel in pairs(mainFrame.tabPanels) do
-        if k == mainFrame.activeTab then
+        if k == activeKey then
             panel:Show()
             if panel.RefreshData then panel.RefreshData() end
         else
@@ -4792,7 +4822,7 @@ end
 
 function AP:OpenUI(tabKey)
     local f = CreateMainWindow()
-    if tabKey and f.tabPanels[tabKey] then
+    if tabKey and ((f._tabBuilders and f._tabBuilders[tabKey]) or rawget(f.tabPanels, tabKey)) then
         local tdMatch = nil
         for _, td in ipairs(f.tabDefs or {}) do
             if td.key == tabKey then tdMatch = td; break end
@@ -4807,15 +4837,44 @@ function AP:OpenUI(tabKey)
     local wasShown = f:IsShown()
     f:Show()
     RaiseFrameFront(f)
+    local actTab = f.activeTab or "top"
     if not wasShown and (not AP.serverZonesLive or not AP.serverSummaryLive) and type(AP.RequestServerSync) == "function" then
         if type(AP.After) == "function" then
-            AP.After(0.35, function()
+            AP.After(0.55, function()
                 if f:IsShown() and (not AP.serverZonesLive or not AP.serverSummaryLive) then
-                    AP:RequestServerSync(false)
+                    AP:RequestServerSync(false, { uiOpen = true, tab = f.activeTab })
                 end
             end, "ap_ui_lazy_sync")
         else
-            AP:RequestServerSync(false)
+            AP:RequestServerSync(false, { uiOpen = true, tab = actTab })
+        end
+    elseif actTab == "bags" or actTab == "server" then
+        -- Tab-scoped lazy sync for WhereItems / WorldBosses ONLY when the player actually visits those tabs
+        local ss = AP.serverSync
+        if ss and type(AP.After) == "function" then
+            if not (ss.wh and ss.wh.loaded) and type(AP.RequestWhereItemsSync) == "function" then
+                AP.After(0.45, function()
+                    if f:IsShown() and not AP.IsInCombat() and not (ss.wh and ss.wh.loaded) then
+                        AP:RequestWhereItemsSync(false)
+                    end
+                end, "ap_sync_wh")
+            end
+            if actTab == "server" and not (ss.wb and ss.wb.loaded) and type(AP.RequestWorldBossCD) == "function" then
+                AP.After(0.95, function()
+                    if f:IsShown() and not AP.IsInCombat() and not (ss.wb and ss.wb.loaded) then
+                        AP:RequestWorldBossCD(false)
+                    end
+                end, "ap_sync_wb")
+            end
+        end
+    elseif actTab == "summary" and type(AP.RequestMilestonesSync) == "function" then
+        local nat = (_G.AttuneAtlasRealmOK == true) or (type(_G.AttuneAtz) == "table")
+        if (not nat) and not (AP.serverMilestones and AP.serverMilestones.loaded) and type(AP.After) == "function" then
+            AP.After(0.55, function()
+                if f:IsShown() and not AP.IsInCombat() then
+                    AP:RequestMilestonesSync(false)
+                end
+            end, "ap_ui_ms_sync")
         end
     end
     if wasShown then
@@ -4829,7 +4888,7 @@ end
 
 function AP:ToggleUI(tabKey)
     if mainFrame and mainFrame:IsShown() then
-        if tabKey and mainFrame.activeTab ~= tabKey and mainFrame.tabPanels[tabKey] then
+        if tabKey and mainFrame.activeTab ~= tabKey and ((mainFrame._tabBuilders and mainFrame._tabBuilders[tabKey]) or rawget(mainFrame.tabPanels, tabKey)) then
             AP:OpenUI(tabKey)
         else
             mainFrame:Hide()
@@ -5543,7 +5602,9 @@ end
         end
         if AP._RefreshOnboardingWizard then AP._RefreshOnboardingWizard() end
         if mainFrame and mainFrame:IsShown() then
-            AP.After(isFrequentSync and 0.20 or 0.08, function() AP:RefreshUI() end, "ap_ui_debounced_refresh")
+            local isSyncBurst = (ev == "ATTUNE_UPDATED" or ev == "ZONE_UPDATED" or ev == "FORGE_UPDATED" or ev == "MILESTONES_UPDATED" or ev == "SERVER_SYNC_UPDATED")
+            local delay = isFrequentSync and 0.20 or (isSyncBurst and 0.16 or 0.08)
+            AP.After(delay, function() AP:RefreshUI() end, "ap_ui_debounced_refresh")
         end
         if AP._RefreshStandaloneInstance and (ev == "ATTUNE_UPDATED" or ev == "ZONE_UPDATED" or ev == "FORGE_UPDATED" or ev == "ITEM_SOURCES_UPDATED" or ev == "MILESTONES_UPDATED" or (ev == "SETTINGS_UPDATED" and (a1 == "excludeGreen" or a1 == "excludeHeavyQuests"))) then
             AP.After(0.12, AP._RefreshStandaloneInstance, "ap_inst_live_ref")

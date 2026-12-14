@@ -11656,12 +11656,56 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
                 comp35.retReqPendingAt, comp35.zoneFollowupSyncAt = oPend35, oFol35
             end
 
-            -- Restore clean state
+            -- Restore clean state from 40.35
             AP.Data.Items = oItems35
             AP._mem.itemMetaCache = oCache35
             AttuneParserDB.itemStats = oStats35
             AttuneParserDB.itemClassMask = oCls35
             AttuneParserDB.itemStatsFmt = oFmt35
+
+            -- 40.36: Zero-freeze minimap open (0 SetHyperlink, 0 GetItemInfo, 0 CustomAttuneItemStatus on bulk GetRecommendations)
+            --        + tab-scoped gentle UI sync (no WH_SYNC/WB_CD/duplicate storm on top open)
+            do
+                local oGII36, oCAIS36, oNA36 = _G.GetItemInfo, _G.CustomAttuneItemStatus, _G.ATC_NoAttune
+                local tip36 = _G.AttuneParserScanTip
+                local oSH36 = tip36 and tip36.SetHyperlink
+                local cGII36, cCAIS36, cNA36, cSH36 = 0, 0, 0, 0
+                _G.GetItemInfo = function(q)
+                    cGII36 = cGII36 + 1
+                    local id = tonumber(q) or 1
+                    return "Item " .. id, "|cff0070dd|Hitem:" .. id .. ":0:0:0:0:0:0:0|h[Item]|h|r", 4, 245, 80, "Доспехи", "Латы", 1, "INVTYPE_CHEST", "ic"
+                end
+                _G.CustomAttuneItemStatus = function() cCAIS36 = cCAIS36 + 1; return 0, false, 0, true end
+                _G.ATC_NoAttune = function() cNA36 = cNA36 + 1; return false end
+                if tip36 then
+                    tip36.SetHyperlink = function() cSH36 = cSH36 + 1 end
+                end
+                AP:InvalidateCaches(false)
+                local recs36 = AP:GetRecommendations({ mode = "new", scope = "hero", onlyInstances = true, excludeGreen = true })
+                assert(type(recs36) == "table", "40.36a1: Bulk GetRecommendations must return table!")
+                assert(cSH36 == 0 and cGII36 == 0 and cCAIS36 == 0 and cNA36 == 0,
+                    string.format("40.36a2: Bulk GetRecommendations must do ZERO SetHyperlink/GetItemInfo/CustomAttuneItemStatus/ATC_NoAttune! got sh=%d gii=%d cais=%d na=%d",
+                        cSH36, cGII36, cCAIS36, cNA36))
+                -- QueueServerRequest per-opcode cooldown prevents duplicate packets in rapid sequence
+                local oGT36 = _G.GetTime
+                local fakeNow36 = 5000.0
+                _G.GetTime = function() return fakeNow36 end
+                local oSSM36 = _G.SendServerMessage
+                local sent36 = {}
+                _G.SendServerMessage = function(p, b) table.insert(sent36, p) end
+                AP.SendPrimeMessage("ACMSG_FORGE_SYNC")
+                local dupQueued = AP:QueueServerRequest("ACMSG_FORGE_SYNC", nil, 15)
+                assert(dupQueued == false, "40.36b1: QueueServerRequest must skip duplicate ACMSG_FORGE_SYNC within 15s cooldown!")
+                fakeNow36 = 5020.0
+                local okAfterCd = AP:QueueServerRequest("ACMSG_FORGE_SYNC", nil, 15)
+                assert(okAfterCd == true, "40.36b2: QueueServerRequest must allow ACMSG_FORGE_SYNC after 15s cooldown!")
+                -- Restore mocks
+                _G.SendServerMessage = oSSM36
+                _G.GetTime = oGT36
+                if tip36 then tip36.SetHyperlink = oSH36 end
+                _G.GetItemInfo, _G.CustomAttuneItemStatus, _G.ATC_NoAttune = oGII36, oCAIS36, oNA36
+                AP:InvalidateCaches(false)
+            end
         end
     end
     ''')

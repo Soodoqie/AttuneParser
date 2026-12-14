@@ -9,8 +9,8 @@
 local AP = _G.AttuneParser or {}
 _G.AttuneParser = AP
 
-AP.VERSION = "1.6.1"
-AP.VERSION_SIG = "bXqXjNdqwawyuzDVQC12-mvXwzns7_vpcL5BEtCon_BXJjy1x7Nm8mSgd5Sd3c8J1SzZa3MyEkO8zXVNrOuc_ybgLTY-EDGPxXPUzUJxsejjwblcRN2tZX7RN-y6HQ8QbRC-lqECfKwSYIYkFhgcQEW-hJuyDHYmcJ-HbkLO9go"
+AP.VERSION = "1.6.2"
+AP.VERSION_SIG = "kEN4tSXDPSnBDi747W_WLJaLULE77_dJ6369x2S-fk3rKGm9NB-tXtI6l2preoNhoTTaTuhwK5usYZ2n-TqL7eR7iRNGjfUozNWJMIeF9VWvuyXP9mpfWfvxCnYMMkDKdQ2c7EkqY6LizcdtXl6b1tBpeR9KJe_RRmVdHQe-zmw"
 AP.GITHUB_URL = "https://github.com/Soodoqie/AttuneParser/releases/latest"
 AP.RELEASES_URL = AP.GITHUB_URL
 AP.TELEGRAM_URL = "https://t.me/sodooqie"
@@ -2235,7 +2235,7 @@ do
     end
 
     local absorbChecksRunning = false
-    function AP:CanHeroAbsorb(itemId, link, metaHint)
+    function AP:CanHeroAbsorb(itemId, link, metaHint, bulkFast)
         local eid = AP.ExtractItemId(itemId)
         if not eid then return false, false, "invalid" end
 
@@ -2243,13 +2243,19 @@ do
         local aCache = useCache and AP._mem.absorbCache() or nil
         if aCache and aCache[eid] then
             local c = aCache[eid]
-            return c[1], c[2], c[3]
+            if bulkFast or not c[4] then
+                return c[1], c[2], c[3]
+            end
         end
 
         local rec = AP.ParseItemRecord(eid)
+        local hasDbMeta = (AP.Data and AP.Data.Items and AP.Data.Items[eid] ~= nil) and (rec.quality > 0 or rec.invKnown)
         local usable, accOk, reason = true, true, nil
         local giNm, giLink, giQ, giIlvl, _, giType, giSubType, _, giEq
-        if type(GetItemInfo) == "function" then
+        -- Bulk zone scans (GetZoneAnalysis across 80+ zones / 10k+ items) must NEVER hammer
+        -- GetItemInfo / CustomAttuneItemStatus / scanTip:SetHyperlink on known catalog items:
+        -- doing so caused 9,500+ GetItemInfo + 5,000+ SetHyperlink calls in 1 frame (2-3s freeze!).
+        if (not bulkFast or not hasDbMeta) and type(GetItemInfo) == "function" then
             if link then giNm, giLink, giQ, giIlvl, _, giType, giSubType, _, giEq = GetItemInfo(link) end
             if not giNm then giNm, giLink, giQ, giIlvl, _, giType, giSubType, _, giEq = GetItemInfo(eid) end
         end
@@ -2272,9 +2278,13 @@ do
         else
             local blankTbl = rawget(_G, "STORE_DATA_BLANK")
             local cat3Tbl = rawget(_G, "ATC_CAT3")
-            if (cat3Tbl and cat3Tbl[eid] == true) or (blankTbl and blankTbl[eid] == true) then
+            local bl1209Tbl = rawget(_G, "ATC_BL1209")
+            if (eid >= 810000 and eid <= 810999) or eid == 44731
+                or (cat3Tbl and cat3Tbl[eid] == true)
+                or (blankTbl and blankTbl[eid] == true)
+                or (bl1209Tbl and bl1209Tbl[eid] == true) then
                 usable, accOk, reason = false, false, "no_attune"
-            elseif type(_G.ATC_NoAttune) == "function" then
+            elseif (not bulkFast or not hasDbMeta) and type(_G.ATC_NoAttune) == "function" then
                 -- Custom_Attune ATC_NoAttune checks 810000..810999, 44731, ATTBL_1209 (293 items),
                 -- ATC_CAT3 and STORE_DATA_BLANK safely even when GetItemInfo is uncached.
                 local okn, na = pcall(_G.ATC_NoAttune, link or ("item:" .. eid), eid)
@@ -2293,9 +2303,8 @@ do
         if usable then
             local _, playerClass = UnitClass("player")
             local hasSrvStatus = (type(_G.CustomAttuneItemStatus) == "function")
-            -- Call server CustomAttuneItemStatus ONLY when item is cached in GetItemInfo:
-            -- CustomAttuneItemStatus calls IsAttunable("item:"..id) which falsely returns attun=false on uncached items!
-            if isCached and (link or rec.allowCls == -1) and hasSrvStatus then
+            -- Call server CustomAttuneItemStatus ONLY on single-item / unknown-meta checks (never 8,000x in bulk zone scan!)
+            if (not bulkFast or not hasDbMeta) and isCached and (link or rec.allowCls == -1) and hasSrvStatus then
                 local sfx = link and AP.ExtractSuffix(link) or 0
                 local oks, _, cant, _, attun = pcall(_G.CustomAttuneItemStatus, eid, 0, sfx)
                 if oks and attun == false then
@@ -2305,8 +2314,9 @@ do
                 end
             end
 
-            -- Fallback tooltip class scan for cached items with unknown allowCls (-1) when server check unavailable or stub record
-            if usable and isCached and (not rec.allowCls or rec.allowCls <= 0)
+            -- Fallback tooltip class scan ONLY on direct/single-item checks (NEVER in bulk zone scans:
+            -- scanning 5,000+ tooltips via SetHyperlink in 1 frame freezes the client for 2-3s!)
+            if (not bulkFast) and usable and isCached and (not rec.allowCls or rec.allowCls <= 0)
                 and (not hasSrvStatus or not rec.statsKnown or (rec.cls == 4 and BODY_INVID[rec.inv]))
             then
                 local scanned = ScanCachedItemClassMask(eid, giLink or link)
@@ -2366,6 +2376,8 @@ do
 
         if aCache and (isCached or (rec.statsKnown and rec.allowCls and rec.allowCls > 0) or not usable) then
             aCache[eid] = { usable, accOk, reason }
+        elseif aCache and bulkFast and hasDbMeta then
+            aCache[eid] = { usable, accOk, reason, true }
         elseif (not useCache) and (not metaHint) and (not usable) and isCached then
             local ac = AP._mem.absorbCache and AP._mem.absorbCache() or nil
             if ac then ac[eid] = { usable, accOk, reason } end
@@ -2966,16 +2978,16 @@ do
     end
 
     function AP.IsItemGreenQuality(eid, rec, gQ)
-        local q = tonumber(gQ)
-        if not q or q <= 0 then
-            if type(GetItemInfo) == "function" and eid then
-                local _, _, liveQ = GetItemInfo(eid)
-                q = tonumber(liveQ)
-            end
-        end
-        if not q or q <= 0 then
+        local q = tonumber(gQ) or 0
+        if q <= 0 then
             rec = rec or (eid and AP.ParseItemRecord and AP.ParseItemRecord(eid))
             q = rec and tonumber(rec.quality) or 0
+        end
+        if q <= 0 then
+            if type(GetItemInfo) == "function" and eid then
+                local _, _, liveQ = GetItemInfo(eid)
+                q = tonumber(liveQ) or 0
+            end
         end
         return (q > 0 and q <= 2)
     end
@@ -3065,7 +3077,7 @@ do
                 matchesDiff = AP.HasBitMask(dMask, needBit)
             end
 
-            local usable, accOk = AP:CanHeroAbsorb(eid)
+            local usable, accOk = AP:CanHeroAbsorb(eid, nil, nil, true)
             local allowed = (scope == "account") and accOk or usable
 
             if allowed then
@@ -3461,7 +3473,7 @@ do
 
         local newList, forgeList, doneCount = {}, {}, 0
         for _, eid in ipairs(cached) do
-            local usable, accOk = AP:CanHeroAbsorb(eid)
+            local usable, accOk = AP:CanHeroAbsorb(eid, nil, nil, true)
             local ok = (scope == "account") and accOk or usable
             if ok then
                 local info = AP:GetItemInfo(eid)
@@ -5916,9 +5928,14 @@ do
         return false
     end
 
+    local lastOpcodeSentAt = {}
     function AP.SendPrimeMessage(prefix, body)
         if not prefix then return false end
-        if type(GetTime) == "function" then AP._lastAddonWhispAt = GetTime() end
+        local now = (type(GetTime) == "function" and GetTime()) or 0
+        if now > 0 then
+            AP._lastAddonWhispAt = now
+            lastOpcodeSentAt[prefix] = now
+        end
         if type(SendServerMessage) == "function" then
             if body ~= nil then
                 return pcall(SendServerMessage, prefix, tostring(body))
@@ -6151,9 +6168,16 @@ do
         end
     end
 
-    function AP:QueueServerRequest(p, b)
+    function AP:QueueServerRequest(p, b, minCooldown)
         if not p or not HasPrimeTransport() then return false end
         local bStr = b ~= nil and tostring(b) or nil
+        if minCooldown and minCooldown > 0 then
+            local now = (type(GetTime) == "function" and GetTime()) or 0
+            local lastAt = lastOpcodeSentAt[p]
+            if lastAt and now > 0 and (now - lastAt) < minCooldown then
+                return false
+            end
+        end
         for i = 1, #srvReqQueue do
             local q = srvReqQueue[i]
             if q.p == p and q.b == bStr then
@@ -6166,8 +6190,8 @@ do
         return true
     end
 
-    local function QueueServerReq(p, b)
-        return AP:QueueServerRequest(p, b)
+    local function QueueServerReq(p, b, minCooldown)
+        return AP:QueueServerRequest(p, b, minCooldown)
     end
 
     local function HydrateAtlasFromSavedDB()
@@ -6211,48 +6235,77 @@ do
         if not HasPrimeTransport() then return false end
         local now = GetTime()
         local isLogin = (type(opts) == "table" and opts.login == true) and not force
-        if not force and not isLogin and (now - lastSyncTs) < 15 then return false end
+        local isUiOpen = (type(opts) == "table" and opts.uiOpen == true) and not force
+        local activeTab = (type(opts) == "table" and opts.tab) or nil
+        if not force and not isLogin and not isUiOpen and (now - lastSyncTs) < 15 then return false end
         if AP.IsCombatLocked() then return false end
         HydrateAtlasFromSavedDB()
         local nativeAtlas = (_G.AttuneAtlasRealmOK == true) or (type(_G.AttuneAtz) == "table")
         if isLogin then
             -- Passive login fallback only: native Custom_Attune / AttuneAtlas already request
             -- FORGE_SYNC (0.12s), ATTUNE_STATS (0s), ATTUNE_SYNC (1.2s) and ATM/ATZ (15s).
-            -- Zero duplicate/heavy Atlas queries on /reload; /ap OpenUI fetches live Atlas on demand.
+            -- Zero duplicate/heavy Atlas queries on /reload; /ap OpenUI fetches live Atlas gently on demand.
             if not AP.forgeMapLoaded then
-                QueueServerReq("ACMSG_FORGE_SYNC")
+                QueueServerReq("ACMSG_FORGE_SYNC", nil, 15)
             end
             if (not _G.ATC_StatsLoaded) and (not AP.serverAttuneLoaded) then
-                QueueServerReq("ACMSG_ATTUNE_STATS_REQUEST")
+                QueueServerReq("ACMSG_ATTUNE_STATS_REQUEST", nil, 15)
+            end
+            return true
+        end
+        if isUiOpen then
+            -- Gentle, tab-scoped lazy sync on first UI open: never burst 8-10 opcodes at once!
+            -- Only queue missing live Atlas summary/zones (paced via srvReqQueue) and skip
+            -- duplicate FORGE/STATS/ATM/ATZ/WH/WB requests that aren't needed for the active tab.
+            if (now - lastSyncTs) < 15 then return false end
+            lastSyncTs = now
+            if not AP.serverSummaryLive then
+                QueueServerReq("ACMSG_ATC_SUMMARY", nil, 15)
+            end
+            if not AP.serverZonesLive then
+                QueueServerReq("ACMSG_ATC_ZONES", nil, 15)
+            end
+            if activeTab == "summary" and not nativeAtlas then
+                if not (AP.serverMilestones and AP.serverMilestones.loaded) then
+                    QueueServerReq("ACMSG_ATM_LIST", nil, 30)
+                end
+                local atzNow = AP.serverAtz or {}
+                local natAtz = rawget(_G, "AttuneAtz")
+                local atzKnown = atzNow.loaded or (type(natAtz) == "table" and natAtz.loaded)
+                if (not atzKnown) and (now - (atzNow.lastReqAt or 0)) >= 60 then
+                    atzNow.lastReqAt = now
+                    QueueServerReq("ACMSG_ATZ_LIST", nil, 60)
+                end
             end
             return true
         end
         lastSyncTs = now
+        local cd = force and 0 or 15
         -- Send first lightweight query (paced if whisper channel was just active); queue the rest
         -- at >=0.52s intervals so server anti-flood cooldowns never trigger.
         if (now - (AP._lastAddonWhispAt or 0)) < 0.46 then
-            QueueServerReq("ACMSG_ATC_SUMMARY")
+            QueueServerReq("ACMSG_ATC_SUMMARY", nil, cd)
         else
             AP.SendPrimeMessage("ACMSG_ATC_SUMMARY")
         end
         if force or not AP.serverZonesLive then
-            QueueServerReq("ACMSG_ATC_ZONES")
+            QueueServerReq("ACMSG_ATC_ZONES", nil, cd)
         end
         if force or ((not nativeAtlas) and not (AP.serverMilestones and AP.serverMilestones.loaded)) then
-            QueueServerReq("ACMSG_ATM_LIST")
+            QueueServerReq("ACMSG_ATM_LIST", nil, cd)
         end
         local atzNow = AP.serverAtz or {}
         local natAtz = rawget(_G, "AttuneAtz")
         local atzKnown = atzNow.loaded or (type(natAtz) == "table" and natAtz.loaded)
         if force or ((not nativeAtlas) and (not atzKnown) and (now - (atzNow.lastReqAt or 0)) >= 60) then
             atzNow.lastReqAt = now
-            QueueServerReq("ACMSG_ATZ_LIST")
+            QueueServerReq("ACMSG_ATZ_LIST", nil, cd)
         end
         if force or not AP.forgeMapLoaded then
-            QueueServerReq("ACMSG_FORGE_SYNC")
+            QueueServerReq("ACMSG_FORGE_SYNC", nil, cd)
         end
         if not _G.ATC_StatsLoaded or _G.ATC_StatsDirty then
-            QueueServerReq("ACMSG_ATTUNE_STATS_REQUEST")
+            QueueServerReq("ACMSG_ATTUNE_STATS_REQUEST", nil, cd)
         end
         if force then
             QueueServerReq("ACMSG_ATTUNE_SYNC")
