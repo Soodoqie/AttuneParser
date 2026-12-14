@@ -5644,6 +5644,115 @@ def run_suite_34_companions_morkel_xp(include_talorian=True):
         assert(TTP.IsKladboshaSummoned() == true, "34.9a: ASMSG_PRIMERET near[3]==1 must mark Kladbosha summoned!")
         assert(TTP.SummonKladboshaIfNeeded(true) == true and #callLog == 1,
             "34.9b: Summoned Kladbosha must trigger 0 CallCompanion calls!")
+
+        -- 34.10: Raid-mark diamond toggle (Settings checkbox + SetAutoMarkDiamond + /ttp mark off clears existing mark 3!)
+        local curMark = 3
+        local markHistory = {}
+        _G.UnitExists = function(u) return (u == "target" or u == "npc") end
+        _G.UnitIsPlayer = function() return false end
+        _G.UnitName = function(u)
+            if u == "player" then return "TestHero" end
+            if u == "target" or u == "npc" then return "Талориан" end
+            return nil
+        end
+        _G.UnitGUID = function(u)
+            if u == "target" or u == "npc" then return "0xF1300007A1200001" end
+            return "0x0000000000000001"
+        end
+        _G.GetRaidTargetIndex = function(u) return (u == "target" or u == "npc") and curMark or nil end
+        _G.SetRaidTarget = function(u, idx)
+            if u == "target" or u == "npc" then
+                curMark = idx
+                table.insert(markHistory, idx)
+            end
+        end
+        -- Disable diamond -> immediately clears mark 3 -> 0, and CheckAndMarkTalorian does NOT re-apply it
+        TTP:SetAutoMarkDiamond(false, true)
+        assert(TalorianTP_DB.autoMarkDiamond == false and curMark == 0,
+            "34.10a: SetAutoMarkDiamond(false) must immediately clear diamond mark 3 -> 0! curMark=" .. tostring(curMark))
+        _G.CheckAndMarkTalorian(false)
+        assert(curMark == 0, "34.10b: CheckAndMarkTalorian must NOT put diamond back when autoMarkDiamond == false!")
+        -- Re-enable via slash /ttp mark on -> marks with 3 again
+        SlashCmdList.TALORIANTP("mark on")
+        assert(TalorianTP_DB.autoMarkDiamond == true and curMark == 3,
+            "34.10c: /ttp mark on must re-enable and mark Talorian with 3!")
+        SlashCmdList.TALORIANTP("nomark")
+        assert(TalorianTP_DB.autoMarkDiamond == false and curMark == 0,
+            "34.10d: /ttp nomark must disable and clear mark!")
+        TTP:SetAutoMarkDiamond(true, true)
+
+        -- 34.11: Buffer mode auto-cast (ACMSG_TALORIAN "buff") + ModeBar quick AutoBuff button + Gossip bypass + fallbacks
+        local sentTal = {}
+        _G.SendServerMessage = function(p, m)
+            table.insert(sentTal, { p = p, m = m, ch = "SERVER" })
+        end
+        _G.SendAddonMessage = function(p, m, ch, tgt)
+            table.insert(sentTal, { p = p, m = m, ch = ch, tgt = tgt })
+        end
+        -- Sync server buff state: mask=7 (3 buffs selected), auto=1
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_TALORIAN_STATE", "7\t1", "WHISPER", "TestHero")
+        assert(TTP.serverCtrl and TTP.serverCtrl.tal.loaded and TTP.serverCtrl.tal.mask == 7 and TTP.serverCtrl.tal.auto == true,
+            "34.11a: ServerHub must track ASMSG_TALORIAN_STATE mask=7 auto=1!")
+
+        -- Choosing Buffer mode immediately sends ACMSG_TALORIAN "buff" (no manual gossip window required!)
+        sentTal = {}
+        fakeNow = 200.0
+        _G.IsShiftKeyDown = function() return false end
+        TalorianTP_SetMode("buffer")
+        local gotBuff = false
+        for _, s in ipairs(sentTal) do
+            if s.p == "ACMSG_TALORIAN" and s.m == "buff" then gotBuff = true end
+        end
+        assert(gotBuff, "34.11b: Selecting mode 'buffer' with bufferAutoCast=true must send ACMSG_TALORIAN 'buff'!")
+
+        -- Gossip in buffer mode with bufferAutoCast=true casts buffs & closes gossip instead of opening manual menu!
+        local gossipSelected = nil
+        local gossipClosed = 0
+        _G.GetGossipOptions = function() return "Телепорт", "gossip", "Баффер", "gossip", "Банк", "gossip" end
+        _G.SelectGossipOption = function(idx) gossipSelected = idx end
+        _G.CloseGossip = function() gossipClosed = gossipClosed + 1 end
+        sentTal = {}
+        fakeNow = 205.0
+        _G._FireEvent("GOSSIP_SHOW")
+        assert(gossipClosed == 1 and gossipSelected == nil,
+            "34.11c: Buffer GOSSIP_SHOW with bufferAutoCast=true must send 'buff' and CloseGossip() instead of opening picker!")
+        assert(#sentTal >= 1 and sentTal[1].p == "ACMSG_TALORIAN" and sentTal[1].m == "buff",
+            "34.11c2: Buffer GOSSIP_SHOW must send ACMSG_TALORIAN 'buff'!")
+
+        -- When player has 0 buffs selected (mask==0), fall back to opening the gossip buff menu so they can pick!
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_TALORIAN_STATE", "0\t1", "WHISPER", "TestHero")
+        gossipSelected = nil; gossipClosed = 0; sentTal = {}
+        fakeNow = 210.0
+        _G._FireEvent("GOSSIP_SHOW")
+        assert(gossipSelected == 2 and gossipClosed == 0,
+            "34.11d: With mask==0 (no buffs chosen), GOSSIP_SHOW must fall back to opening Buffer gossip menu!")
+
+        -- When bufferAutoCast==false, even with mask=7, GOSSIP_SHOW opens classic Buffer gossip menu!
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_TALORIAN_STATE", "7\t1", "WHISPER", "TestHero")
+        TTP:SetBufferAutoCast(false, true)
+        gossipSelected = nil; gossipClosed = 0; sentTal = {}
+        fakeNow = 215.0
+        _G._FireEvent("GOSSIP_SHOW")
+        assert(gossipSelected == 2 and gossipClosed == 0,
+            "34.11e: With bufferAutoCast==false, GOSSIP_SHOW must open classic Buffer menu!")
+        TTP:SetBufferAutoCast(true, true)
+
+        -- ModeBar dedicated quick AutoBuff button: LeftClick casts buffs without changing teleport mode; RightClick toggles server auto!
+        TTP:OpenUI(1)
+        TalorianTP_DB.mode = "teleport"
+        local ab = _G.TalorianQuickAutoBuffBtn
+        assert(ab and ab._scripts and ab._scripts.OnClick, "34.11f: TalorianQuickAutoBuffBtn must exist in ModeBar!")
+        sentTal = {}
+        fakeNow = 220.0
+        ab._scripts.OnClick(ab, "LeftButton")
+        assert(TalorianTP_DB.mode == "teleport", "34.11g: Quick AutoBuff LeftClick must NOT switch away from teleport mode!")
+        assert(#sentTal >= 1 and sentTal[1].p == "ACMSG_TALORIAN" and sentTal[1].m == "buff",
+            "34.11g2: Quick AutoBuff LeftClick must send ACMSG_TALORIAN 'buff'!")
+        sentTal = {}
+        ab._scripts.OnClick(ab, "RightButton")
+        assert(#sentTal >= 1 and sentTal[1].p == "ACMSG_TALORIAN" and sentTal[1].m == "auto:0",
+            "34.11h: Quick AutoBuff RightClick must toggle server auto-buff (auto:0)!")
+        TTP:CloseUI()
         ''')
 
     print("SUITE 34 COMPANION ANTI-SPAM, MORKEL COST & XP: PASSED (include_talorian=" + str(include_talorian) + ")")
