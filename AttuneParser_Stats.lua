@@ -1,6 +1,8 @@
 -- AttuneParser_Stats.lua - Калькулятор характеристик, корзин перемножения WoW Prime и прогноз статов в бою
 local AP = rawget(_G, "AttuneParser")
 if not AP then return end
+local AfterOnce = AP.AfterOnce or AP.After
+local calcFrame
 
 local math_floor, math_max, math_min = math.floor, math.max, math.min
 local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
@@ -54,17 +56,8 @@ local slotSocketsState = {
     rawMap = "",
     meta = { has = false, r = 0, y = 0, b = 0, met = false },
     rawMeta = "",
-    lastSyncAt = 0,
 }
 STATS.slotSockets = slotSocketsState
-
-local CYR_LOW = {
-    ["А"]="а",["Б"]="б",["В"]="в",["Г"]="г",["Д"]="д",["Е"]="е",["Ё"]="ё",
-    ["Ж"]="ж",["З"]="з",["И"]="и",["Й"]="й",["К"]="к",["Л"]="л",["М"]="м",
-    ["Н"]="н",["О"]="о",["П"]="п",["Р"]="р",["С"]="с",["Т"]="т",["У"]="у",
-    ["Ф"]="ф",["Х"]="х",["Ц"]="ц",["Ч"]="ч",["Ш"]="ш",["Щ"]="щ",["Ъ"]="ъ",
-    ["Ы"]="ы",["Ь"]="ь",["Э"]="э",["Ю"]="ю",["Я"]="я",
-}
 
 local function EnsureStatsScanTip()
     if not scanTip and type(CreateFrame) == "function" then
@@ -76,20 +69,8 @@ local function EnsureStatsScanTip()
     return scanTip
 end
 
--- Lowercases Latin + Cyrillic UTF-8 while PRESERVING decimals (3,44%), commas, colons, parentheses & quotes
-local function NormLow(s)
-    if type(s) ~= "string" then return "" end
-    s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "")
-    s = s:gsub("[%z\1-\127\194-\244][\128-\191]*", function(ch)
-        if #ch == 1 then
-            local b = ch:byte(1)
-            if b and b >= 65 and b <= 90 then return string.char(b + 32) end
-            return ch
-        end
-        return CYR_LOW[ch] or ch
-    end)
-    return s
-end
+-- Keep punctuation, decimal separators and ё when parsing stat lines.
+local NormLow = AP.LowerText
 
 local function IsLineGreen(r, g, b, hasColor)
     if not hasColor then return nil end
@@ -1247,6 +1228,7 @@ end
 local function HandleSlotSocketMsg(prefix, message)
     if prefix == "ASMSG_SSOCK_MAP" then
         ParseSlotSocketsMap(message)
+        if AP._observeSync then AP._observeSync("ACMSG_SSOCK_SYNC", GetTime()) end
     elseif prefix == "ASMSG_SSOCK_META" then
         ParseSlotSocketsMeta(message)
     else
@@ -1254,9 +1236,9 @@ local function HandleSlotSocketMsg(prefix, message)
     end
     scanCache.slotSocketSig = nil
     scanCache.gearSig = nil
-    if type(STATS.Refresh) == "function" then
-        if type(AP.After) == "function" then
-            AP.After(0.12, STATS.Refresh, "ap_stats_calc_ref")
+    if calcFrame and calcFrame:IsShown() and type(STATS.Refresh) == "function" then
+        if AfterOnce then
+            AfterOnce(0.12, STATS.Refresh, "ap_stats_calc_ref")
         else
             STATS.Refresh()
         end
@@ -1267,18 +1249,8 @@ STATS.OnSlotSocketMsg = HandleSlotSocketMsg
 
 local function RequestSlotSocketsSync(force)
     if not force and slotSocketsState.loaded then return false end
-    local now = (type(GetTime) == "function" and GetTime()) or 0
-    if (now - (slotSocketsState.lastSyncAt or 0)) < 6.0 then return false end
-    slotSocketsState.lastSyncAt = now
-    if type(AP.QueueServerRequest) == "function" then
-        return AP:QueueServerRequest("ACMSG_SSOCK_SYNC", "")
-    elseif type(SendServerMessage) == "function" then
-        if type(GetTime) == "function" then AP._lastAddonWhispAt = GetTime() end
-        return pcall(SendServerMessage, "ACMSG_SSOCK_SYNC", "")
-    elseif type(AP.SendServerWhisp) == "function" then
-        return AP.SendServerWhisp("ACMSG_SSOCK_SYNC", "")
-    end
-    return false
+    -- The core starts the shared cooldown only after successful dispatch.
+    return AP:QueueServerRequest("ACMSG_SSOCK_SYNC", "")
 end
 STATS.RequestSlotSocketsSync = RequestSlotSocketsSync
 
@@ -1789,7 +1761,7 @@ local function CollectActiveBuffs()
     }
     if type(UnitBuff) ~= "function" then return res end
     for i = 1, 40 do
-        local bName, _, bIcon, bCount, _, _, _, _, _, _, bSpellId = UnitBuff("player", i)
+        local bName, _, _, bCount, _, _, _, _, _, _, bSpellId = UnitBuff("player", i)
         if not bName then break end
         bSpellId = tonumber(bSpellId) or 0
         local low = NormLow(bName)
@@ -2238,7 +2210,6 @@ STATS.SummarizeModBucket = SummarizeModBucket
 do
     local PS = AP.Skin
     if not PS then return end
-    local calcFrame
     local simState = {
         tab = "summary",
         diff = nil,
@@ -3275,7 +3246,7 @@ do
             scanCache.talentSig = nil
         end
         if calcFrame and calcFrame:IsShown() then
-            AP.After(0.18, RefreshStatsWindow, "ap_stats_calc_ref")
+            AfterOnce(0.18, RefreshStatsWindow, "ap_stats_calc_ref")
         end
     end)
 

@@ -55,11 +55,13 @@ local ERA_LABELS = {
     All = "Все",
     WotLK = "WotLK",
     TBC = "TBC",
+    MoP = "MoP",
     Classic = "Classic",
 }
 local ERA_EXP = {
     WotLK = 3,
     TBC = 2,
+    MoP = 4,
     Classic = 1,
 }
 
@@ -243,7 +245,7 @@ end
 
 local function FormatZoneSubline(z, diffF)
     local kindTxt = z.isRaid and "|cffff8000Рейд|r" or "|cff38bdf8Данж|r"
-    local eraTxt = (z.exp == 3 and "WotLK") or (z.exp == 2 and "TBC") or (z.exp == 1 and "Classic") or ""
+    local eraTxt = (z.exp == 4 and "MoP") or (z.exp == 3 and "WotLK") or (z.exp == 2 and "TBC") or (z.exp == 1 and "Classic") or ""
     local prefix = (eraTxt ~= "") and (kindTxt .. " |cff64748b- " .. eraTxt .. "|r") or kindTxt
     if diffF and diffF > 0 then
         local maxD = z.maxDiffs or 4
@@ -567,7 +569,7 @@ function TopTab.ShowRowTooltip(self)
     if d.kind == "zone" then
         local z = d.zone
         local zCol = z.isRaid and "|cffff8000" or "|cff38bdf8"
-        local eraTxt = (z.exp == 3 and "WotLK") or (z.exp == 2 and "TBC") or (z.exp == 1 and "Classic") or ""
+        local eraTxt = (z.exp == 4 and "MoP") or (z.exp == 3 and "WotLK") or (z.exp == 2 and "TBC") or (z.exp == 1 and "Classic") or ""
         local pct = (z.totalPool and z.totalPool > 0) and math.floor(((z.completedCount or 0) / z.totalPool) * 100 + 0.5) or 0
         GameTooltip:SetText(zCol .. (z.zoneName or "?") .. "|r")
         local metaLeft = (z.isRaid and "Рейд" or "Подземелье")
@@ -575,12 +577,24 @@ function TopTab.ShowRowTooltip(self)
             .. string.format("  |cffe2e8f0%d%%|r |cff94a3b8(%d/%d)|r", pct, z.completedCount or 0, z.totalPool or 0)
         local cdRight = z.isLocked and "|cfff87171Есть КД|r" or "|cff4ade80Свободно (без КД)|r"
         GameTooltip:AddDoubleLine(metaLeft, cdRight, 0.78, 0.83, 0.90, 1, 1, 1)
+        local meta = AP.Data.Zones[z.zoneId]
+        if meta and meta.mapId and AP.GetAttuneInstanceXP then
+            local base = AP:GetAttuneInstanceXP(1, meta.mapId)
+            if base.mobMult then
+                GameTooltip:AddLine("Базовый опыт поглощения за убийства на карте x" .. AP.FormatMult(base.mobMult), 0.4, 1, 0.6)
+            end
+            if meta.gate then GameTooltip:AddLine("Вход через NPC " .. meta.gate .. " (80 ур., 64 бита)", 1, 0.8, 0.3) end
+        end
 
         GameTooltip:AddLine(" ")
         GameTooltip:AddDoubleLine("Новых вещей", string.format("|cff4ade80%d|r  |cff94a3b8(сразу +%d, макс +%d стат)|r",
             z.newCount or 0, z.newImmediateStats or 0, z.newMaxStats or 0), 0.78, 0.82, 0.88, 1, 1, 1)
         GameTooltip:AddDoubleLine("До Титана 90%", string.format("|cfffbbf24%d ковка|r  |cff94a3b8(ост. +%d стат)|r",
             z.forgeCount or 0, z.forgeRemainStats or 0), 0.78, 0.82, 0.88, 1, 1, 1)
+        local rand = (z.randomSuffixNew or 0) + (z.randomSuffixForge or 0)
+        if rand > 0 then
+            GameTooltip:AddLine("Включено вещей с меткой - " .. rand .. ". Случайные статы в сумму не входят.", 0.78, 0.82, 0.88)
+        end
 
         local fb = z.forgeByTier or {}
         if (fb[0] or 0) + (fb[1] or 0) + (fb[2] or 0) > 0 then
@@ -738,8 +752,7 @@ function TopTab.BuildFilterBar(box)
     local syncBtn = PS.MakeBtn(filterBar, 82, 22, "Обновить", "green")
     syncBtn:SetPoint("RIGHT", resetBtn, "LEFT", -5, 0)
     syncBtn:SetScript("OnClick", function()
-        AP:RequestServerSync(true)
-        if type(RequestRaidInfo) == "function" then pcall(RequestRaidInfo) end
+        AP:RequestServerSync(true, { tab = "top" })
         AP.After(0.5, function() box.RefreshData() end, "ap_ui_sync")
     end)
 
@@ -798,7 +811,8 @@ function TopTab.BuildFilterBar(box)
             return
         end
         local c = AP:GetSetting("eraFilter")
-        local nxt = (c == "All" and "WotLK") or (c == "WotLK" and "TBC") or (c == "TBC" and "Classic") or "All"
+        local nxt = (c == "All" and "WotLK") or (c == "WotLK" and "TBC") or (c == "TBC" and "Classic")
+            or (c == "Classic" and AP.isHardmode and "MoP") or "All"
         AP:SetSetting("eraFilter", nxt)
         box.RefreshData()
     end)
@@ -1338,6 +1352,372 @@ local function BuildTopTab(parent)
     return box
 end
 
+local function SetupXPHelp(card)
+    local function percent(value)
+        return "+" .. AP.FormatMult(value):gsub("%.", ",") .. "%"
+    end
+
+    local function itemsPage(eq, px, bonuses)
+        local rows = { { "Задание", "Без бонусов", "Каждой вещи" } }
+        for _, quest in ipairs(AP.XPQuests) do
+            rows[#rows + 1] = { quest.name, quest.base, eq.guildKnown and eq[quest.field] or "-" }
+        end
+        local intro = "|cff4ade80Опыт каждой вещи за одно задание|r\n" .. bonuses
+        local body = {
+            "|cffffd200Наденьте вещи до сдачи задания|r",
+            "Опыт получит каждая подходящая вещь. Награда не делится. Если до конца осталось 20 опыта, вещь получит 20. В сумке опыт не идёт.",
+            "",
+            "|cffffd200Какая строка подходит|r",
+            "У задания для подземелья или рейда всегда своя награда. Для остальных смотрите, сколько игроков рекомендуют. От двух человек награда групповая, даже если вы справились один.",
+            "В одиночном задании нужно убить врага, собрать вещи или использовать объект? Награда обычная. Без таких целей смотрите первую строку.",
+            "",
+            "|cffffd200Как увеличить награду|r",
+            "Сначала игра добавляет бонус гильдии (5%, 10% или 25%), затем «Чутьё эссенций» (от 1% до 6%). После каждого шага опыт округляется.",
+            "Дар Субботы и эликсир поглощения по отдельности удваивают опыт, вместе утраивают.",
+            "",
+            "|cffffd200Когда за убийства дают опыт|r",
+            "Вещи с требованием 80-го уровня и выше растут от убийств только в подземельях и рейдах. Враг может быть максимум на 10 уровней ниже, чем требует вещь. Стартовый комплект растёт и в открытом мире.",
+        }
+        return intro, { 224, 112, 126 }, rows, table.concat(body, "\n")
+    end
+
+    local function paragonPage(eq, px, _, paragon)
+        if not AP.isHardmode then
+            return "|cff38bdf8Парагон за убийства|r\n" .. paragon, {}, {},
+                "Показаны известные бонусы персонажа. Пошаговый пример доступен на Hardmode."
+        end
+        local steps = AP.GetParagonMobExample(px)
+        local intro, rows = "|cff38bdf8Парагон за убийства|r\n" .. paragon, {}
+        if px.paragonMapXP == 0 then
+            intro = "|cffff9f43Опыт не начисляется. Смените зону, чтобы получать опыт Парагона.|r\n" .. paragon
+        elseif steps then
+            intro = "|cff38bdf8Пример для ваших бонусов|r\nЕсли за врага полагается 100 опыта Парагона, вы получите |cff4ade80" .. steps[5] .. "|r."
+            local source = px.paragonX2Source or "Нет"
+            local difficulty = px.instanceRank and ("Титан " .. px.instanceRank.step) or px.paragonDlvlName
+            local vow = px.paragonVowPct == 20 and "500 и 1000" or "500"
+            rows = {
+                { "Что учла игра", "Ваш бонус", "Стало опыта" },
+                { "Удвоение", source, steps[1] },
+                { "Сложность", difficulty and (difficulty .. " " .. percent(px.paragonDlvlBonus)) or "Без бонуса", steps[2] },
+                { "Опыт Парагона", percent(px.paragonPerkPct), steps[3] },
+                { "Место боя", px.paragonMapXP .. "% награды", steps[4] },
+                { "Вехи", px.paragonVowPct > 0 and (vow .. " " .. percent(px.paragonVowPct)) or "Нет", steps[5] },
+            }
+        elseif px.paragonDlvl == 4 and not px.instanceRank then
+            intro = intro .. "\nЖдём данные о ступени «Титана»."
+        end
+        local body = {
+            "|cffffd200Когда стоит пить эликсир|r",
+            "Эликсир двойного опыта сработает для Парагона, только если опыт ещё не удвоен. Проверьте Дар Воскресенья, «Праздник опыта» и «Благословение новичка».",
+            px.paragonX2Wasted and "|cffff9f43Сейчас активно несколько удвоений. Действует только одно.|r"
+                or "Благословение новичка действует с 1-го по 100-й уровень Парагона.",
+            "",
+            "|cffffd200Как получить больше|r",
+            "Вложите очки в «Опыт Парагона» и подтвердите выбор. Каждое даёт 0,5% опыта. За 50 очков вы получите 25%.",
+            "На 500-м уровне награда вырастет на 10%. На 1000-м общий бонус за обе вехи составит 20%.",
+            "",
+            "|cffffd200Почему награды отличаются|r",
+            "У каждого врага своя награда. После каждого шага остаются только целые очки опыта. Сложность повышает награду за убийства.",
+            "Место боя влияет и на опыт за задания. В Наксрамасе вы получаете половину опыта Парагона. Жетоны дают ровно столько, сколько на них указано.",
+        }
+        return intro, { 150, 202, 110 }, rows, table.concat(body, "\n")
+    end
+
+    local function dungeonPage(eq, px)
+        if not AP.isHardmode then
+            return "Подземелья и рейды", {}, {}, "Таблица дополнительных сложностей доступна на Hardmode."
+        end
+        local rows = { { "Сложность", "Вещи", "Парагон", "Герой", "Лимит вещей" } }
+        for level, entry in ipairs(AP.XPDifficulties) do
+            local base = AP:GetAttuneInstanceXP(level)
+            local items = math.floor((base.difficulty - 1) * 100 + 0.5)
+            rows[#rows + 1] = { entry.name, percent(items), percent(entry.paragon), percent(entry.character), AP.FormatStatValue(base.cap) }
+        end
+        local intro = "|cffffb65cБонусы за убийства без ступеней «Титана»|r\nВ чате показан бонус героя. Лимит указан за минуту до личных бонусов."
+        local rank, level = px.instanceRank, px.paragonDlvl
+        if rank then
+            local limit = AP:GetAttuneInstanceXP(level, nil, nil, rank).cap
+            local bonus = px.paragonDifficultyKnown and ("Парагон со сложностью " .. percent(px.paragonDlvlBonus))
+                or "Ждём бонус Парагона за сложность"
+            intro = intro .. string.format("\n|cff4ade80Сейчас Титан %d.|r Вещам ещё %s. %s. Лимит %s.",
+                rank.step, percent((rank.absorb - 1) * 100), bonus, AP.FormatStatValue(limit))
+        elseif level == 4 then
+            intro = intro .. "\nСтупень пока неизвестна. Лимит указан без учёта ступени."
+        elseif px.paragonDlvlName then
+            intro = intro .. "\nСейчас у вас сложность «" .. px.paragonDlvlName .. "»."
+        end
+        local body = {
+            "|cffffd200Сколько опыта получает вещь за убийство|r",
+            "Обычное подземелье. За врага дают 6, за элиту 20, за босса 120.",
+            "Героическое подземелье. За врага дают 15, за элиту 45, за босса 280.",
+            "Рейд. За врага дают 35, за элиту 90, за босса 600. В Могу'шан дают вдвое больше.",
+            "",
+            "|cffffd200Почему награда падает или пропадает|r",
+            "Если с прошлого убийства с наградой на этой карте прошло меньше 15 минут, за следующее дадут половину опыта. Отсчёт начнётся заново.",
+            "Если до лимита осталось 30 опыта, игра засчитает до 30 и добавит ваши бонусы. После исчерпания лимита дождитесь новой минуты. Задания можно сдавать сразу.",
+            "",
+            "|cffffd200Что дают ступени и ключи|r",
+            "Каждая ступень «Титана» добавляет 780 к лимиту. На десятой он равен 13 000.",
+            "Запустите ключ. Пока он в сумке, бонуса нет. При запуске бонус карты со ступенью составит хотя бы 20%. С +2 по +21 каждый уровень ключа добавляет 2%, с +22 по 4%. Предел для ключа - тройная награда.",
+        }
+        return intro, { 132, 62, 79, 71, 118 }, rows, table.concat(body, "\n")
+    end
+
+    local function heroPage(eq, px)
+        local perk = px.guildExpKnown == false and "Бонус «Опытности» пока неизвестен."
+            or (px.guildExpPct > 0 and ("Сейчас «Опытность» " .. percent(px.guildExpPct) .. ".") or "Сейчас «Опытность» не даёт бонуса.")
+        if not AP.isHardmode then
+            return "Опыт героя", {}, {}, perk .. " Правила начисления опыта гильдии в этой справке проверены для Hardmode."
+        end
+        local intro = "|cffffd200Дар Воскресенья и эликсир двойного опыта|r\nПример для награды в 100 опыта без других бонусов."
+        local rows = {
+            { "Что действует", "Герой", "Гильдия", "Парагон" },
+            { "Ни дар, ни эликсир", 100, 100, 100 },
+            { "Только дар", 200, 200, 200 },
+            { "Только эликсир", 200, 200, 200 },
+            { "Дар и эликсир вместе", 300, 300, 200 },
+        }
+        local body = {
+            "|cffffd200Прокачка героя до 80-го уровня|r",
+            perk .. " Умение гильдии даёт 5%, 10%, 15% или 25% опыта. Работает лучший ранг. Парагон и вещи этот бонус не получают.",
+            "В подземельях и рейдах Запределья герой получает 40% опыта за убийства. Бонусы сложности смотрите на вкладке «Подземелья».",
+            "",
+            "|cffffd200Как помочь гильдии|r",
+            "За задание 70-го уровня гильдия получает 100 опыта. Каждый следующий уровень задания добавляет 10. За задание 80-го уровня дадут 200 опыта до бонусов.",
+            "За обычного врага от 75-го уровня дают 40, за элиту 80, за босса 200. Слабые враги не засчитываются. Например, у врага 80-го уровня должно быть хотя бы 7 520 здоровья.",
+            "Когда гильдия достигнет дневного лимита, до завтра она перестанет получать опыт.",
+            "",
+            "|cffffd200Какой эликсир выбрать для вещей|r",
+            "Эликсир поглощения. В субботу вместе с даром он утроит опыт вещей.",
+        }
+        return intro, { 190, 88, 92, 92 }, rows, table.concat(body, "\n")
+    end
+
+    local pages = {
+        { id = "items", title = "Вещи", width = 78, build = itemsPage },
+        { id = "paragon", title = "Парагон", width = 92, build = paragonPage },
+        { id = "dungeons", title = "Подземелья", width = 120, build = dungeonPage },
+        { id = "hero", title = "Герой и гильдия", width = 154, build = heroPage },
+    }
+    local hf
+    local leaveTag = "ap_xp_help_leave"
+    local function KeepOpen()
+        AP.Cancel(leaveTag)
+    end
+    local function Leave()
+        if not hf or hf.pinned or not hf:IsShown() then return end
+        AP.After(0.35, function()
+            if not hf.pinned then hf:Hide() end
+        end, leaveTag)
+    end
+    local function WatchMouse(frame)
+        frame:HookScript("OnEnter", KeepOpen)
+        frame:HookScript("OnLeave", Leave)
+    end
+
+    local function PlaceText(fs, text, left, top, width)
+        fs:ClearAllPoints()
+        fs:SetPoint("TOPLEFT", hf, "TOPLEFT", left, -top)
+        fs:SetWidth(width)
+        fs:SetText(text)
+        return fs.GetStringHeight and math.ceil(fs:GetStringHeight()) or 15
+    end
+
+    local function RenderPage()
+        local intro, widths, rows, body = hf.page.build(hf.eq, hf.px, hf.attune, hf.paragon)
+        local top = 78
+        top = top + PlaceText(hf.intro, intro, 12, top, 462) + 9
+        -- Only allocate cells actually used. Other pages reuse them, including the header.
+        for i = 1, math.max(#rows, #hf.rows) do
+            local data = rows[i]
+            local row = hf.rows[i]
+            if not row then
+                row = {}
+                row.band = hf:CreateTexture(nil, "BACKGROUND")
+                row.band:SetTexture("Interface\\Buttons\\WHITE8X8")
+                if i == 1 then row.band:SetVertexColor(0.85, 0.64, 0.19, 0.19)
+                else row.band:SetVertexColor(0.62, 0.72, 0.85, i % 2 == 0 and 0.09 or 0.03) end
+                hf.rows[i] = row
+            end
+            local x, height = 12, 14
+            for j = 1, math.max(data and #data or 0, #row) do
+                local cell = row[j]
+                if data and data[j] then
+                    if not cell then
+                        cell = PS.MakeText(hf, i == 1 and "B" or "R", 11.5)
+                        cell:SetJustifyH(j == 1 and "LEFT" or "CENTER")
+                        row[j] = cell
+                    end
+                    local color = i == 1 and "|cffffd200" or (j == #data and "|cff4ade80" or "|cffffffff")
+                    cell:Show()
+                    height = math.max(height, PlaceText(cell, color .. data[j] .. "|r", x + 5, top + 3, widths[j] - 10))
+                    x = x + widths[j]
+                else
+                    cell:Hide()
+                end
+            end
+            if data then
+                row.band:ClearAllPoints()
+                row.band:SetPoint("TOPLEFT", hf, "TOPLEFT", 12, -top)
+                row.band:SetSize(462, height + 6)
+                row.band:Show()
+                top = top + height + 6
+            else
+                row.band:Hide()
+            end
+        end
+        top = top + 11
+        local height = PlaceText(hf.body, body, 12, top, 462)
+        if hf.body.GetStringHeight then hf:SetHeight(top + height + 40) end
+        local foot = hf.pinned and "Окно закреплено. Перетащите его за заголовок. Чтобы закрыть, нажмите крестик."
+            or "Выберите вкладку или нажмите «Как идёт опыт?», чтобы закрепить окно."
+        hf.foot:SetText("|cff94a3b8" .. foot .. "|r")
+    end
+
+    local function UpdateXPHelp(eq, px, attune, paragon)
+        hf.eq, hf.px, hf.attune, hf.paragon = eq, px, attune, paragon
+        RenderPage()
+    end
+
+    local function SelectPage(page)
+        hf.page = page
+        for id, button in pairs(hf.tabs) do
+            local active = id == page.id
+            PS.PaintBtn(button, active and "gold" or "dark")
+            if active then button.label:SetTextColor(1, 0.84, 0.18)
+            else button.label:SetTextColor(0.9, 0.92, 0.96) end
+        end
+    end
+
+    local xpHelpBtn = PS.MakeBtn(card, 118, 18, "Как идёт опыт?", "dark")
+    PS.AttachBtnIcon(xpHelpBtn, "ii_faq", "Interface\\Icons\\INV_Misc_QuestionMark", 12)
+    xpHelpBtn:SetPoint("TOPRIGHT", card, "TOPRIGHT", -8, -7)
+    local function EnsureXPHelpFrame()
+        if hf then return end
+        hf = CreateFrame("Frame", "AP_XPHelpFrame", UIParent)
+        hf:SetSize(486, 536)
+        hf:SetFrameStrata("DIALOG")
+        hf:SetToplevel(true)
+        hf:SetClampedToScreen(true)
+        hf:EnableMouse(true)
+        hf:SetMovable(true)
+        hf:RegisterForDrag("LeftButton")
+        hf:SetScript("OnDragStart", function(self) self:StartMoving() end)
+        hf:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+        PS.ApplyWindow(hf, 38)
+        hf:Hide()
+        if type(UISpecialFrames) == "table" then
+            table.insert(UISpecialFrames, "AP_XPHelpFrame")
+        end
+
+        hf.title = PS.MakeText(hf, "H", 14.5, "GameFontNormal")
+        hf.title:SetPoint("TOPLEFT", hf, "TOPLEFT", 16, -12)
+        hf.title:SetText("|cffffd200Как получать больше опыта|r")
+
+        local closeBtn = CreateFrame("Button", nil, hf)
+        closeBtn:SetSize(20, 20)
+        closeBtn:SetPoint("TOPRIGHT", hf, "TOPRIGHT", -6, -5)
+        PS.StyleClose(closeBtn, 20)
+        closeBtn:SetScript("OnClick", function()
+            hf.pinned = false
+            hf:Hide()
+        end)
+        hf.closeBtn = closeBtn
+
+        hf.tabs, hf.rows = {}, {}
+        WatchMouse(hf)
+        WatchMouse(closeBtn)
+        local x = 12
+        for _, page in ipairs(pages) do
+            local tab = PS.MakeBtn(hf, page.width, 24, page.title, "dark")
+            tab:SetPoint("TOPLEFT", hf, "TOPLEFT", x, -43)
+            x = x + page.width + 6
+            hf.tabs[page.id] = tab
+            WatchMouse(tab)
+            tab:SetScript("OnClick", function()
+                KeepOpen()
+                hf.pinned = true
+                SelectPage(page)
+                RenderPage()
+            end)
+        end
+        SelectPage(pages[1])
+        hf.intro = PS.MakeText(hf, "R", 12)
+        hf.intro:SetJustifyH("LEFT")
+        if hf.intro.SetSpacing then hf.intro:SetSpacing(2) end
+        hf.body = PS.MakeText(hf, "R", 11.5)
+        hf.body:SetJustifyH("LEFT")
+        hf.body:SetJustifyV("TOP")
+        if hf.body.SetSpacing then hf.body:SetSpacing(1) end
+
+        hf.foot = PS.MakeText(hf, "R", 11)
+        hf.foot:SetPoint("BOTTOMLEFT", hf, "BOTTOMLEFT", 12, 8)
+        hf.foot:SetPoint("BOTTOMRIGHT", hf, "BOTTOMRIGHT", -12, 8)
+        hf.foot:SetJustifyH("LEFT")
+
+        local function HideXPHelpOnParentClose()
+            hf:Hide()
+        end
+        if AttuneParserFrame and AttuneParserFrame.HookScript then
+            AttuneParserFrame:HookScript("OnHide", HideXPHelpOnParentClose)
+        end
+        if card and card.HookScript then
+            card:HookScript("OnHide", HideXPHelpOnParentClose)
+        end
+        hf:SetScript("OnHide", function(self)
+            KeepOpen()
+            self.pinned = false
+            self.eq, self.px, self.attune, self.paragon = nil, nil, nil, nil
+        end)
+    end
+
+    local function ShowXPHelp(anchor, pinMode)
+        EnsureXPHelpFrame()
+        KeepOpen()
+        if not pinMode and hf:IsShown() then return end
+        if pinMode then
+            if hf:IsShown() and hf.pinned then
+                hf.pinned = false
+                hf:Hide()
+                return
+            end
+            hf.pinned = true
+        end
+        local eq = AP:GetAttuneXPBonuses()
+        local px = AP:GetParagonXPBreakdown(eq)
+        UpdateXPHelp(eq, px, AP.FormatXPBonuses(eq, px))
+        if not hf:IsShown() then
+            hf:ClearAllPoints()
+            local mainFr = AttuneParserFrame
+            local scrRight = (UIParent and UIParent.GetRight and UIParent:GetRight()) or 1024
+            local mainRight = (mainFr and mainFr.GetRight and mainFr:GetRight()) or 800
+            local mainLeft = (mainFr and mainFr.GetLeft and mainFr:GetLeft()) or 0
+            if mainFr and (scrRight - mainRight) >= 496 then
+                hf:SetPoint("TOPLEFT", mainFr, "TOPRIGHT", 8, -28)
+            elseif mainFr and mainLeft >= 496 then
+                hf:SetPoint("TOPRIGHT", mainFr, "TOPLEFT", -8, -28)
+            elseif mainFr then
+                hf:SetPoint("TOPLEFT", mainFr, "TOPLEFT", 14, -34)
+            else
+                hf:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -8, 0)
+            end
+        end
+        hf:Show()
+        if type(hf.Raise) == "function" then pcall(hf.Raise, hf) end
+    end
+    xpHelpBtn:SetScript("OnEnter", function(self)
+        ShowXPHelp(self, false)
+    end)
+    xpHelpBtn:SetScript("OnLeave", Leave)
+    xpHelpBtn:SetScript("OnClick", function(self)
+        ShowXPHelp(self, true)
+    end)
+    card._xpHelpBtn = xpHelpBtn
+    return function(eq, px, attune, paragon)
+        if hf and hf:IsShown() then UpdateXPHelp(eq, px, attune, paragon) end
+    end
+end
+
 -- Вкладка 2: Обзор и Дары
 local function BuildSummaryTab(parent)
     local box = CreateFrame("Frame", nil, parent)
@@ -1450,173 +1830,7 @@ local function BuildSummaryTab(parent)
         end
     end
 
-    local xpHelpBtn = PS.MakeBtn(c2, 118, 18, "Как идет опыт?", "dark")
-    PS.AttachBtnIcon(xpHelpBtn, "ii_faq", "Interface\\Icons\\INV_Misc_QuestionMark", 12)
-    xpHelpBtn:SetPoint("TOPRIGHT", c2, "TOPRIGHT", -8, -7)
-    local function EnsureXPHelpFrame()
-        local hf = _G.AP_XPHelpFrame
-        if hf then return hf end
-        hf = CreateFrame("Frame", "AP_XPHelpFrame", UIParent)
-        hf:SetSize(486, 536)
-        hf:SetFrameStrata("DIALOG")
-        hf:SetToplevel(true)
-        hf:SetClampedToScreen(true)
-        hf:EnableMouse(true)
-        hf:SetMovable(true)
-        hf:RegisterForDrag("LeftButton")
-        hf:SetScript("OnDragStart", function(self) self:StartMoving() end)
-        hf:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
-        PS.ApplyWindow(hf, 38)
-        hf:Hide()
-        if type(UISpecialFrames) == "table" then
-            table.insert(UISpecialFrames, "AP_XPHelpFrame")
-        end
-
-        hf.title = PS.MakeText(hf, "H", 14.5, "GameFontNormal")
-        hf.title:SetPoint("TOPLEFT", hf, "TOPLEFT", 16, -12)
-        hf.title:SetText("|cffffd200Как складывается опыт на сервере (WoW Prime)|r")
-
-        local closeBtn = CreateFrame("Button", nil, hf)
-        closeBtn:SetSize(20, 20)
-        closeBtn:SetPoint("TOPRIGHT", hf, "TOPRIGHT", -6, -5)
-        PS.StyleClose(closeBtn, 20)
-        closeBtn:SetScript("OnClick", function()
-            hf.pinned = false
-            hf:Hide()
-        end)
-        hf.closeBtn = closeBtn
-
-        hf.body = PS.MakeText(hf, "R", 11.5)
-        hf.body:SetPoint("TOPLEFT", hf, "TOPLEFT", 12, -48)
-        hf.body:SetWidth(462)
-        hf.body:SetJustifyH("LEFT")
-        hf.body:SetJustifyV("TOP")
-        if hf.body.SetSpacing then hf.body:SetSpacing(2) end
-
-        hf.foot = PS.MakeText(hf, "R", 11)
-        hf.foot:SetPoint("BOTTOMLEFT", hf, "BOTTOMLEFT", 12, 8)
-        hf.foot:SetPoint("BOTTOMRIGHT", hf, "BOTTOMRIGHT", -12, 8)
-        hf.foot:SetJustifyH("LEFT")
-        hf.foot:SetText("|cff94a3b8ЛКМ по кнопке: закрепить/открепить окно | Перетаскивание: за шапку|r")
-
-        local function HideXPHelpOnParentClose()
-            hf.pinned = false
-            hf:Hide()
-        end
-        if AttuneParserFrame and AttuneParserFrame.HookScript then
-            AttuneParserFrame:HookScript("OnHide", HideXPHelpOnParentClose)
-        end
-        if c2 and c2.HookScript then
-            c2:HookScript("OnHide", HideXPHelpOnParentClose)
-        end
-        hf:SetScript("OnHide", function(self)
-            self.pinned = false
-        end)
-        return hf
-    end
-    local function BuildXPHelpText()
-        local px = (type(AP.GetParagonXPBreakdown) == "function") and AP:GetParagonXPBreakdown() or {}
-        local eq = (type(AP.GetEquippedAttuneProgress) == "function") and AP:GetEquippedAttuneProgress() or {}
-        local fmt = (type(AP.FormatMult) == "function") and AP.FormatMult or function(m) return tostring(m or 1) end
-        local lines = {}
-
-        local dlvlNote = "вне сложного данжа"
-        if (px.paragonDlvl or 0) > 0 then
-            dlvlNote = string.format("%s (чат +%d%%, Paragon dlvlBonus +%d%%)",
-                px.paragonDlvlName or ("#" .. tostring(px.paragonDlvl)),
-                px.paragonDlvlChatBonus or 0,
-                px.paragonDlvlBonus or 0)
-        end
-        local mapNote = ((px.paragonMapXP or 100) ~= 100) and string.format(", карта x%s", fmt((px.paragonMapXP or 100) / 100)) or ""
-        local gAttStr = (eq.guildKnown == false) and "?" or string.format("+%d%%", eq.guildPct or 0)
-        table.insert(lines, string.format(
-            "|cffffd200Сейчас на персонаже:|r  Поглощение: |cff40ff40x%s|r (Гильдия %s%s%s) | Paragon (мобы): |cff38bdf8x%s|r (%s%s%s)",
-            fmt(eq.xpMult or 1), gAttStr,
-            eq.isSaturday and ", Дар Сб +100%" or "",
-            eq.hasElixir and ", Эликс. погл. +100%" or "",
-            fmt(px.paragonMobMult or 1),
-            px.paragonX2Active and ("x2: " .. tostring(px.paragonX2Source or "бафф")) or "без x2",
-            (px.paragonPerkPts and px.paragonPerkPts > 0) and (", перк +" .. fmt(px.paragonPerkPct or 0) .. "%") or "",
-            mapNote
-        ))
-        table.insert(lines, "Активная сложность инста: |cffffffff" .. dlvlNote .. "|r")
-        if px.paragonX2Wasted then
-            table.insert(lines, "|cffff6060Внимание: активно несколько x2 (" .. table.concat(px.paragonX2Sources or {}, " + ") .. ") - лишний бафф не дает x4!|r")
-        end
-
-        table.insert(lines, "")
-        table.insert(lines, "|cff40ff401. Опыт вещей (Поглощение):|r")
-        table.insert(lines, "  Формула: (1 + Дар Субботы [+1] + Эликсир [+1]) x (1 + Гильдия +5/10/25%)")
-        table.insert(lines, "  * Дар Субботы (900206) и Эликсир поглощения (900210) складываются (до x3), затем умножаются на бонус гильдии = до |cff40ff40x3.75|r.")
-        table.insert(lines, "  * Базовый опыт: обычный квест 100, групповой 200, квест данжа 350, моб в мире = уровень/2 (40 для 80 ур.). Идет сразу всем надетым вещам (нужно 0.24 x ilvl^2).")
-        table.insert(lines, "  * Вещи для 80 ур. (кроме стартовых) не качаются на мобах в мире - ходите с ними по инстам и квестам.")
-        table.insert(lines, "  * |cffff6060НЕ влияют|r на поглощение: Эликсир двойного опыта, Дар Воскресенья, Праздник опыта, Благословение новичка, перк Paragon и сложность данжа.")
-
-        table.insert(lines, "")
-        table.insert(lines, "|cff38bdf82. Дополнительный уровень (Paragon):|r")
-        table.insert(lines, "  * Бонусы x2 |cffff6060НЕ складываются|r (работает только один x2): Эликсир двойного опыта (900211), Дар Воскресенья (900207), Праздник опыта (Сб), Благословение новичка (1040174, до 100 ур.).")
-        table.insert(lines, "  * За убийство существ множители перемножаются: (x2 или x1) x (1 + перк «Опыт Paragon» до +25%) x (1 + бонус сложности) x коэф. зоны (напр. Наксрамас x0.5).")
-        table.insert(lines, "  * На ExtraLevel-мирах у Луизы есть бафф «Опытный максималист» (+10% за каждые 200 ур., до 100 стаков).")
-
-        table.insert(lines, "")
-        table.insert(lines, "|cffff9f403. Дополнительная сложность инстов ([Сложность]):|r")
-        table.insert(lines, "  |cff1eff001 Необычная:|r ваш урон -20%, лечение -15%, |cff40ff40опыт +30%|r | враги: HP x1.48, удар 18%/36%, крит +20%/+24%")
-        table.insert(lines, "  |cffbb79e82 Эпическая:|r ваш урон -40%, укл/пар/бл -15, броня -15%, леч. -30%, |cff40ff40опыт +60%|r | враги: HP x2.18, удар 60%/120%, крит +33%/+40%")
-        table.insert(lines, "  |cffff80003 Легендарная:|r ваш урон -60%, укл/пар/бл -40, броня -45%, леч. -50%, |cff40ff40опыт +120%|r | враги: HP x2.96, удар 90%/180%, крит +42%/+50%")
-        table.insert(lines, "  |cff00ffcc4 Титаническая:|r ваш урон -75%, укл/пар/бл -75, броня -65%, леч. -80%, |cff40ff40опыт +200%|r | враги: HP x3.80, удар 118%/236%, крит +48%/+57.6%")
-        table.insert(lines, "  * Точный бонус Paragon для текущей сложности аддон получает напрямую с сервера.")
-
-        table.insert(lines, "")
-        table.insert(lines, "|cffffd2004. Обычный опыт (1-80) и гильдия:|r")
-        table.insert(lines, "  * «Опытность» (+5/10/15/25%) ускоряет прокачку 1-80 и удваивается Эликсиром двойного опыта (900211).")
-        table.insert(lines, "  * «Единство гильдии» (+5/10%) ускоряет только опыт гильдии (на 75+: +40/+80/+200 за моба/элиту/босса).")
-        return table.concat(lines, "\n")
-    end
-    local function ShowXPHelp(anchor, pinMode)
-        local hf = EnsureXPHelpFrame()
-        if pinMode then
-            if hf:IsShown() and hf.pinned then
-                hf.pinned = false
-                hf:Hide()
-                return
-            end
-            hf.pinned = true
-        end
-        hf.body:SetText(BuildXPHelpText())
-        if hf.body.GetStringHeight then
-            local h = math.max(360, math.min(650, (hf.body:GetStringHeight() or 460) + 82))
-            hf:SetHeight(h)
-        end
-        if pinMode or not hf:IsShown() then
-            hf:ClearAllPoints()
-            local mainFr = AttuneParserFrame
-            local scrRight = (UIParent and UIParent.GetRight and UIParent:GetRight()) or 1024
-            local mainRight = (mainFr and mainFr.GetRight and mainFr:GetRight()) or 800
-            local mainLeft = (mainFr and mainFr.GetLeft and mainFr:GetLeft()) or 0
-            if mainFr and (scrRight - mainRight) >= 496 then
-                hf:SetPoint("TOPLEFT", mainFr, "TOPRIGHT", 8, -28)
-            elseif mainFr and mainLeft >= 496 then
-                hf:SetPoint("TOPRIGHT", mainFr, "TOPLEFT", -8, -28)
-            elseif mainFr then
-                hf:SetPoint("TOPLEFT", mainFr, "TOPLEFT", 14, -34)
-            else
-                hf:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -8, 0)
-            end
-        end
-        hf:Show()
-        if type(hf.Raise) == "function" then pcall(hf.Raise, hf) end
-    end
-    xpHelpBtn:SetScript("OnEnter", function(self)
-        ShowXPHelp(self, false)
-    end)
-    xpHelpBtn:SetScript("OnLeave", function()
-        local hf = _G.AP_XPHelpFrame
-        if hf and not hf.pinned then hf:Hide() end
-    end)
-    xpHelpBtn:SetScript("OnClick", function(self)
-        ShowXPHelp(self, true)
-    end)
-    c2._xpHelpBtn = xpHelpBtn
+    local UpdateXPHelp = SetupXPHelp(c2)
     box._c2 = c2
     box._c3 = c3
 
@@ -1803,64 +2017,44 @@ local function BuildSummaryTab(parent)
 
         local g = AP:GetActiveDailyGift(false)
         local st = AP:GetForgeMaterialStock()
-        local eq = AP:GetEquippedAttuneProgress()
-        local px = (type(AP.GetParagonXPBreakdown) == "function") and AP:GetParagonXPBreakdown() or {
-            attuneMult = eq.xpMult or 1,
-            paragonMobMult = 1,
-            paragonX2Active = false,
-            paragonX2Sources = {},
-        }
-        local fmtMult = (type(AP.FormatMult) == "function") and AP.FormatMult or function(m) return tostring(m or 1) end
+        local eq = AP:GetEquippedAttuneProgress(g)
+        local px = AP:GetParagonXPBreakdown(eq)
         local craftFeeG = math.floor((st.bagumTitCostCopper or 0) / 10000)
         local rbNote = st.rbActive and string.format(" (Банк ресурсов: %d/%d)", st.rbUsed or 0, st.rbMax or 0) or ""
-        local guildStr = (eq.guildKnown == false) and "?" or string.format("+%d%%", eq.guildPct or 0)
-        local attParts = {}
-        if g.isSaturday then table.insert(attParts, "Дар Сб +100%") end
-        if g.hasElixir then table.insert(attParts, "Эликс. погл. +100%") end
-        table.insert(attParts, "Гильдия " .. guildStr)
-        local parParts = {}
-        if px.paragonX2Active then
-            table.insert(parParts, "|cff40ff40x2:|r " .. tostring(px.paragonX2Source or "бафф"))
-        else
-            table.insert(parParts, "без x2")
-        end
-        if px.paragonPerkPts and px.paragonPerkPts > 0 then
-            table.insert(parParts, string.format("перк +%s%%", fmtMult(px.paragonPerkPct or 0)))
-        end
-        if (px.paragonDlvlBonus or 0) > 0 then
-            table.insert(parParts, string.format("%s +%d%%", px.paragonDlvlName or "сложн.", px.paragonDlvlBonus))
-        end
-        if (px.paragonMapXP or 100) ~= 100 then
-            table.insert(parParts, string.format("карта x%s", fmtMult((px.paragonMapXP or 100) / 100)))
-        end
-        if (px.guildExpPct or 0) > 0 then
-            table.insert(parParts, string.format("оп. ги +%d%%", px.guildExpPct))
-        end
-        if px.paragonX2Wasted then
-            table.insert(parParts, "|cffff6060x2 не стак.|r")
-        end
+        local attune, paragon = AP.FormatXPBonuses(eq, px)
+        UpdateXPHelp(eq, px, attune, paragon)
         local wlNote = ""
         if eq.worldLocked80 then
             local wlN = tonumber(eq.worldLocked80Count) or 0
             wlNote = (wlN > 0)
-                and string.format(" | |cffff9f43%d вещ. 80 ур.: только кв./данжи|r", wlN)
-                or " | |cffff9f43вещи 80 ур.: только кв./данжи|r"
+                and string.format(" |cffff9f43Без опыта за убийства в мире (%d).|r", wlN)
+                or " |cffff9f43Есть вещи без опыта за убийства в мире.|r"
         end
-        local eqLine = ((eq.count or 0) > 0)
-            and (string.format("Прокачка надетых (%d шт.): ~%d обычн. кв. или %d в данже", eq.count or 0, eq.questsToFinishAllNormal or 0, eq.questsToFinishAllDungeon or 0) .. wlNote)
-            or "|cff94a3b8Надетые: все поглощены на 100% (в текущем тире ковки)|r"
-        c2.body:SetText(string.format(
-            "Бонус дня: %s\n%s\nОпыт поглощения: |cff4ade80x%s|r (%s)\nОпыт Paragon (мобы): |cff38bdf8x%s|r (%s)\nПыль (обмен %d:1 / %d:1)%s:\n  Мерц. |cffc084fc%d|r (+%d Пыл.) | Пыл. |cffff8000%d|r (+%d Астр.) | Астр. |cff38bdf8%d|r\n  На Титан: |cff4ade80%d|r (%d зол.) | Сундуки: %d | Лед: %d (+%d)\n%s",
-            g.active and ("|cffa855f7" .. (g.name or "Бонус") .. "|r (" .. (g.remText or "?") .. ")") or "|cff94a3b8нет|r",
-            (g.desc and g.desc ~= "") and ("|cffb0a080" .. g.desc .. "|r") or (g.active and "|cff94a3b8Наведите на бафф дня у миникарты для подробностей|r" or "|cff94a3b8Бафф дня пока не активен|r"),
-            fmtMult(eq.xpMult or 1), table.concat(attParts, ", "),
-            fmtMult(px.paragonMobMult or 1), table.concat(parParts, ", "),
+        local eqLine = "|cff94a3b8Нет данных для расчёта оставшихся заданий.|r"
+        if (eq.count or 0) > 0 then
+            eqLine = (eq.guildKnown and string.format("До поглощения при этих бонусах. Обычных заданий %d или в подземельях %d.",
+                eq.questsToFinishAllNormal, eq.questsToFinishAllDungeon) or "Ждём данные о бонусе гильдии.") .. wlNote
+        end
+        local reward = eq.guildKnown and ("За обычное задание до |cff4ade80" .. eq.normalXP .. "|r опыта каждой вещи") or "Поглощение"
+        local daily = g.active and ("|cffa855f7" .. (g.name or "Бонус") .. "|r (" .. (g.remText or "?") .. ")") or "|cff94a3b8нет|r"
+        local desc = (g.desc and g.desc ~= "") and ("\n|cffb0a080" .. g.desc .. "|r") or ""
+        local resources = string.format(
+            "Пыль (обмен %d:1 / %d:1)%s:\n  Мерц. |cffc084fc%d|r (+%d Пыл.) | Пыл. |cffff8000%d|r (+%d Астр.) | Астр. |cff38bdf8%d|r\n  На Титан: |cff4ade80%d|r (%d зол.) | Сундуки: %d | Лед: %d (+%d)\n%s",
             st.rate1 or 3, st.rate2 or 3, rbNote,
             st.dustEpic or 0, st.epicToLeg or 0, st.dustLeg or 0, st.legToTit or 0,
             st.dustTit or 0, st.totalTitPotential or 0, craftFeeG,
             st.titanBoxes or 0, st.frostEmblem or 0, st.frostFromLowerEmblems or 0,
             eqLine
-        ))
+        )
+        local dailyLine = "Бонус дня: " .. daily
+        c2.body:SetText(table.concat({ dailyLine .. desc, reward .. " (" .. attune .. ")",
+            "|cff38bdf8Парагон за убийства|r. " .. paragon, resources }, "\n"))
+        -- Full bonus lists are also available in the help window if the card is too short.
+        if c2.body.GetStringHeight and c2.body:GetStringHeight() > c2:GetHeight() - 65 then
+            local short = px.paragonMapXP == 0 and "В этой зоне Парагон за убийства не идёт."
+                or "Бонусы Парагона смотрите в окне «Как идёт опыт?»."
+            c2.body:SetText(table.concat({ dailyLine, eq.guildKnown and reward or "Поглощение. Ждём бонус гильдии.", short, resources }, "\n"))
+        end
         if st.bagumOpen and st.bagumDustEnabled and ((st.legDirectToTit or 0) > 0 or (st.epicToLeg or 0) > 0 or (st.triToFrost or 0) > 0) then
             if (st.legDirectToTit or 0) > 0 then
                 bagumBtn.label:SetText("Обмен: +1 Астральная")
@@ -3592,14 +3786,7 @@ do
             end
         end
 
-        local rank = { new = 1, forge = 2, done = 3 }
-        table.sort(items, function(a, b)
-            local ra, rb = rank[a.cat] or 9, rank[b.cat] or 9
-            if ra ~= rb then return ra < rb end
-            if a.remainStats ~= b.remainStats then return a.remainStats > b.remainStats end
-            if a.ilvl ~= b.ilvl then return a.ilvl > b.ilvl end
-            return (a.name or "") < (b.name or "")
-        end)
+        table.sort(items, AP.CompareZoneItems)
         return items, za
     end
 
@@ -4236,16 +4423,7 @@ do
     function AP:OpenInstanceItems(zoneIdOrName, optsOrName, maybeOpts)
         local opts = (type(optsOrName) == "table") and optsOrName or maybeOpts or {}
         local hintName = (type(optsOrName) == "string") and optsOrName or opts.zoneName
-        local zid, zName = nil, nil
-        if type(zoneIdOrName) == "number" then
-            zid = (AP.Data and AP.Data.TopMap and AP.Data.TopMap[zoneIdOrName]) or zoneIdOrName
-            local zm = AP.Data and AP.Data.Zones and AP.Data.Zones[zid]
-            zName = (zm and zm.name) or hintName
-        elseif type(zoneIdOrName) == "string" and zoneIdOrName ~= "" then
-            zid = AP:FindZoneByName(zoneIdOrName)
-            local zm = zid and AP.Data and AP.Data.Zones and AP.Data.Zones[zid]
-            zName = (zm and zm.name) or zoneIdOrName
-        end
+        local zid, zName = self:ResolveZoneReference(zoneIdOrName, hintName)
 
         if zid and zid > 0 and type(AP.IsZoneInstance) == "function" and not AP:IsZoneInstance(zid) then
             AP.Print(tostring(zName or zid) .. " - открытая локация (вещи по инстам недоступны).")
@@ -4363,12 +4541,13 @@ local function CreateMainWindow()
     f.claimBtn:SetScript("OnClick", function(_, mouseBtn)
         local ms = AP:GetMilestonesSummary()
         if mouseBtn == "RightButton" then
+            local queued
             if type(AP.RequestMilestonesSync) == "function" then
-                AP:RequestMilestonesSync(true)
+                queued = AP:RequestMilestonesSync(true)
             else
-                AP:RequestServerSync(true)
+                queued = AP:RequestServerSync(true)
             end
-            AP.Print("Запрошено обновление вех и наград разделов с сервера.")
+            if queued then AP.Print("Обновление вех и наград добавлено в очередь.") end
             AP.After(0.5, function()
                 AP:RefreshUI()
                 if AP._RefreshMilestonesFrame then AP._RefreshMilestonesFrame() end
@@ -4838,9 +5017,10 @@ function AP:OpenUI(tabKey)
     f:Show()
     RaiseFrameFront(f)
     local actTab = f.activeTab or "top"
+    local afterRead = AP.AfterServerRead or AP.After
     if not wasShown and (not AP.serverZonesLive or not AP.serverSummaryLive) and type(AP.RequestServerSync) == "function" then
         if type(AP.After) == "function" then
-            AP.After(0.55, function()
+            afterRead(0.55, function()
                 if f:IsShown() and (not AP.serverZonesLive or not AP.serverSummaryLive) then
                     AP:RequestServerSync(false, { uiOpen = true, tab = f.activeTab })
                 end
@@ -4848,31 +5028,46 @@ function AP:OpenUI(tabKey)
         else
             AP:RequestServerSync(false, { uiOpen = true, tab = actTab })
         end
-    elseif actTab == "bags" or actTab == "server" then
+    end
+    -- The general Atlas refresh may be on cooldown when a different tab reopens.
+    if actTab == "bags" or actTab == "server" then
         -- Tab-scoped lazy sync for WhereItems / WorldBosses ONLY when the player actually visits those tabs
         local ss = AP.serverSync
         if ss and type(AP.After) == "function" then
             if not (ss.wh and ss.wh.loaded) and type(AP.RequestWhereItemsSync) == "function" then
-                AP.After(0.45, function()
-                    if f:IsShown() and not AP.IsInCombat() and not (ss.wh and ss.wh.loaded) then
+                afterRead(0.45, function()
+                    if f:IsShown() and (f.activeTab == "bags" or f.activeTab == "server")
+                        and not (ss.wh and ss.wh.loaded) then
                         AP:RequestWhereItemsSync(false)
                     end
-                end, "ap_sync_wh")
+                end, "ap_tab_wh")
             end
-            if actTab == "server" and not (ss.wb and ss.wb.loaded) and type(AP.RequestWorldBossCD) == "function" then
-                AP.After(0.95, function()
-                    if f:IsShown() and not AP.IsInCombat() and not (ss.wb and ss.wb.loaded) then
+            if actTab == "server" and type(AP.RequestWorldBossCD) == "function" then
+                afterRead(0.95, function()
+                    if f:IsShown() and f.activeTab == "server" then
                         AP:RequestWorldBossCD(false)
                     end
-                end, "ap_sync_wb")
+                end, "ap_tab_wb")
             end
         end
     elseif actTab == "summary" and type(AP.RequestMilestonesSync) == "function" then
-        local nat = (_G.AttuneAtlasRealmOK == true) or (type(_G.AttuneAtz) == "table")
-        if (not nat) and not (AP.serverMilestones and AP.serverMilestones.loaded) and type(AP.After) == "function" then
-            AP.After(0.55, function()
-                if f:IsShown() and not AP.IsInCombat() then
+        if type(AP.After) == "function" then
+            local function requestMissing()
+                if f:IsShown() and f.activeTab == "summary" then
                     AP:RequestMilestonesSync(false)
+                end
+            end
+            afterRead(0.55, function()
+                if not f:IsShown() or f.activeTab ~= "summary" then return end
+                local atz = _G.AttuneAtz
+                local native = _G.AttuneAtlasRealmOK == true or type(atz) == "table"
+                if native and not ((type(atz) == "table" and atz.loaded)
+                    or AP.serverAtz.loaded or AP.serverMilestones.loaded) then
+                    -- Native Atlas schedules its first reward reads at login + 15s.
+                    -- Give it priority and run one fallback if this tab stays open.
+                    afterRead(16, requestMissing, "ap_ui_ms_sync_fallback")
+                else
+                    requestMissing()
                 end
             end, "ap_ui_ms_sync")
         end
@@ -5569,6 +5764,17 @@ do
     AP._RefreshMilestonesFrame = RefreshMilestonesFrame
 end
 
+    local AfterOnce = AP.AfterOnce or AP.After
+    local function RefreshMain()
+        AP:RefreshUI()
+    end
+    local function QueueInstanceRefresh()
+        local frame = rawget(_G, "AttuneParserInstanceFrame")
+        if frame and frame:IsShown() then
+            AfterOnce(0.12, AP._RefreshStandaloneInstance, "ap_inst_live_ref")
+        end
+    end
+
     local function OnLiveEvent(ev, a1)
         if ev == "SETTINGS_UPDATED" then
             if a1 == "showMinimap" or a1 == "minimapAngle" then
@@ -5580,7 +5786,7 @@ end
                 RefreshPrimeHubLive()
             elseif type(a1) == "string" and (a1:sub(1, 3) == "blk" or a1 == "showValdrisBar") then
                 if mainFrame and mainFrame:IsShown() then
-                    AP.After(0.05, function() AP:RefreshUI() end, "ap_ui_debounced_refresh")
+                    AfterOnce(0.05, RefreshMain, "ap_ui_debounced_refresh")
                 end
                 if AP._RefreshOnboardingWizard then AP._RefreshOnboardingWizard() end
                 return
@@ -5593,24 +5799,25 @@ end
             or a1 == "ASMSG_WH_SET" or a1 == "ASMSG_WH_IBG"
             or (type(a1) == "string" and a1:sub(1, 8) == "VALDRIS_")
         )
-        if not isFrequentSync then
-            UpdateMinimapBadge()
+        if mmBtn and not isFrequentSync then
+            AfterOnce(0, UpdateMinimapBadge, "ap_minimap_badge")
         end
         if ev == "MILESTONES_UPDATED" or ev == "ATTUNE_UPDATED"
            or (ev == "SERVER_SYNC_UPDATED" and (a1 == "ASMSG_MPLUS_VAULT_END" or a1 == "ASMSG_MPLUS_M_VAULT" or a1 == "ASMSG_MKEY_STATE")) then
-            AP.After(0.30, RefreshPrimeHubLive, "ap_ph_refresh")
+            AfterOnce(0.30, RefreshPrimeHubLive, "ap_ph_refresh")
         end
         if AP._RefreshOnboardingWizard then AP._RefreshOnboardingWizard() end
         if mainFrame and mainFrame:IsShown() then
             local isSyncBurst = (ev == "ATTUNE_UPDATED" or ev == "ZONE_UPDATED" or ev == "FORGE_UPDATED" or ev == "MILESTONES_UPDATED" or ev == "SERVER_SYNC_UPDATED")
             local delay = isFrequentSync and 0.20 or (isSyncBurst and 0.16 or 0.08)
-            AP.After(delay, function() AP:RefreshUI() end, "ap_ui_debounced_refresh")
+            AfterOnce(delay, RefreshMain, "ap_ui_debounced_refresh")
         end
         if AP._RefreshStandaloneInstance and (ev == "ATTUNE_UPDATED" or ev == "ZONE_UPDATED" or ev == "FORGE_UPDATED" or ev == "ITEM_SOURCES_UPDATED" or ev == "MILESTONES_UPDATED" or (ev == "SETTINGS_UPDATED" and (a1 == "excludeGreen" or a1 == "excludeHeavyQuests"))) then
-            AP.After(0.12, AP._RefreshStandaloneInstance, "ap_inst_live_ref")
+            QueueInstanceRefresh()
         end
-        if AP._RefreshMilestonesFrame and (ev == "MILESTONES_UPDATED" or ev == "ATTUNE_UPDATED") then
-            AP.After(0.10, AP._RefreshMilestonesFrame, "ap_ms_live_ref")
+        local milestones = rawget(_G, "AttuneParserMilestonesFrame")
+        if milestones and milestones:IsShown() and (ev == "MILESTONES_UPDATED" or ev == "ATTUNE_UPDATED") then
+            AfterOnce(0.10, AP._RefreshMilestonesFrame, "ap_ms_live_ref")
         end
     end
 
@@ -5624,14 +5831,11 @@ end
     AP:RegisterCallback("BAGUM_UPDATED", OnLiveEvent)
     AP:RegisterCallback("AUTOSWAP_UPDATED", OnLiveEvent)
     AP:RegisterCallback("PARAGON_UPDATED", OnLiveEvent)
+    AP:RegisterCallback("XP_MODIFIERS_UPDATED", OnLiveEvent)
     AP:RegisterCallback("TALORIAN_BRIDGE_UPDATED", OnLiveEvent)
     AP:RegisterCallback("SETTINGS_UPDATED", OnLiveEvent)
     AP:RegisterCallback("SERVER_SYNC_UPDATED", OnLiveEvent)
-    AP:RegisterCallback("ITEM_SOURCES_UPDATED", function()
-        if AP._RefreshStandaloneInstance then
-            AP.After(0.12, AP._RefreshStandaloneInstance, "ap_inst_live_ref")
-        end
-    end)
+    AP:RegisterCallback("ITEM_SOURCES_UPDATED", QueueInstanceRefresh)
 
     local uiEv = CreateFrame("Frame")
     uiEv:RegisterEvent("PLAYER_LOGIN")

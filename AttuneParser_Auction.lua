@@ -33,6 +33,27 @@ do
     local AH_GAP = 0.34
     local AH_BUSY_RETRY = 0.40
     local AH_TIMEOUT = 6.0
+    local LOT_LIFETIME = 6.0
+
+    -- PrimeAH may buy the same lot while the local queue is waiting for
+    -- its next send slot. Never count that purchase as our own.
+    local nativeBids = {}
+    local function ObserveNativeBid(_, body, now)
+        if type(body) ~= "string" then return end
+        local id = tonumber(body:match("^(%d+)\t"))
+        if not id then return end
+        for lot, deadline in pairs(nativeBids) do
+            if now >= deadline then nativeBids[lot] = nil end
+        end
+        nativeBids[id] = now + LOT_LIFETIME
+        local engine = AP.aucEngine
+        local bid = engine and engine.state == "BUY_WAIT_RESULT" and engine.pendingBid
+        if bid then
+            bid.concurrent = true
+            if bid.lot and bid.lot.id == id then bid.sameLot = true end
+        end
+    end
+    AP:RegisterCallback("NATIVE_AUCTION_BID", ObserveNativeBid)
     local QMASK_ATTUNE = 124 -- q=2..6 (Необычное..Артефакт; серые и белые не поглощаются)
     local QMASK_RECIPE = 126 -- q=1..6 (включая обычные белые рецепты q=1)
 
@@ -130,17 +151,12 @@ do
     end
 
     local function SendAH(op, ...)
-        if type(SendAddonMessage) ~= "function" then return false end
-        local me = type(UnitName) == "function" and UnitName("player")
-        if not me or me == "" then return false end
         local args = { ... }
         for i = 1, #args do args[i] = tostring(args[i] or "") end
         local body = table.concat(args, "\t")
-        local now = GetTime()
-        eng.lastSendAt = now
-        AP._lastAddonWhispAt = now
-        local ok = pcall(SendAddonMessage, "ACMSG_AH_" .. op, body, "WHISPER", me)
-        return ok
+        if not AP.SendServerWhisp("ACMSG_AH_" .. op, body) then return false end
+        eng.lastSendAt = GetTime()
+        return true
     end
 
     local function GetAutoBuyOpts(moneyOverride)
@@ -757,8 +773,8 @@ do
             eng.state = "BLIZZ_WAIT_RESULT"
             eng.timeoutAt = now + 2.5
             eng.statusText = string.format("Подтверждение выкупа: %s...", tostring(cur.name or "?"))
-            local okCall = pcall(PlaceAuctionBid, "list", bestIdx, bestBo)
-            if not okCall then
+            local okCall, placed = pcall(PlaceAuctionBid, "list", bestIdx, bestBo)
+            if not okCall or placed == false then
                 RejectBlizzBuy("Ошибка вызова PlaceAuctionBid")
                 return
             end
@@ -813,7 +829,7 @@ do
                     if kind == "prime" then
                         eng.state = "BUY_FETCH_LOTS"
                         eng.curSeq = nil
-                        eng.waitUntil = NextSafeSendAt()
+                        eng.waitUntil = math_max(GetTime(), NextSafeSendAt())
                         eng.timeoutAt = 0
                         eng.statusText = string.format("Проверка %d/%d: %s", eng.buyIdx, eng.buyTotal, tostring(it.name or "?"))
                         driver:Show()
@@ -821,7 +837,7 @@ do
                         return
                     else
                         eng.state = "BLIZZ_BUY"
-                        eng.waitUntil = NextSafeSendAt()
+                        eng.waitUntil = math_max(GetTime(), NextSafeSendAt())
                         eng.timeoutAt = 0
                         eng.statusText = string.format("Выкуп %d/%d: %s", eng.buyIdx, eng.buyTotal, tostring(it.name or "?"))
                         driver:Show()
@@ -863,7 +879,7 @@ do
         eng.passRowCount = 0
         eng.retries = 0
         eng.curSeq = nil
-        eng.waitUntil = NextSafeSendAt()
+        eng.waitUntil = math_max(GetTime(), NextSafeSendAt())
         eng.timeoutAt = 0
         local p = eng.scanPasses[eng.scanPassIdx]
         eng.statusText = string.format("Скан (%d/%d): %s...", eng.scanPassIdx, #eng.scanPasses, p.label)
@@ -1146,21 +1162,30 @@ do
                 end
             elseif pah and pah.serverOk == false then
                 AP:StopAuctionEngine("Сервер не видит аукциониста")
-            elseif (not eng.helloReopenSent) and (eng.helloReopenAt or 0) > 0 and now >= eng.helloReopenAt then
-                eng.helloReopenSent = true
-                local npcGuid = (type(UnitGUID) == "function") and (UnitGUID("npc") or "") or ""
-                SendAH("OPEN", npcGuid)
-                eng.statusText = "Повторное подключение к аукциону..."
-                FireEngineUpdate()
             elseif eng.timeoutAt > 0 and now >= eng.timeoutAt then
                 AP:StopAuctionEngine("Таймаут подключения к аукциону (подождите 2-3 сек.)")
+            elseif (not eng.helloReopenSent) and (eng.helloReopenAt or 0) > 0 and now >= eng.helloReopenAt then
+                local npcGuid = (type(UnitGUID) == "function") and (UnitGUID("npc") or "") or ""
+                if now < NextSafeSendAt() or AP:RecentCommand("ACMSG_AH_OPEN", npcGuid, 1.2) then return end
+                eng.helloReopenSent = true
+                if not SendAH("OPEN", npcGuid) then
+                    AP:StopAuctionEngine("Не удалось отправить запрос открытия аукциона")
+                    return
+                end
+                eng.statusText = "Повторное подключение к аукциону..."
+                FireEngineUpdate()
             end
             return
         end
 
+        if (eng.state == "SCANNING" or eng.state == "BUY_FETCH_LOTS") and not eng.curSeq
+            and now >= eng.waitUntil + AH_TIMEOUT then
+            AP:StopAuctionEngine("Ожидание отправки запроса аукциона истекло")
+            return
+        end
         if eng.state == "SCANNING" then
             if eng.curSeq == nil then
-                if now >= eng.waitUntil then
+                if now >= eng.waitUntil and now >= NextSafeSendAt() then
                     local pass = eng.scanPasses[eng.scanPassIdx]
                     if not pass then
                         SendNextScanPass()
@@ -1169,7 +1194,9 @@ do
                     local seq = NextSeq()
                     eng.curSeq = seq
                     eng.timeoutAt = now + AH_TIMEOUT
-                    SendAH("SEARCH", seq, -1, -1, pass.qmask or QMASK_ATTUNE, 0, pass.filter, "")
+                    if not SendAH("SEARCH", seq, -1, -1, pass.qmask or QMASK_ATTUNE, 0, pass.filter, "") then
+                        AP:StopAuctionEngine("Не удалось отправить поиск на аукционе")
+                    end
                 end
             elseif eng.timeoutAt > 0 and now >= eng.timeoutAt then
                 eng.curSeq = nil
@@ -1188,14 +1215,16 @@ do
 
         if eng.state == "BUY_FETCH_LOTS" then
             if eng.curSeq == nil then
-                if now >= eng.waitUntil then
+                if now >= eng.waitUntil and now >= NextSafeSendAt() then
                     local cur = eng.curItem
                     if not cur then AdvanceBuyQueue(); return end
                     local seq = NextSeq()
                     eng.curSeq = seq
                     eng.fetchedLots = {}
                     eng.timeoutAt = now + AH_TIMEOUT
-                    SendAH("ITEMS", seq, cur.itemId, cur.randProp or 0)
+                    if not SendAH("ITEMS", seq, cur.itemId, cur.randProp or 0) then
+                        AP:StopAuctionEngine("Не удалось запросить список лотов")
+                    end
                 end
             elseif eng.timeoutAt > 0 and now >= eng.timeoutAt then
                 eng.curSeq = nil
@@ -1206,14 +1235,26 @@ do
         end
 
         if eng.state == "BUY_SEND_BID" then
-            if now >= eng.waitUntil then
+            local deadline = eng.pendingBid and eng.pendingBid.expiresAt
+            if deadline and now >= deadline then
+                AP:StopAuctionEngine("Данные о лоте устарели. Выкуп не отправлен.")
+                return
+            end
+            if now >= eng.waitUntil and now >= NextSafeSendAt() then
                 local pb = eng.pendingBid
                 if not pb or not pb.lot then
                     AdvanceBuyQueue()
                     return
                 end
+                if (nativeBids[pb.lot.id] or 0) > now then
+                    AP:StopAuctionEngine("На этот лот уже отправлена ставка из другого окна. Проверьте результат.")
+                    return
+                end
                 eng.state = "BUY_WAIT_RESULT"
                 eng.timeoutAt = now + AH_TIMEOUT
+                for _, expires in pairs(nativeBids) do
+                    if expires > now then pb.concurrent = true; break end
+                end
                 pb.sentAt = now
                 pb.moneyBefore = (type(GetMoney) == "function" and tonumber(GetMoney())) or 0
                 eng.statusText = string.format("Выкуп %d/%d: %s (%s)",
@@ -1234,27 +1275,10 @@ do
 
         if eng.state == "BUY_WAIT_RESULT" then
             if eng.timeoutAt > 0 and now >= eng.timeoutAt then
-                local pb = eng.pendingBid
-                if pb and (pb.timeoutRetries or 0) < 1 and pb.item
-                   and (type(GetMoney) ~= "function" or (tonumber(GetMoney()) or 0) >= (pb.moneyBefore or 0)) then
-                    pb.timeoutRetries = (pb.timeoutRetries or 0) + 1
-                    eng.curItem = pb.item
-                    eng.pendingBid = nil
-                    eng.fetchedLots = nil
-                    eng.state = "BUY_FETCH_LOTS"
-                    eng.curSeq = nil
-                    eng.waitUntil = math_max(NextSafeSendAt(), now + 0.65)
-                    eng.timeoutAt = 0
-                    eng.statusText = "Повтор проверки лота..."
-                    FireEngineUpdate()
-                    return
-                end
-                if pb and pb.lot then
-                    eng.failedLotIds[pb.lot.id] = true
-                end
-                eng.failedCount = eng.failedCount + 1
-                eng.pendingBid = nil
-                AdvanceBuyQueue()
+                -- A delayed money update cannot prove a BID failed. Never replay a
+                -- purchase or move on to another lot without a definite response.
+                eng.lastErr = "Нет подтверждения выкупа. Проверьте почту и баланс."
+                AP:StopAuctionEngine(eng.lastErr)
             end
             return
         end
@@ -1333,7 +1357,11 @@ do
         elseif op == "SE" and eng.state == "SCANNING" and eng.curSeq and tonumber(t[1]) == eng.curSeq then
             eng.curSeq = nil
             local seStatus = tostring(t[4] or "")
-            local isBusyOrCd = (seStatus ~= "" and seStatus ~= "ok")
+            local isBusyOrCd = seStatus == "busy" or seStatus == "throttle" or seStatus == "cooldown"
+            if seStatus ~= "" and seStatus ~= "ok" and not isBusyOrCd then
+                AP:StopAuctionEngine(seStatus == "npc" and "Сервер не видит аукциониста" or "Поиск на аукционе отклонён")
+                return
+            end
             if isBusyOrCd and (eng.retries or 0) < 4 then
                 eng.retries = (eng.retries or 0) + 1
                 local waitSec = (eng.retries == 1 and AH_BUSY_RETRY) or (eng.retries == 2 and 1.0) or (eng.retries == 3 and 1.6) or 2.4
@@ -1371,6 +1399,7 @@ do
             eng.fetchedLots = eng.fetchedLots or {}
             eng.fetchedLots[#eng.fetchedLots + 1] = {
                 id = tonumber(t[2]),
+                receivedAt = GetTime(),
                 count = tonumber(t[3]) or 1,
                 bid = tonumber(t[4]) or 0,
                 minBid = tonumber(t[5]) or 0,
@@ -1398,7 +1427,8 @@ do
             local bestLot, code, rtxt, liveStats, liveLowest = PickBestLiveLot(cur, eng.fetchedLots)
             eng.fetchedLots = nil
             if bestLot then
-                eng.pendingBid = { item = cur, lot = bestLot, liveStats = liveStats or cur.gainNowStats or 0 }
+                eng.pendingBid = { item = cur, lot = bestLot, liveStats = liveStats or cur.gainNowStats or 0,
+                    expiresAt = (bestLot.receivedAt or GetTime()) + LOT_LIFETIME }
                 eng.state = "BUY_SEND_BID"
                 eng.waitUntil = NextSafeSendAt()
                 eng.timeoutAt = 0
@@ -1428,6 +1458,14 @@ do
             local what, ok, srvMsg = t[1], (t[2] == "1"), t[3] or ""
             if what == "BID" then
                 local pb = eng.pendingBid
+                -- PrimeAH includes the lot ID after the message. Legacy replies
+                -- and explicit rate-limit errors may have no fourth field.
+                local resultId = tonumber(t[4])
+                if resultId and pb.lot and resultId ~= pb.lot.id then return end
+                if pb.sameLot or (pb.concurrent and not resultId) then
+                    AP:StopAuctionEngine("Одновременные ставки. Проверьте результат на почте и баланс.")
+                    return
+                end
                 eng.pendingBid = nil
                 -- If PrimeAH itemBuy panel is open, its OnResult.BID fires ib:Load() immediately:
                 -- advance lastSendAt so our next packet respects the server 250ms anti-flood gap.
@@ -2594,11 +2632,20 @@ do
         ))
     end
 
+    local function RefreshOpenAuction()
+        if IsAnyAuctionOpen() then AP:RefreshAuctionHelper() end
+    end
+
+    local AfterOnce = AP.AfterOnce or AP.After
+    local function QueueAuctionRefresh(delay)
+        if IsAnyAuctionOpen() then AfterOnce(delay, RefreshOpenAuction, "ap_auc_refresh") end
+    end
+
     local function TryHookAuctionFrames()
         local pf = rawget(_G, "PrimeAuctionHouseFrame")
         if pf and not hookState.prime then
             hookState.prime = true
-            pf:HookScript("OnShow", function() AP.After(0.08, function() AP:RefreshAuctionHelper() end, "ap_auc_show") end)
+            pf:HookScript("OnShow", function() QueueAuctionRefresh(0.08) end)
             pf:HookScript("OnHide", function()
                 if AP.aucEngine and AP.aucEngine.state ~= "IDLE" then
                     AP:StopAuctionEngine("Аукцион закрыт")
@@ -2617,17 +2664,17 @@ do
                 end
                 if type(pah.SetTab) == "function" then
                     pcall(hooksecurefunc, pah, "SetTab", function()
-                        AP.After(0.05, function() AP:RefreshAuctionHelper() end, "ap_auc_tab")
+                        QueueAuctionRefresh(0.05)
                     end)
                 end
                 if pah.browse and pah.browse.list then
                     pcall(hooksecurefunc, pah.browse.list, "Refresh", function()
-                        AP.After(0.05, function() AP:RefreshAuctionHelper() end, "ap_auc_list")
+                        QueueAuctionRefresh(0.05)
                     end)
                 end
                 if pah.panels and pah.panels.itemBuy and pah.panels.itemBuy.ItemList then
                     pcall(hooksecurefunc, pah.panels.itemBuy.ItemList, "Refresh", function()
-                        AP.After(0.05, function() AP:RefreshAuctionHelper() end, "ap_auc_ib")
+                        QueueAuctionRefresh(0.05)
                     end)
                 end
             end
@@ -2635,7 +2682,7 @@ do
         local af = rawget(_G, "AuctionFrame")
         if af and not hookState.blizz then
             hookState.blizz = true
-            af:HookScript("OnShow", function() AP.After(0.08, function() AP:RefreshAuctionHelper() end, "ap_blizz_auc_show") end)
+            af:HookScript("OnShow", function() QueueAuctionRefresh(0.08) end)
             af:HookScript("OnHide", function()
                 if AP.aucEngine and AP.aucEngine.state ~= "IDLE" then
                     AP:StopAuctionEngine("Аукцион закрыт")
@@ -2644,37 +2691,20 @@ do
             end)
             if type(rawget(_G, "AuctionFrameBrowse_Update")) == "function" and type(hooksecurefunc) == "function" then
                 pcall(hooksecurefunc, "AuctionFrameBrowse_Update", function()
-                    AP.After(0.05, function() AP:RefreshAuctionHelper() end, "ap_blizz_auc_upd")
+                    QueueAuctionRefresh(0.05)
                 end)
             end
         end
     end
 
-    AP:RegisterCallback("AUCTION_FORGE_UPDATED", function()
-        AP.After(0.06, function() AP:RefreshAuctionHelper() end, "ap_auc_forge")
-    end)
-    AP:RegisterCallback("AUCTION_ENGINE_UPDATED", function()
-        AP.After(0.03, function() AP:RefreshAuctionHelper() end, "ap_auc_eng")
-    end)
-    AP:RegisterCallback("ATTUNE_UPDATED", function()
-        if IsAnyAuctionOpen() then
-            AP.After(0.12, function() AP:RefreshAuctionHelper() end, "ap_auc_attune")
-        end
-    end)
-    AP:RegisterCallback("FORGE_UPDATED", function()
-        if IsAnyAuctionOpen() then
-            AP.After(0.12, function() AP:RefreshAuctionHelper() end, "ap_auc_attune")
-        end
-    end)
-    AP:RegisterCallback("PETLOOT_UPDATED", function()
-        if IsAnyAuctionOpen() then
-            AP.After(0.15, function() AP:RefreshAuctionHelper() end, "ap_auc_inv")
-        end
-    end)
+    AP:RegisterCallback("AUCTION_FORGE_UPDATED", function() QueueAuctionRefresh(0.06) end)
+    AP:RegisterCallback("AUCTION_ENGINE_UPDATED", function() QueueAuctionRefresh(0.03) end)
+    local function OnAttuneChanged() QueueAuctionRefresh(0.12) end
+    AP:RegisterCallback("ATTUNE_UPDATED", OnAttuneChanged)
+    AP:RegisterCallback("FORGE_UPDATED", OnAttuneChanged)
+    AP:RegisterCallback("PETLOOT_UPDATED", function() QueueAuctionRefresh(0.15) end)
     AP:RegisterCallback("SERVER_SYNC_UPDATED", function(_, tag)
-        if IsAnyAuctionOpen() and (tag == "ASMSG_WH_SET" or tag == "ASMSG_IB_RES") then
-            AP.After(0.15, function() AP:RefreshAuctionHelper() end, "ap_auc_inv")
-        end
+        if tag == "ASMSG_WH_SET" or tag == "ASMSG_IB_RES" then QueueAuctionRefresh(0.15) end
     end)
     AP:RegisterCallback("SETTINGS_UPDATED", function(_, k)
         if k == "showAuctionUI" or k == "aucBtnPos" or k == "aucDocked" or k == "aucFramePos"
@@ -2701,26 +2731,21 @@ do
         if event == "PLAYER_LOGIN" or (event == "ADDON_LOADED" and (a1 == "PrimeAuctionHouse" or a1 == "Blizzard_AuctionUI")) then
             TryHookAuctionFrames()
         elseif event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_ITEM_LIST_UPDATE" or event == "PLAYER_MONEY" then
-            TryHookAuctionFrames()
-            AP.After(0.10, function() AP:RefreshAuctionHelper() end, "ap_auc_ev")
+            if event ~= "PLAYER_MONEY" then TryHookAuctionFrames() end
+            QueueAuctionRefresh(0.10)
         elseif event == "BAG_UPDATE" or event == "PLAYER_EQUIPMENT_CHANGED" then
-            if IsAnyAuctionOpen() then
-                AP.After(0.15, function() AP:RefreshAuctionHelper() end, "ap_auc_inv")
-            end
+            QueueAuctionRefresh(0.15)
         elseif event == "SKILL_LINES_CHANGED" or event == "TRADE_SKILL_UPDATE" or event == "PLAYER_LEVEL_UP" then
             if type(AP.InvalidateRecipeKnownCache) == "function" then AP:InvalidateRecipeKnownCache() end
-            if IsAnyAuctionOpen() then
-                AP.After(0.15, function() AP:RefreshAuctionHelper() end, "ap_auc_inv")
-            end
+            QueueAuctionRefresh(0.15)
         elseif event == "CHAT_MSG_SYSTEM" and type(a1) == "string" then
             local low = AP.Norm and AP.Norm(a1) or a1:lower()
             if low:find("вы изучили", 1, true) or low:find("новый рецепт", 1, true) or low:find("learned how to create", 1, true) then
                 if type(AP.InvalidateRecipeKnownCache) == "function" then AP:InvalidateRecipeKnownCache() end
-                if IsAnyAuctionOpen() then
-                    AP.After(0.15, function() AP:RefreshAuctionHelper() end, "ap_auc_inv")
-                end
+                QueueAuctionRefresh(0.15)
             end
         elseif event == "AUCTION_HOUSE_CLOSED" then
+            if AP.Cancel then AP.Cancel("ap_auc_refresh") end
             AP:RefreshAuctionHelper()
         end
     end)

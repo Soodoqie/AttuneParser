@@ -885,7 +885,8 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                 MORKEL_META[tonumber(eidS)] = { ilvl = tonumber(ilvS), inv = tonumber(invS), name = nmS }
             end
         end
-        local warmQueue = {}
+        local warmQueue, warmIndex = {}, 1
+        local warmFilter
         local warmDrv = CreateFrame("Frame")
         warmDrv:Hide()
         local warmRunning, warmAcc = false, 0
@@ -923,26 +924,10 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                     if eid then PushOwned(map, eid, "equip", ResolveEquipForge(eqSlot, eid), lk) end
                 end
             end
-            if type(GetContainerNumSlots) == "function" and type(GetContainerItemLink) == "function" then
-                for b = 0, 4 do
-                    local nS = GetContainerNumSlots(b) or 0
-                    for s = 1, nS do
-                        local lk = GetContainerItemLink(b, s)
-                        local eid = lk and AP.ExtractItemId and AP.ExtractItemId(lk)
-                        if eid then PushOwned(map, eid, "bag", ResolveBagForge(b, s, eid), lk) end
-                    end
-                end
-                if _G.BankFrame and _G.BankFrame:IsShown() then
-                    for _, b in ipairs({ -1, 5, 6, 7, 8, 9, 10, 11 }) do
-                        local nS = GetContainerNumSlots(b) or 0
-                        for s = 1, nS do
-                            local lk = GetContainerItemLink(b, s)
-                            local eid = lk and AP.ExtractItemId and AP.ExtractItemId(lk)
-                            if eid then PushOwned(map, eid, "bank", ResolveBagForge(b, s, eid), lk) end
-                        end
-                    end
-                end
-            end
+            AP.VisitInventoryLinks(function(link, bag, slot, isBank)
+                local eid = AP.ExtractItemId(link)
+                if eid then PushOwned(map, eid, isBank and "bank" or "bag", ResolveBagForge(bag, slot, eid), link) end
+            end)
             local ibItems = (type(SS._ibGetItems) == "function") and SS._ibGetItems() or (SS.ib and SS.ib.items) or {}
             for _, it in ipairs(ibItems) do
                 if type(it) == "table" and (it.entry or it.link) then
@@ -1445,7 +1430,7 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                 morkelCost = grandCost,
                 uncachedCount = totUncached,
                 warming = warmRunning == true,
-                warmRemaining = #warmQueue,
+                warmRemaining = #warmQueue - warmIndex + 1,
             }
         end
 
@@ -1453,33 +1438,28 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
         local warmPassChanged = false
         local warmPass = 0
         local MAX_WARM_PASSES = 3
+        local function ReportWarmProgress()
+            if warmPassChanged then
+                warmPassChanged = false
+                AP:InvalidateCaches(true)
+            end
+            AP:Fire("SERVER_SYNC_UPDATED", "MORKEL_WARM")
+        end
+
+        local function StopWarm()
+            warmRunning = false
+            AP.StopCacheWarmup(warmDrv)
+            warmQueue, warmIndex, warmRetry = {}, 1, {}
+        end
+
         warmDrv:SetScript("OnUpdate", function(self, elapsed)
-            if not warmRunning then self:Hide(); return end
-            warmAcc = warmAcc + (elapsed or 0)
+            if not warmRunning then return end
+            warmAcc = warmAcc + elapsed
             if warmAcc < 0.14 then return end
             warmAcc = 0
-            if AP.IsInCombat() then return end
-            if type(IsInInstance) == "function" and select(1, IsInInstance()) then return end
-            if type(AP.IsStoreCacheBusy) == "function" and AP:IsStoreCacheBusy() then return end
-            local nextEid = table.remove(warmQueue, 1)
-            if not nextEid and #warmRetry > 0 and warmPass < MAX_WARM_PASSES then
-                warmPass = warmPass + 1
-                warmQueue = warmRetry
-                warmRetry = {}
-                nextEid = table.remove(warmQueue, 1)
-                warmAcc = -0.30
-            end
-            if not nextEid then
-                warmRunning = false
-                warmRetry = {}
-                self:Hide()
-                if warmPassChanged and type(AP.InvalidateCaches) == "function" then
-                    warmPassChanged = false
-                    AP:InvalidateCaches(true)
-                end
-                AP:Fire("SERVER_SYNC_UPDATED", "MORKEL_WARM")
-                return
-            end
+            if not AP.CanWarmCache(self, false) then return end
+            local nextEid = warmQueue[warmIndex]
+            warmIndex = warmIndex + 1
             if type(GetItemInfo) == "function" and GetItemInfo(nextEid) then
                 if type(AP.WarmItemStatsFromCache) == "function" and AP:WarmItemStatsFromCache(nextEid) then
                     warmPassChanged = true
@@ -1492,24 +1472,30 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                     warmRetry[#warmRetry + 1] = nextEid
                 end
             end
-            if (#warmQueue % 25) == 0 then
-                if warmPassChanged and type(AP.InvalidateCaches) == "function" then
-                    warmPassChanged = false
-                    AP:InvalidateCaches(true)
+            local remaining = #warmQueue - warmIndex + 1
+            if remaining == 0 then
+                if #warmRetry > 0 then
+                    warmPass = warmPass + 1
+                    warmQueue, warmIndex, warmRetry = warmRetry, 1, {}
+                    warmAcc = -0.30
+                else
+                    StopWarm()
                 end
-                AP:Fire("SERVER_SYNC_UPDATED", "MORKEL_WARM")
             end
+            if remaining % 25 == 0 then ReportWarmProgress() end
         end)
 
         function AP:WarmMorKelSetsCache(opts)
-            if AP.IsInCombat() or (type(IsInInstance) == "function" and select(1, IsInInstance())) then
-                warmRunning = false
-                warmDrv:Hide()
-                return 0
+            if AP.IsInCombat() or (type(IsInInstance) == "function" and IsInInstance()) then return 0 end
+            opts = opts or {}
+            local filter = table.concat({ opts.tierFilter or "ALL", opts.classFilter or "HERO", tostring(opts.onlyIncomplete == true) }, ":")
+            if warmRunning then
+                if filter == warmFilter then return #warmQueue - warmIndex + 1 end
+                StopWarm()
+                if warmPassChanged then AP:InvalidateCaches(true) end
             end
+            warmFilter = filter
             local res = AP:GetMorKelSetsProgress(opts)
-            warmQueue = {}
-            warmRetry = {}
             warmPass = 0
             warmPassChanged = false
             local seen = {}

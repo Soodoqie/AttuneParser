@@ -3,6 +3,54 @@ local AP = rawget(_G, "AttuneParser")
 if not AP or not AP.serverSync then return end
 
 local SS = AP.serverSync
+
+-- The three actions keep independent deadlines and share one wake-up.
+local itemDriver = CreateFrame("Frame")
+itemDriver:Hide()
+
+local function WakeItemDriver()
+    itemDriver.remaining = 0
+    itemDriver:Show()
+end
+
+local function ScheduleItemAction(state, targetAt, earliest)
+    if state.pending then targetAt = math.min(state.scheduledAt, targetAt) end
+    if earliest then targetAt = math.max(earliest, targetAt) end
+    if state.pending and state.scheduledAt == targetAt then return end
+    state.scheduledAt, state.pending = targetAt, true
+    WakeItemDriver()
+end
+
+local function DispatchItemAction(state, now, run)
+    if not state.pending or now < state.scheduledAt then return end
+    state.pending = false
+    run(AP, false)
+end
+
+itemDriver:SetScript("OnUpdate", function(self, elapsed)
+    local equip, put, split = SS.ibEq, SS.ibPut, SS.ibSplit
+    if not equip.pending and not put.pending and not (split.running and split.pending) then
+        self:Hide()
+        return
+    end
+    self.remaining = self.remaining - elapsed
+    if self.remaining > 0 then return end
+
+    local now = GetTime()
+    DispatchItemAction(equip, now, AP.RunItemBankAutoEquip)
+    DispatchItemAction(put, now, AP.RunItemBankAutoPut)
+    if split.running then DispatchItemAction(split, now, AP.RunItemBankSplitStep) end
+
+    local nextAt = math.min(equip.pending and equip.scheduledAt or math.huge,
+        put.pending and put.scheduledAt or math.huge,
+        split.running and split.pending and split.scheduledAt or math.huge)
+    if nextAt == math.huge then
+        self:Hide()
+    else
+        self.remaining = nextAt - now
+    end
+end)
+
 local HasBit = AP._ServerSyncHasBit
 local SendAddonWhisp = AP._SendServerWhisp
 local math_floor, math_max, math_min = math.floor, math.max, math.min
@@ -1069,27 +1117,14 @@ do
         return true, "ok"
     end
 
-    local ibDrv = CreateFrame("Frame")
-    ibDrv:Hide()
-    ibDrv._acc = 0
-
     function AP:ScheduleItemBankAutoEquip(delay)
         if not (AP:GetSetting("ibAutoEquip") == true) then
             ibEq.pending = false
-            ibDrv:Hide()
             return false
         end
         local now = GetTime()
-        local targetAt = now + (delay or 0.15)
-        if (ibEq.loginGraceUntil or 0) > now then
-            local minAt = ibEq.loginGraceUntil + 0.10
-            if targetAt < minAt then targetAt = minAt end
-        end
-        if not ibEq.pending or targetAt < (ibEq.scheduledAt or 0) or (ibEq.scheduledAt or 0) <= now then
-            ibEq.scheduledAt = targetAt
-        end
-        ibEq.pending = true
-        ibDrv:Show()
+        local earliest = (ibEq.loginGraceUntil or 0) > now and ibEq.loginGraceUntil + 0.10
+        ScheduleItemAction(ibEq, now + (delay or 0.15), earliest)
         return true
     end
 
@@ -1144,17 +1179,16 @@ do
                         -- Just received PLAYER_REGEN_ENABLED while UnitAffectingCombat is settling: quick retry
                         ibEq.pending = true
                         ibEq.scheduledAt = now + 0.22
-                        ibDrv:Show()
+                        WakeItemDriver()
                     else
                         -- Mid-combat with ibEquipInCombat=false: sleep until PLAYER_REGEN_ENABLED (zero CPU polling)
                         ibEq.combatWaitRegen = true
                         ibEq.pending = false
-                        ibDrv:Hide()
                     end
                 elseif reason == "casting" then
                     ibEq.pending = true
                     ibEq.scheduledAt = now + 0.30
-                    ibDrv:Show()
+                    WakeItemDriver()
                 elseif reason == "dead" or reason == "cursor" or reason == "taxi" or reason == "grace" or reason == "login_grace" or reason == "valdris" or reason == "window_open" then
                     ibEq.pending = true
                     if reason == "grace" then
@@ -1167,7 +1201,7 @@ do
                     else
                         ibEq.scheduledAt = now + 1.0
                     end
-                    ibDrv:Show()
+                    WakeItemDriver()
                 end
             end
             return false, reason
@@ -1389,6 +1423,19 @@ do
         if SS.ib and SS.ib.worn then SS.ib.worn[slotId] = prevWorn end
     end
 
+    local function NeedsWornRead()
+        return AP:GetSetting("ibAutoEquip") == true
+            and (type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil)
+    end
+
+    local function RequestWornIfNeeded()
+        if not NeedsWornRead() then return end
+        if type(AP.QueueServerRequest) == "function" then
+            return AP:QueueServerRequest("ACMSG_IB_WORN", "", nil, NeedsWornRead)
+        end
+        return SendAddonWhisp("ACMSG_IB_WORN", "")
+    end
+
     function AP:SetItemBankAutoEquip(on)
         local val = (on == true)
         AP:SetSetting("ibAutoEquip", val)
@@ -1410,21 +1457,9 @@ do
             if type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil then
                 local wornDelay = needWh and 0.38 or 0.0
                 if wornDelay > 0 then
-                    AP.After(wornDelay, function()
-                        if AP:GetSetting("ibAutoEquip") == true and (type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil) then
-                            if type(AP.QueueServerRequest) == "function" then
-                                AP:QueueServerRequest("ACMSG_IB_WORN", "")
-                            else
-                                SendAddonWhisp("ACMSG_IB_WORN", "")
-                            end
-                        end
-                    end, "ap_ib_toggle_worn")
+                    AP.After(wornDelay, RequestWornIfNeeded, "ap_ib_toggle_worn")
                 else
-                    if type(AP.QueueServerRequest) == "function" then
-                        AP:QueueServerRequest("ACMSG_IB_WORN", "")
-                    else
-                        SendAddonWhisp("ACMSG_IB_WORN", "")
-                    end
+                    RequestWornIfNeeded()
                 end
                 if type(AP.QueueServerRequest) == "function" then
                     AP:QueueServerRequest("ACMSG_FORGE_SYNC")
@@ -1439,7 +1474,6 @@ do
             AP:ScheduleItemBankAutoEquip(0.10)
         else
             ibEq.pending = false
-            ibDrv:Hide()
         end
         AP:Fire("SERVER_SYNC_UPDATED", "IB_AUTO_TOGGLE")
         return val
@@ -1471,24 +1505,6 @@ do
         AP.Chat("  Открытые/погл. слоты: " .. (#openSlots > 0 and table.concat(openSlots, ", ") or "нет"))
         AP.Chat("  Занятые (качаются/защищ.): " .. (#busySlots > 0 and table.concat(busySlots, ", ") or "нет"))
     end
-
-    ibDrv:SetScript("OnUpdate", function(self, elapsed)
-        self._acc = (self._acc or 0) + (elapsed or 0)
-        if self._acc < 0.05 then return end
-        self._acc = 0
-        if not ibEq.pending then
-            self:Hide()
-            return
-        end
-        if GetTime() < (ibEq.scheduledAt or 0) then
-            return
-        end
-        ibEq.pending = false
-        local ok = AP:RunItemBankAutoEquip(false)
-        if not ok and not ibEq.pending then
-            self:Hide()
-        end
-    end)
 
     function SS.onIBUpdate()
         if AP:GetSetting("ibAutoEquip") == true and not AP.IsValdrisBusy(false, 0) then
@@ -1801,6 +1817,8 @@ do
                     end
                 end
             end
+            -- Picking up worn gear can change a slot without a BAG_UPDATE.
+            if SS.valdrisRequestUiRefresh then SS.valdrisRequestUiRefresh() end
         elseif event == "EQUIP_BIND_CONFIRM" or event == "AUTOEQUIP_BIND_CONFIRM" then
             local bindSlot = tonumber(a1)
             ibEq.lastBindConfirmSlot = bindSlot
@@ -1867,6 +1885,8 @@ do
                 SS.onValdrisBagUpdate()
             end
         elseif event == "PLAYER_ENTERING_WORLD" then
+            -- GetTime can advance while loading screens suspend OnUpdate.
+            if ibEq.pending or SS.ibPut.pending or SS.ibSplit.pending then WakeItemDriver() end
             if type(SS.tryHookValdris) == "function" then SS.tryHookValdris() end
             local pNm = (type(UnitName) == "function" and UnitName("player")) or ""
             local _, pCls = (type(UnitClass) == "function") and UnitClass("player") or nil, nil
@@ -1880,15 +1900,8 @@ do
             ibEq.budgetRetries = 0
             if AP:GetSetting("ibAutoEquip") == true then
                 if type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil then
-                    AP.After(5.5, function()
-                        if (type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil) and not AP.IsInCombat() then
-                            if type(AP.QueueServerRequest) == "function" then
-                                AP:QueueServerRequest("ACMSG_IB_WORN", "")
-                            else
-                                SendAddonWhisp("ACMSG_IB_WORN", "")
-                            end
-                        end
-                    end, "ap_ib_worn_sync")
+                    local afterRead = AP.AfterServerRead or AP.After
+                    afterRead(5.5, RequestWornIfNeeded, "ap_ib_worn_sync")
                 end
                 AP:ScheduleItemBankAutoEquip(2.6)
             end
@@ -2394,23 +2407,12 @@ do
         return true, "ok"
     end
 
-    local putDrv = CreateFrame("Frame")
-    putDrv:Hide()
-    putDrv._acc = 0
-
     function AP:ScheduleItemBankAutoPut(delay)
         if not (AP:GetSetting("ibAutoPut") == true) then
             ibPut.pending = false
-            putDrv:Hide()
             return false
         end
-        local now = GetTime()
-        local targetAt = now + (delay or 0.20)
-        if not ibPut.pending or targetAt < (ibPut.scheduledAt or 0) or (ibPut.scheduledAt or 0) <= now then
-            ibPut.scheduledAt = targetAt
-        end
-        ibPut.pending = true
-        putDrv:Show()
+        ScheduleItemAction(ibPut, GetTime() + (delay or 0.20))
         return true
     end
 
@@ -2549,7 +2551,6 @@ do
             AP:ScheduleItemBankAutoPut(0.20)
         else
             ibPut.pending = false
-            putDrv:Hide()
         end
         AP:Fire("SERVER_SYNC_UPDATED", "IB_PUT_TOGGLE")
         return val
@@ -2571,24 +2572,6 @@ do
         AP:Fire("SERVER_SYNC_UPDATED", "IB_PUT_MODE")
         return nxt, PUT_MODE_SHORT[nxt], PUT_MODE_LONG[nxt]
     end
-
-    putDrv:SetScript("OnUpdate", function(self, elapsed)
-        self._acc = (self._acc or 0) + (elapsed or 0)
-        if self._acc < 0.03 then return end
-        self._acc = 0
-        if not ibPut.pending then
-            self:Hide()
-            return
-        end
-        if GetTime() < (ibPut.scheduledAt or 0) then
-            return
-        end
-        ibPut.pending = false
-        local ok = AP:RunItemBankAutoPut(false)
-        if not ok and not ibPut.pending then
-            self:Hide()
-        end
-    end)
 
     function SS.onIBManualTake()
         ibPut.manualPauseUntil = GetTime() + 15.0
@@ -2748,9 +2731,6 @@ end
 do
     local SS = AP.serverSync
     local ibSplit = SS.ibSplit
-    local splitDrv = CreateFrame("Frame")
-    splitDrv:Hide()
-
     local SendSplitWhisp = AP.SendServerWhisp
 
     local function ResolveIBSplitSkill(pib)
@@ -3013,7 +2993,6 @@ do
         ibSplit.inFlightGuid = nil
         ibSplit.inFlightGuids = nil
         ibSplit.inFlightCount = 0
-        splitDrv:Hide()
         if why and DEFAULT_CHAT_FRAME then
             local msg = (why == "combat") and "остановлено (бой)"
                 or ((why == "user") and "остановлено пользователем" or tostring(why))
@@ -3039,14 +3018,14 @@ do
            or (type(UnitChannelInfo) == "function" and UnitChannelInfo("player")) then
             ibSplit.pending = true
             ibSplit.scheduledAt = now + 0.30
-            splitDrv:Show()
+            WakeItemDriver()
             return false, "casting"
         end
         if ibSplit.inFlightKind then
             if (now - (ibSplit.inFlightAt or 0)) < 3.5 then
                 ibSplit.pending = true
                 ibSplit.scheduledAt = now + 0.25
-                splitDrv:Show()
+                WakeItemDriver()
                 return false, "in_flight"
             end
             if ibSplit.inFlightGuid then
@@ -3066,14 +3045,14 @@ do
         if now < (AP._whisperHoldUntil or 0) then
             ibSplit.pending = true
             ibSplit.scheduledAt = math.max(now + 0.08, (AP._whisperHoldUntil or 0) + 0.04)
-            splitDrv:Show()
+            WakeItemDriver()
             return false, "whisper_hold"
         end
         local lastWhisp = math.max(ibSplit.lastTryAt or 0, AP._lastAddonWhispAt or 0)
         if (now - lastWhisp) < 0.34 then
             ibSplit.pending = true
             ibSplit.scheduledAt = lastWhisp + 0.36
-            splitDrv:Show()
+            WakeItemDriver()
             return false, "rate_limit"
         end
 
@@ -3108,7 +3087,7 @@ do
         ibSplit.lastTryAt = now
         ibSplit.pending = true
         ibSplit.scheduledAt = now + (sp.dspBatch and 0.30 or 1.60)
-        splitDrv:Show()
+        WakeItemDriver()
         AP:Fire("SERVER_SYNC_UPDATED", "IB_SPLIT_STEP")
         return true, g.canBatch and "splitn" or "split", g
     end
@@ -3170,7 +3149,7 @@ do
                 ibSplit.thrRetries = (ibSplit.thrRetries or 0) + 1
                 ibSplit.pending = true
                 ibSplit.scheduledAt = now + 0.55
-                splitDrv:Show()
+                WakeItemDriver()
                 AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
                 return
             end
@@ -3198,23 +3177,9 @@ do
         if ibSplit.running then
             ibSplit.pending = true
             ibSplit.scheduledAt = now + ((SS.ib and SS.ib.dspBatch) and 0.34 or 1.40)
-            splitDrv:Show()
+            WakeItemDriver()
         end
         AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
     end
 
-    splitDrv:SetScript("OnUpdate", function(self, elapsed)
-        self._acc = (self._acc or 0) + (elapsed or 0)
-        if self._acc < 0.06 then return end
-        self._acc = 0
-        if not ibSplit.running or not ibSplit.pending then
-            self:Hide()
-            return
-        end
-        if GetTime() < (ibSplit.scheduledAt or 0) then
-            return
-        end
-        ibSplit.pending = false
-        AP:RunItemBankSplitStep()
-    end)
 end

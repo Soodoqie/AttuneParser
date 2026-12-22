@@ -771,6 +771,13 @@ do
             if onUpdateFn then onUpdateFn(sf.offset) end
         end
 
+        -- Arrows need repeat ticks only during a press and a short grace
+        -- period for OnClick. Idle scroll bars have no frame callback.
+        local updateInput
+        local function trackInput()
+            bar:SetScript("OnUpdate", updateInput)
+        end
+
         local function makeArrow(isUp)
             local b = CreateFrame("Button", nil, bar)
             b:SetSize(14, BTN_H)
@@ -801,6 +808,7 @@ do
             b:SetScript("OnMouseDown", function(self, mBtn)
                 if mBtn and mBtn ~= "LeftButton" then return end
                 self._held = true
+                trackInput()
                 self._holdT = 0
                 self._repT = 0
                 self._upAt = nil
@@ -855,6 +863,7 @@ do
             dragStartY = cy
             dragStartOff = sf.offset or 0
             isDragging = true
+            trackInput()
             paintThumb(true)
         end)
         thumb:SetScript("OnMouseUp", function(_, mBtn)
@@ -877,6 +886,7 @@ do
                 dragStartY = cy
                 dragStartOff = sf.offset or 0
                 isDragging = true
+                trackInput()
                 paintThumb(true)
             else
                 local pg = math.max(1, visCount - 1)
@@ -891,6 +901,7 @@ do
             paintThumb(false)
         end)
         bar:SetScript("OnHide", function()
+            bar:SetScript("OnUpdate", nil)
             isDragging = false
             up._held = false; up._mouseStepped = false; up._upAt = nil
             dn._held = false; dn._mouseStepped = false; dn._upAt = nil
@@ -902,8 +913,9 @@ do
             if (sf.total or 0) > visCount then layoutThumb() end
         end)
         local stepBtns = { up, dn }
-        bar:SetScript("OnUpdate", function(_, elapsed)
+        updateInput = function(_, elapsed)
             if not isDragging and not up._held and not dn._held and not up._mouseStepped and not dn._mouseStepped then
+                bar:SetScript("OnUpdate", nil)
                 return
             end
             if (isDragging or up._held or dn._held) and type(IsMouseButtonDown) == "function" and not IsMouseButtonDown("LeftButton") then
@@ -944,7 +956,7 @@ do
                     end
                 end
             end
-        end)
+        end
 
         local function onWheel(_, delta)
             if not delta or delta == 0 then return end

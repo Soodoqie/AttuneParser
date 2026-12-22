@@ -2,8 +2,6 @@
 local AP = rawget(_G, "AttuneParser")
 if not AP then return end
 
-local PS = AP.Skin
-
 ---------------------------------------------------------------------------
 -- 1. ServerSync (отдельный модуль AttuneParser_ServerSync.lua)
 ---------------------------------------------------------------------------
@@ -14,6 +12,17 @@ local IsServerAddonMsg = AP.IsServerAddonMsg
 local SendAddonWhisp = AP.SendServerWhisp
 local HasBit = AP.HasBit
 local SendSrv = AP.SendPrimeMessage
+local function SendSetting(prefix, body)
+    if AP.SendSetting then return AP:SendSetting(prefix, body) end
+    return SendSrv(prefix, body)
+end
+local function RecentRead(prefix, interval)
+    local last = AP.GetLastReadAt and AP:GetLastReadAt(prefix)
+    return last and GetTime() - last < interval
+end
+local function GotRead(prefix)
+    if AP._observeSync then AP._observeSync(prefix, GetTime()) end
+end
 
 local function ToggleBitVal(mask, bitVal, maxMask, on)
     mask = tonumber(mask) or 0
@@ -143,7 +152,160 @@ local function NormalizeShardGuid(raw)
     return g:lower()
 end
 
+local wb = SS.wb
+local MARATHON, WINS, LOSSES = 909999, 909998, 909997
+local waveVersions = {}
+
+local function SyncBossClock(stamp, localTime)
+    if not wb.srvNow or stamp > wb.srvNow then
+        wb.srvNow, wb.locSnap = stamp, localTime or GetTime()
+    end
+end
+
+local function ApplyBossRow(row, stamp)
+    local entry = row.entry
+    if row.index > 0 then wb.idx[entry] = row.index end
+    if row.icon then wb.icons[entry] = row.icon end
+    if row.name and row.name ~= "" then
+        wb.names[entry] = row.name
+        local mirror
+        if entry >= 90060 and entry <= 90099 then mirror = entry + 820000 end
+        if entry >= 910060 and entry <= 910099 then mirror = entry - 820000 end
+        if mirror then
+            wb.names[mirror] = wb.names[mirror] or row.name
+            wb.icons[mirror] = wb.icons[mirror] or row.icon
+        end
+    end
+    if not stamp or stamp >= (wb.fullAt or 0) then
+        wb.cd[entry] = row.ready > 0 and row.ready or nil
+        waveVersions[entry] = stamp
+    end
+end
+
+local function ReceiveWaveWeek(msg)
+    local request, _, stamp = strsplit("\t", msg)
+    local now = tonumber(stamp)
+    if not tonumber(request) or not now or now <= 0 then return end
+    if wb.expectedWave and request ~= wb.expectedWave then return end
+    if wb.completedWave == request or (wb.lastWaveAt and now < wb.lastWaveAt) then return end
+    if wb.pendingWave and now < wb.pendingWave.stamp then return end
+    wb.pendingWave = { id = request, stamp = now, at = GetTime(), rows = {} }
+end
+
+local function ReceiveWaveBoss(msg, prefix)
+    local request, index, total, entry, _, ready, icon, name = strsplit("\t", msg)
+    local batch = wb.pendingWave
+    if batch then
+        if batch.id ~= request then return end
+    elseif total ~= "0" or wb.expectedWave or wb.completedWave == request then
+        return
+    end
+    index, entry, ready = tonumber(index), tonumber(entry), tonumber(ready)
+    if not index or index < (batch and 1 or 0) or index > 100 then return end
+    if not entry or entry <= 0 or not ready or ready < 0 then return end
+    if icon == "" or icon == "0" then icon = nil end
+    local row = { index = index, entry = entry, ready = ready, icon = icon, name = name, total = tonumber(total) }
+    if batch then
+        batch.rows[index] = row
+        return
+    end
+    -- Legacy unframed rows have no total and no INFO_END.
+    ApplyBossRow(row)
+    AP.After(0.08, function() AP:Fire("SERVER_SYNC_UPDATED", prefix) end, "ap_wv2_wboss_fire")
+end
+
+-- Hardmode SendInfo returns exactly 40 known bosses, then a separate
+-- marathon trailer. Other domains and older formats need their own read.
+local function CoversCooldowns(rows)
+    for i = 1, 40 do
+        local row = rows[i]
+        if not row or row.total ~= 40 or row.entry ~= 910059 + i then return false end
+    end
+    for entry in pairs(wb.cd) do
+        if entry ~= MARATHON and (entry < 910060 or entry > 910099) then return false end
+    end
+    return true
+end
+
+local function FinishWaveInfo(request, prefix)
+    local batch = wb.pendingWave
+    if not batch or request ~= batch.id then return end
+    wb.pendingWave, wb.expectedWave = nil, nil
+    wb.completedWave, wb.lastWaveAt = request, batch.stamp
+    SyncBossClock(batch.stamp, batch.at)
+    for _, row in pairs(batch.rows) do ApplyBossRow(row, batch.stamp) end
+    wb.trailerExpected = CoversCooldowns(batch.rows) and GetTime() or nil
+    GotRead("ACMSG_WV2_INFO")
+    wb.loaded = true
+    AP:Fire("SERVER_SYNC_UPDATED", prefix)
+end
+
+-- Two messages have first=1. The trailer after WV2_INFO_END only contains
+-- marathon counters. It cannot satisfy a queued full cooldown request.
+local function ReceiveMarathon(now, ready, wins, losses)
+    if wb.marathonAt and now < wb.marathonAt then return false end
+    wb.marathonAt, wb.marathonDone, wb.marathonFail = now, wins, losses
+    if not wb.fullAt or now >= wb.fullAt then
+        wb.cd[MARATHON] = ready > 0 and ready or nil
+    end
+    return true
+end
+
+local function ReplaceCooldowns(now)
+    -- Keep newer WaveTrial rows, including explicit ready=0 clears.
+    local previous = wb.cd
+    wb.cd, wb.fullAt, wb.loaded = {}, now, true
+    for entry, version in pairs(waveVersions) do
+        if version > now then
+            wb.cd[entry] = previous[entry]
+        else
+            waveVersions[entry] = nil
+        end
+    end
+    if wb.marathonAt and wb.marathonAt > now then wb.cd[MARATHON] = previous[MARATHON] end
+    GotRead("ACMSG_WB_CD")
+end
+
+local function ReceiveCooldowns(msg, prefix)
+    local stamp, first, chunk, extra = strsplit("\t", msg)
+    local now = tonumber(stamp)
+    if not now or now <= 0 or not chunk or extra or (first ~= "0" and first ~= "1") then return end
+    local marathon, done, failed = chunk:match("^909999:(%d+);909998:(%d+);909997:(%d+);?$")
+    if first == "1" and marathon then
+        if not ReceiveMarathon(now, tonumber(marathon), tonumber(done), tonumber(failed)) then return end
+        if wb.trailerExpected and GetTime() - wb.trailerExpected <= 1.2 and now >= wb.lastWaveAt then
+            GotRead("ACMSG_WB_CD")
+        end
+        wb.trailerExpected = nil
+    else
+        if first == "0" and now ~= wb.fullAt then return end
+        if wb.fullAt and now < wb.fullAt then return end
+        if chunk:sub(1, 1) == ";" or chunk:find(";;", 1, true) then return end
+        local updates = {}
+        for pair in chunk:gmatch("[^;]+") do
+            local entry, ready = pair:match("^(%d+):(%d+)$")
+            if not entry or tonumber(entry) <= 0 then return end
+            updates[tonumber(entry)] = tonumber(ready)
+        end
+        if first == "1" then ReplaceCooldowns(now) end
+        for entry, ready in pairs(updates) do
+            if entry == WINS then
+                wb.marathonDone = ready
+            elseif entry == LOSSES then
+                wb.marathonFail = ready
+            elseif now >= (waveVersions[entry] or 0)
+                and (entry ~= MARATHON or now >= (wb.marathonAt or 0)) then
+                wb.cd[entry] = ready
+            end
+        end
+    end
+    SyncBossClock(now)
+    AP:Fire("SERVER_SYNC_UPDATED", prefix)
+end
+
+local whResets = {}
 local SRV_HANDLERS = {
+    ASMSG_IB_OPEN = function() GotRead("ACMSG_IB_OPEN") end,
     ASMSG_IB_RESET = function(msg)
         local a = { strsplit("\t", msg) }
         SS.ib.byGuid = {}
@@ -155,7 +317,9 @@ local SRV_HANDLERS = {
         SS.ib.capMax = tonumber(a[8]) or SS.ib.capMax
         SS.ib.sfxBatch = (tonumber(a[9]) == 1)
         SS.ib.loaded = true
-        SS.ib.fullLoaded = ((tonumber(a[1]) or 0) == 0)
+        SS.ib.expectedCount = tonumber(a[1])
+        SS.ib.loadingAt = GetTime()
+        SS.ib.fullLoaded = SS.ib.expectedCount == 0
     end,
 
     ASMSG_IB_ITEM = function(msg)
@@ -207,7 +371,9 @@ local SRV_HANDLERS = {
 
     ASMSG_IB_DONE = function(_, prefix)
         SS.ib.loaded = true
-        SS.ib.fullLoaded = true
+        SS.ib.fullLoaded = not SS.ib.expectedCount or #SS.ib.items >= SS.ib.expectedCount
+        SS.ib.incomplete = not SS.ib.fullLoaded
+        SS.ib.loadingAt, SS.ib.expectedCount = nil, nil
         if type(SS.onIBUpdate) == "function" then SS.onIBUpdate(prefix) end
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
         AP:Fire("ATTUNE_UPDATED", prefix)
@@ -232,6 +398,7 @@ local SRV_HANDLERS = {
     end,
 
     ASMSG_IB_WORN = function(msg)
+        if msg == "" or msg:match("^%d+:%d+") then GotRead("ACMSG_IB_WORN") end
         SS.ib.worn = SS.ib.worn or {}
         for k in pairs(SS.ib.worn) do SS.ib.worn[k] = nil end
         for sl, t in msg:gmatch("(%d+):(%d+)") do
@@ -243,6 +410,17 @@ local SRV_HANDLERS = {
     ASMSG_WH_RESET = function(msg)
         local src = msg:match("^(%S+)")
         src = src and src:lower() or nil
+        -- A single reset may also be an incremental update. Only a fresh
+        -- set of all three snapshots replaces a pending WhereItems read.
+        if src == "bk" or src == "ib" or src == "pl" then
+            local now = GetTime()
+            whResets[src] = now
+            if whResets.bk and whResets.ib and whResets.pl
+                and now - math.min(whResets.bk, whResets.ib, whResets.pl) < 3 then
+                GotRead("ACMSG_WH_SYNC")
+                whResets = {}
+            end
+        end
         if src == "bk" then SS.wh.bk = {}
         elseif src == "pl" then SS.wh.pl = {}
         elseif src == "ib" then SS.wh.ib = {}; SS.wh.ibg = {} end
@@ -327,6 +505,7 @@ local SRV_HANDLERS = {
     end,
 
     ASMSG_RB_OPEN = function(_, prefix)
+        GotRead("ACMSG_RB_OPEN")
         SaveRBCacheToDB()
         AP:Fire("ATTUNE_UPDATED", prefix)
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
@@ -384,81 +563,10 @@ local SRV_HANDLERS = {
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
     end,
 
-    ASMSG_WB_CD = function(msg, prefix)
-        local now, first, chunk = strsplit("\t", msg)
-        SS.wb.srvNow = tonumber(now)
-        SS.wb.locSnap = GetTime()
-        if first == "1" then
-            SS.wb.cd = {}
-            SS.wb.marathonDone = 0
-            SS.wb.marathonFail = 0
-        end
-        if chunk and chunk ~= "" then
-            for pr in chunk:gmatch("[^;]+") do
-                local e, r = strsplit(":", pr)
-                local eid, rdy = tonumber(e), tonumber(r)
-                if eid == 909998 then
-                    SS.wb.marathonDone = rdy or 0
-                elseif eid == 909997 then
-                    SS.wb.marathonFail = rdy or 0
-                elseif eid and rdy then
-                    SS.wb.cd[eid] = rdy
-                end
-            end
-        end
-        SS.wb.loaded = true
-        AP:Fire("SERVER_SYNC_UPDATED", prefix)
-    end,
-
-    ASMSG_WV2_WEEK = function(msg)
-        local a = { strsplit("\t", msg) }
-        local srvNow = tonumber(a[3])
-        if srvNow and srvNow > 0 then
-            SS.wb.srvNow = srvNow
-            SS.wb.locSnap = GetTime()
-        end
-    end,
-
-    ASMSG_WV2_WBOSS = function(msg, prefix)
-        local a = { strsplit("\t", msg) }
-        local wIdx = tonumber(a[2])
-        local entry = tonumber(a[4])
-        if not entry then return end
-        local readyU = tonumber(a[6])
-        local iconPath = (a[7] and a[7] ~= "" and a[7] ~= "0") and a[7] or nil
-        if wIdx and wIdx > 0 then SS.wb.idx[entry] = wIdx end
-        if iconPath then SS.wb.icons[entry] = iconPath end
-        if readyU and readyU > 0 then
-            SS.wb.cd[entry] = readyU
-        elseif readyU == 0 then
-            SS.wb.cd[entry] = nil
-        end
-        if a[8] and a[8] ~= "" then
-            SS.wb.names[entry] = a[8]
-            local mirrorE = nil
-            if entry >= 90060 and entry <= 90099 then
-                mirrorE = 910059 + (entry - 90059)
-            elseif entry >= 910060 and entry <= 910099 then
-                mirrorE = 90059 + (entry - 910059)
-            end
-            if mirrorE then
-                if not SS.wb.names[mirrorE] then SS.wb.names[mirrorE] = a[8] end
-                if iconPath and not SS.wb.icons[mirrorE] then SS.wb.icons[mirrorE] = iconPath end
-            end
-        end
-        if AP.After then
-            AP.After(0.08, function()
-                AP:Fire("SERVER_SYNC_UPDATED", prefix)
-            end, "ap_wv2_wboss_fire")
-        else
-            AP:Fire("SERVER_SYNC_UPDATED", prefix)
-        end
-    end,
-
-    ASMSG_WV2_INFO_END = function(_, prefix)
-        SS.wb.loaded = true
-        AP:Fire("SERVER_SYNC_UPDATED", prefix)
-    end,
+    ASMSG_WB_CD = ReceiveCooldowns,
+    ASMSG_WV2_WEEK = ReceiveWaveWeek,
+    ASMSG_WV2_WBOSS = ReceiveWaveBoss,
+    ASMSG_WV2_INFO_END = FinishWaveInfo,
 
     ASMSG_MPLUS_M_VAULT = function(msg, prefix)
         SS.vault.quick = tonumber(msg) or 0
@@ -496,6 +604,7 @@ local SRV_HANDLERS = {
     ASMSG_MPLUS_VAULT_END = function(_, prefix)
         local p = SS.vault.pending
         if not p then return end
+        GotRead("ACMSG_MPLUS_VAULT")
         SS.vault.pending = nil
         for k, v in pairs(p) do SS.vault[k] = v end
         SS.vault.resetAt = GetTime() + (p.resetIn or 0)
@@ -591,7 +700,8 @@ end)
 function AP.HasValdrisPendingOps(vp)
     vp = vp or (AP.serverSync and AP.serverSync.valdris)
     if not vp then return false end
-    return (vp.pendingBankTake ~= nil)
+    return (vp.batch ~= nil)
+        or (vp.pendingBankTake ~= nil)
         or (vp.pendingBankReturn ~= nil)
         or (vp.pendingUnequip ~= nil)
         or (vp.pendingRelocate ~= nil)
@@ -619,10 +729,10 @@ function AP.IsValdrisBusy(includeFrame, extraGraceSec)
     return false
 end
 
-function AP:RequestWhereItemsSync(force)
+function AP:RequestWhereItemsSync(force, sharedCooldown)
     local now = (type(GetTime) == "function" and GetTime()) or 0
     if not force then
-        if (now - (SS.wh.lastReqAt or 0)) < 15 then
+        if (SS.wh.lastReqAt or 0) > 0 and (now - SS.wh.lastReqAt) < 15 then
             return false
         end
         local pwh = rawget(_G, "PRIME_WhereItems")
@@ -634,11 +744,14 @@ function AP:RequestWhereItemsSync(force)
             return false
         end
     end
-    SS.wh.lastReqAt = now
     if type(AP.QueueServerRequest) == "function" then
-        return AP:QueueServerRequest("ACMSG_WH_SYNC", "")
+        local queued = AP:QueueServerRequest("ACMSG_WH_SYNC", "", sharedCooldown)
+        if queued then whResets = {} end
+        return queued
     end
-    return SendAddonWhisp("ACMSG_WH_SYNC", "")
+    local sent = SendAddonWhisp("ACMSG_WH_SYNC", "")
+    if sent then SS.wh.lastReqAt = now end
+    return sent
 end
 
 function AP:RequestWorldBossCD(force)
@@ -646,20 +759,23 @@ function AP:RequestWorldBossCD(force)
     local wt = rawget(_G, "WaveTrial")
     if wt and wt.enabled and type(wt.RequestBosses) == "function" then
         local needWv = force or not (wt.D and wt.D.bosses and wt.D.bosses.list and #wt.D.bosses.list > 0)
-        if needWv and (now - (SS.wb.wvReqAt or 0)) >= 12 then
-            SS.wb.wvReqAt = now
-            pcall(wt.RequestBosses)
+        if needWv and not RecentRead("ACMSG_WV2_INFO", 12)
+            and ((SS.wb.wvReqAt or 0) <= 0 or (now - SS.wb.wvReqAt) >= 12) then
+            local ok, sent = pcall(wt.RequestBosses)
+            if ok and sent ~= false then SS.wb.wvReqAt = now end
         end
     end
-    if not force and (now - (SS.wb.lastReq or 0)) < 15 then return false end
-    SS.wb.lastReq = now
+    if not force and (SS.wb.lastReq or 0) > 0 and (now - SS.wb.lastReq) < 15 then return false end
     if type(AP.QueueServerRequest) == "function" then
         return AP:QueueServerRequest("ACMSG_WB_CD")
     end
-    return SendSrv("ACMSG_WB_CD")
+    local sent = SendSrv("ACMSG_WB_CD")
+    if sent then SS.wb.lastReq = now end
+    return sent
 end
 
 function AP:OpenItemBank()
+    if RecentRead("ACMSG_IB_OPEN", 1) then return false end
     return SendAddonWhisp("ACMSG_IB_OPEN", "")
 end
 
@@ -680,6 +796,7 @@ function AP:PutAllToItemBank(tabMode)
 end
 
 function AP:OpenResourceBank()
+    if RecentRead("ACMSG_RB_OPEN", 0.35) then return false end
     return SendSrv("ACMSG_RB_OPEN", "")
 end
 
@@ -692,13 +809,14 @@ function AP:ToggleDisperseAlert()
     local d = AP:GetDisperseSummary()
     local newVal = not d.alertOn
     local pd = rawget(_G, "PRIME_Disperse")
+    if not SendSrv("ACMSG_DSP_PREF", newVal and "1" or "0") then return false end
     if pd then pd.alertOn = newVal end
     SS.dsp.alertOn = newVal
-    return SendSrv("ACMSG_DSP_PREF", newVal and "1" or "0")
+    return true
 end
 
 function AP:RequestMPlusVault()
-    return SendSrv("ACMSG_MPLUS_VAULT", "")
+    return AP:QueueServerRequest("ACMSG_MPLUS_VAULT", "")
 end
 
 function AP:GetMPlusVaultSummary()
@@ -1048,13 +1166,16 @@ do
             if not entry or entry <= 0 then return end
             local idx = (recMeta and recMeta.idx) or SS.wb.idx[entry] or GetWorldBossIndex(entry)
             local existing = (idx and byIdx[idx]) or seen[entry]
-            local readyUnix = SS.wb.cd[entry] or (recMeta and recMeta.readyUnix) or 0
+            -- WaveTrial caches readyAt for missing entries. A newer complete
+            -- cooldown snapshot is authoritative even when a boss is absent.
+            local cached = not wb.fullAt and not waveVersions[entry] and (entry ~= MARATHON or not wb.marathonAt)
+            local readyUnix = SS.wb.cd[entry] or (cached and recMeta and recMeta.readyUnix) or 0
             local rem = 0
-            if recMeta and recMeta.readyAt and recMeta.readyAt > nowLoc then
-                rem = recMeta.readyAt - nowLoc
-            elseif nowOffset > 0 and readyUnix > nowOffset then
+            if nowOffset > 0 and readyUnix > nowOffset then
                 rem = readyUnix - nowOffset
-            elseif recMeta and recMeta.remSec and recMeta.remSec > 0 then
+            elseif cached and recMeta and recMeta.readyAt and recMeta.readyAt > nowLoc then
+                rem = recMeta.readyAt - nowLoc
+            elseif cached and recMeta and recMeta.remSec and recMeta.remSec > 0 then
                 rem = recMeta.remSec
             end
 
@@ -1173,8 +1294,8 @@ function AP:SetAutoAbsorbGroupBit(bitVal, on)
     AP.autoSwap = AP.autoSwap or {}
     local cur = AP.autoSwap.groupMask or 3
     local nxt = ToggleBitVal(cur, bitVal, 32, on)
+    if not SendSetting("ACMSG_AAMASK_SET", tostring(nxt)) then return nil end
     AP.autoSwap.groupMask = nxt
-    SendSrv("ACMSG_AAMASK_SET", tostring(nxt))
     AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
     return nxt
 end
@@ -1183,8 +1304,8 @@ function AP:SetAutoAbsorbQualBit(bitVal, on)
     AP.autoSwap = AP.autoSwap or {}
     local cur = AP.autoSwap.qualMask or 60
     local nxt = ToggleBitVal(cur, bitVal, 64, on)
+    if not SendSetting("ACMSG_AAQUAL_SET", tostring(nxt)) then return nil end
     AP.autoSwap.qualMask = nxt
-    SendSrv("ACMSG_AAQUAL_SET", tostring(nxt))
     AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
     return nxt
 end
@@ -1193,8 +1314,8 @@ function AP:SetAutoSellQualBit(bitVal, on)
     if not (AP.autoSwap and AP.autoSwap.unlocked) then return nil end
     local cur = AP.autoSwap.sellMask or 0
     local nxt = ToggleBitVal(cur, bitVal, 64, on)
+    if not SendSetting("ACMSG_AS_QMASK_SET", tostring(nxt)) then return nil end
     AP.autoSwap.sellMask = nxt
-    SendSrv("ACMSG_AS_QMASK_SET", tostring(nxt))
     AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
     return nxt
 end
@@ -1203,16 +1324,16 @@ function AP:SetAutoSellSrcBit(bitVal, on)
     if not (AP.autoSwap and AP.autoSwap.unlocked) then return nil end
     local cur = AP.autoSwap.srcMask or 2
     local nxt = ToggleBitVal(cur, bitVal, 4, on)
+    if not SendSetting("ACMSG_AS_SRC_SET", tostring(nxt)) then return nil end
     AP.autoSwap.srcMask = nxt
-    SendSrv("ACMSG_AS_SRC_SET", tostring(nxt))
     AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
     return nxt
 end
 
 function AP:SetAutoSellConfirm(on)
     if not (AP.autoSwap and AP.autoSwap.unlocked) then return false end
+    if not SendSetting("ACMSG_AS_CONFIRM_SET", on and "1" or "0") then return false end
     AP.autoSwap.confirm = on and true or false
-    SendSrv("ACMSG_AS_CONFIRM_SET", AP.autoSwap.confirm and "1" or "0")
     AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
     return true
 end
@@ -1241,6 +1362,7 @@ end
 ---------------------------------------------------------------------------
 do
     local function HasParagonServerData()
+        if AP.paragon and AP.paragon.isParagonHT and (AP.paragon.maxXP or 0) > 0 then return true end
         local sd = rawget(_G, "serverData")
         if type(sd) == "table" and ((tonumber(sd.level) or 0) > 0 or (tonumber(sd.expMax) or 0) > 0) then
             return true
@@ -1254,8 +1376,15 @@ do
         local pLvl = (type(UnitLevel) == "function" and tonumber((UnitLevel("player")))) or 0
         if pLvl < 80 then return end
         if not force and HasParagonServerData() then return end
-        AP.After(delaySec or 4.6, function()
+        local afterRead = AP.AfterServerRead or AP.After
+        afterRead(delaySec or 4.6, function()
             if not force and HasParagonServerData() then return end
+            if RecentRead("ACMSG_PARAGON_DATA_REQUEST", 5) then
+                if not force and attempt < 2 then
+                    ScheduleParagonSafeRequest(false, 5.1, attempt + 1)
+                end
+                return
+            end
             local pc = rawget(_G, "ParagonCore")
             if type(pc) ~= "table" or type(pc.RequestData) ~= "function" then return end
             local now = (type(GetTime) == "function" and GetTime()) or 0
@@ -1270,9 +1399,12 @@ do
                 ScheduleParagonSafeRequest(force, math_max(0.10, 0.48 - sinceW), attempt)
                 return
             end
-            AP._lastAddonWhispAt = now
-            AP._whisperHoldUntil = math_max(AP._whisperHoldUntil or 0, now + 0.50)
-            pcall(pc.RequestData, true)
+            local ok, sent = pcall(pc.RequestData, true)
+            if ok and sent ~= false then
+                AP._lastAddonWhispAt = now
+                AP._whisperHoldUntil = math_max(AP._whisperHoldUntil or 0, now + 0.50)
+                GotRead("ACMSG_PARAGON_DATA_REQUEST")
+            end
             if not force and attempt < 2 then
                 AP.After(5.0, function()
                     if not HasParagonServerData() then
@@ -1307,44 +1439,27 @@ do
     local origReqSync = AP.RequestServerSync
     if type(origReqSync) == "function" then
         function AP:RequestServerSync(force, opts)
-            if not origReqSync(self, force, opts) then return false end
+            local queued, reuseTop = origReqSync(self, force, opts)
+            if not queued then return false end
             TryHookParagonShow()
             local isLogin = (type(opts) == "table" and opts.login == true) and not force
             local isUiOpen = (type(opts) == "table" and opts.uiOpen == true) and not force
-            local activeTab = (type(opts) == "table" and opts.tab) or nil
-            -- On passive UI open of "top" / "sets" / "settings", do NOT burst WH_SYNC / WB_CD / PARAGON;
-            -- those sync lazily when the user actually visits "bags" or "server" (or clicks manual refresh).
-            if isUiOpen then
-                if (activeTab == "bags" or activeTab == "server") and not SS.wh.loaded then
-                    AP.After(1.6, function()
-                        if not AP.IsInCombat() and not SS.wh.loaded then
-                            AP:RequestWhereItemsSync(false)
-                        end
-                    end, "ap_sync_wh")
+            -- OpenUI owns tab timers and checks visibility again when they fire.
+            if isUiOpen then return true end
+            -- Stagger login/manual reads to avoid competing with the Atlas queue.
+            local afterRead = AP.AfterServerRead or AP.After
+            afterRead(isLogin and 6.0 or 2.0, function()
+                if force or not SS.wh.loaded then
+                    AP:RequestWhereItemsSync(force, reuseTop and 5 or nil)
                 end
-                if activeTab == "server" and not SS.wb.loaded then
-                    AP.After(2.2, function()
-                        if not AP.IsInCombat() and not SS.wb.loaded then
-                            AP:RequestWorldBossCD(false)
-                        end
-                    end, "ap_sync_wb")
-                end
-                return true
-            end
-            -- Stagger secondary requests so they never collide with the server's 250ms whisper anti-flood
-            -- (firing ACMSG_ATC_SUMMARY + ACMSG_WH_SYNC + ACMSG_WB_CD + ACMSG_PARAGON_DATA_REQUEST in 0ms
-            -- caused the server to silently drop ACMSG_PARAGON_DATA_REQUEST on /reload!).
-            AP.After(isLogin and 6.0 or 2.0, function()
-                if not AP.IsInCombat() and (force or not SS.wh.loaded) then
-                    AP:RequestWhereItemsSync(false)
-                end
-            end, "ap_sync_wh")
+            end, force and "ap_manual_wh" or "ap_sync_wh")
+            if force and type(opts) == "table" and opts.tab == "top" then return true end
             if not isLogin then
-                AP.After(2.6, function()
-                    if not AP.IsInCombat() and (force or not SS.wb.loaded) then
+                afterRead(2.6, function()
+                    if force or not SS.wb.loaded then
                         AP:RequestWorldBossCD(force)
                     end
-                end, "ap_sync_wb")
+                end, force and "ap_manual_wb" or "ap_sync_wb")
             end
             ScheduleParagonSafeRequest(force == true, force and 2.8 or 4.6, 1)
             return true
@@ -1423,7 +1538,7 @@ do
             if wornTbl or (type(pib) == "table" and type(pib.worn) == "table") then
                 AP.forgeEquip = AP.forgeEquip or {}
                 for slot = 1, 18 do
-                    if AP.forgeEquip[slot] == nil then
+                    if not AP.forgeMapLoaded and AP.forgeEquip[slot] == nil then
                         local wt = (wornTbl and wornTbl[slot]) or (pib and pib.worn and pib.worn[slot - 1])
                         if type(wt) == "number" and wt >= 0 then
                             AP.forgeEquip[slot] = wt
@@ -1977,7 +2092,7 @@ function SyncTab.BuildLeftCard(skin, box, leftCard)
     local unlockBtn = skin.MakeBtn(leftCard, 148, 24, "Разблокировать", "dark")
     unlockBtn:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -10, 10)
     unlockBtn:SetScript("OnClick", function()
-        if AP:GetAutoSwapSummary().unlocked then AP:RequestServerSync(true) else AP:PromptUnlockAutoSell() end
+        if AP:GetAutoSwapSummary().unlocked then AP:RequestFilterSync() else AP:PromptUnlockAutoSell() end
     end)
 
     return {
@@ -2254,11 +2369,16 @@ function SyncTab.BuildWorldBossList(skin, box, wbListBox, wbHdr)
         box.wbRows[i] = r
     end
 
-    local hasActiveCD = false
-    local function refreshWBBosses()
+    local elapsedCD = 0
+    local refreshWBBosses
+    local function TickCooldowns(_, elapsed)
+        elapsedCD = elapsedCD + elapsed
+        if elapsedCD >= 1 then refreshWBBosses() end
+    end
+    refreshWBBosses = function()
         box.wbData = AP:GetWorldBossList({ includeAll = true })
         local rdyCnt, totCnt = 0, 0
-        hasActiveCD = false
+        local hasActiveCD = false
         for _, b in ipairs(box.wbData) do
             if not b.ready then hasActiveCD = true end
             if not b.isMarathon then
@@ -2273,8 +2393,10 @@ function SyncTab.BuildWorldBossList(skin, box, wbListBox, wbHdr)
             wbHdr:SetText("|cffffd200Мировые боссы|r")
         end
         wbListBox.sf:SetTotal(#box.wbData, true)
+        elapsedCD = 0
+        wbListBox:SetScript("OnUpdate", hasActiveCD and TickCooldowns or nil)
     end
-    return refreshWBBosses, function() return hasActiveCD end
+    return refreshWBBosses
 end
 
 function SyncTab.RelayoutColumns(box, ui)
@@ -2465,8 +2587,7 @@ function AP.BuildServerSyncTab(parent)
         left = SyncTab.BuildLeftCard(skin, box, leftCard),
         right = SyncTab.BuildRightStorage(skin, box, rightCard),
     }
-    local refreshWBBosses, hasActiveCD = SyncTab.BuildWorldBossList(skin, box, ui.right.wbListBox, ui.right.wbHdr)
-    ui.refreshWBBosses = refreshWBBosses
+    ui.refreshWBBosses = SyncTab.BuildWorldBossList(skin, box, ui.right.wbListBox, ui.right.wbHdr)
 
     function box.RelayoutColumns()
         SyncTab.RelayoutColumns(box, ui)
@@ -2476,18 +2597,8 @@ function AP.BuildServerSyncTab(parent)
     end
 
     box:SetScript("OnShow", function()
-        AP:RequestWorldBossCD(false)
         if box.RefreshData then box.RefreshData() end
     end)
-    local wbAcc = 0
-    box:SetScript("OnUpdate", function(_, el)
-        wbAcc = wbAcc + (el or 0)
-        if wbAcc < 1.0 then return end
-        wbAcc = 0
-        if not ui.right.wbListBox:IsShown() or not hasActiveCD() then return end
-        refreshWBBosses()
-    end)
-
     return box
 end
 end

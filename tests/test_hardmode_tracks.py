@@ -240,6 +240,7 @@ function CreateFrame(ftype, name, parent, template)
         return "CENTER", UIParent, "CENTER", 0, 0
     end
     function f:ClearAllPoints() self._lastPoint = nil end
+    function f:GetParent() return self._parent end
     function f:SetAllPoints() end
     function f:SetSize(w, h) self._w = w; self._h = h end
     function f:SetWidth(w) self._w = w end
@@ -420,6 +421,26 @@ function AP:RegisterCallback(ev, fn) AP._cbs[ev] = AP._cbs[ev] or {}; table.inse
 function AP:Fire(ev, ...) for _, fn in ipairs(AP._cbs[ev] or {}) do pcall(fn, ev, ...) end end
 function AP.After(sec, fn) pcall(fn) end
 function AP.Norm(s) return string.lower(tostring(s or "")) end
+-- Suites 1–21 use a synthetic core. Suite 41 exercises these helpers with
+-- the real core, including bank visibility, suffixes and Russian text.
+AP.LowerText = AP.Norm
+function AP.VisitInventoryLinks(visit)
+    for bag = 0, 4 do
+        for slot = 1, GetContainerNumSlots(bag) or 0 do
+            local link = GetContainerItemLink(bag, slot)
+            if link then
+                local result = visit(link, bag, slot, false)
+                if result then return result end
+            end
+        end
+    end
+end
+function AP:ResolveZoneReference(ref, hint)
+    local id = type(ref) == "number" and ref or nil
+    local zone = id and self.Data.Zones[id]
+    return id, (zone and zone.name) or (not id and ref) or hint
+end
+function AP.CompareZoneItems(a, b) return a.id < b.id end
 function AP.ExtractItemId(l) return tonumber(tostring(l):match("(%d+)")) end
 function AP.IsCombatLocked()
     return (type(InCombatLockdown) == "function" and InCombatLockdown() and true) or false
@@ -658,6 +679,10 @@ function AP:GetMilestonesSummary() return { done = 100, claimable = 0, loaded = 
 function AP:GetScanProgress() return false, 0, 0 end
 function AP:GetActiveDailyGift() return { active = false } end
 function AP:GetEquippedAttuneProgress() return { xpMult = 1, guildPct = 0, questsToFinishAllNormal = 0, questsToFinishAllDungeon = 0 } end
+function AP:GetAttuneXPBonuses()
+    return { xpMult = 1, guildPct = 0, talkXP = 40, normalXP = 100, groupXP = 200, dungeonXP = 350 }
+end
+function AP.FormatXPBonuses() return "Без бонусов", "Без бонусов" end
 function AP:GetParagonInfo()
     local sd = rawget(_G, "serverData")
     local p = AP.paragon or {}
@@ -2062,8 +2087,8 @@ def run_tests():
     _G._TickAll(0.45)
     assert(_G._SENT_SRV[#_G._SENT_SRV].prefix == "ACMSG_IPROG_QUERY" and _G._SENT_SRV[#_G._SENT_SRV].body == "0:2",
         "After IB item arrives in 0:2, must query 0:2 after anti-flood gap! got=" .. tostring(_G._SENT_SRV[#_G._SENT_SRV].body))
-    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:2:9021:63021:0:0:1:10:0\t\tНаручи", "WHISPER", "TestHero")
-    assert(_G._SENT_SRV[#_G._SENT_SRV].prefix == "ACMSG_IPROG_DO" and _G._SENT_SRV[#_G._SENT_SRV].body == "0:2:9021",
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:2:8802:63021:0:0:1:10:0\t\tНаручи", "WHISPER", "TestHero")
+    assert(_G._SENT_SRV[#_G._SENT_SRV].prefix == "ACMSG_IPROG_DO" and _G._SENT_SRV[#_G._SENT_SRV].body == "0:2:8802",
         "When cooldown elapsed, INFO st=0 must immediately fire ACMSG_IPROG_DO without extra tick delay! got=" .. tostring(_G._SENT_SRV[#_G._SENT_SRV].prefix))
     local doSentAt20 = _G._TIME
     _G._TIME = _G._TIME + 0.15
@@ -2071,7 +2096,10 @@ def run_tests():
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_RESULT", "0:0:2:63021:0:1:9099\tГотово", "WHISPER", "TestHero")
     assert(AP.serverSync.valdris.nextDoAt and math.abs(AP.serverSync.valdris.nextDoAt - (resultAt20 + 3.15)) < 0.05,
         "Cooldown nextDoAt must anchor to RESULT arrival time + safe margin (not DO send time)! got diff=" .. tostring((AP.serverSync.valdris.nextDoAt or 0) - resultAt20))
+    -- No FORGE_MAP in AP_CORE_SHIM: the echoed source is not proof of arrival.
     _G._TickAll(0.35)
+    assert(AP.serverSync.valdris.pendingRelocate, "Do not return the source before the bag event!")
+    _G._TickAll(2.2)
     assert(AP.forgeBag[0][2] == 1 and _G._SENT_ADDON[#_G._SENT_ADDON].prefix == "ACMSG_IB_PUT" and _G._SENT_ADDON[#_G._SENT_ADDON].body == "255:24",
         "Done bank item 0:2 must return via ACMSG_IB_PUT 255:24 after anti-flood gap! got=" .. tostring(_G._SENT_ADDON[#_G._SENT_ADDON].prefix) .. ":" .. tostring(_G._SENT_ADDON[#_G._SENT_ADDON].body))
 
@@ -2984,20 +3012,30 @@ def run_real_attune_parser_core_tests():
     AP:OpenUI("summary")
     local sp = AttuneParserFrame and AttuneParserFrame.tabPanels and AttuneParserFrame.tabPanels.summary
     local c2Txt = sp and sp._c2 and sp._c2.body and sp._c2.body:GetText() or ""
-    assert(c2Txt:find("x3.75", 1, true) and c2Txt:find("Гильдия +25%", 1, true), "Card 2 must show x3.75 (not x3.7) and Гильдия +25%! got=" .. c2Txt)
-    assert(c2Txt:find("x1.56", 1, true) and c2Txt:find("Титаническая +25%", 1, true) and c2Txt:find("карта x0.5", 1, true) and c2Txt:find("x2 не стак.", 1, true), "Card 2 must show live dlvlBonus, mapXP & non-stacking notice! got=" .. c2Txt)
+    assert(c2Txt:find("375", 1, true) and c2Txt:find("Гильдия +25%", 1, true), "Card 2 must show the 375 XP quest award and Гильдия +25%! got=" .. c2Txt)
+    assert(not c2Txt:find("x1.56", 1, true) and c2Txt:find("Титаническая +25%", 1, true) and c2Txt:find("в этой зоне 50% опыта", 1, true) and c2Txt:find("удвоение действует один раз", 1, true), "Card 2 must show live dlvlBonus, mapXP & non-stacking notice! got=" .. c2Txt)
     assert(c2Txt:find("0 зол.", 1, true) and not c2Txt:find("~0g", 1, true), "Card 2 must use зол. instead of ~0g!")
-    assert(c2Txt:find("все поглощены на 100%", 1, true) and not c2Txt:find("~0 кв.", 1, true), "Card 2 must show completed status when eq.count==0!")
+    assert(c2Txt:find("Нет данных для расчёта", 1, true) and not c2Txt:find("поглощены на 100%", 1, true), "Unknown item progress must not imply completion!")
     sp._c2._xpHelpBtn._scripts.OnEnter(sp._c2._xpHelpBtn)
     local hf = _G.AP_XPHelpFrame
     assert(hf and hf:IsShown(), "Hovering Правила опыта (?) must open opaque AP_XPHelpFrame!")
-    local hTxt = hf.body:GetText()
-    assert(hTxt:find("+30%", 1, true) and hTxt:find("+60%", 1, true) and hTxt:find("+120%", 1, true) and hTxt:find("+200%", 1, true), "Help popup must document exact chat difficulty XP bonuses!")
-    assert(hTxt:find("Наксрамас x0.5", 1, true) and hTxt:find("1040174", 1, true), "Help popup must document mapXP and Newbie Blessing cap!")
+    assert(hf.page.id == "items" and hf.rows[3][3]:GetText():find("375", 1, true))
     sp._c2._xpHelpBtn._scripts.OnLeave(sp._c2._xpHelpBtn)
-    assert(not hf:IsShown(), "OnLeave must hide unpinned help popup!")
+    for i = 1, 5 do _TickAll(0.1) end
+    assert(not hf:IsShown(), "OnLeave must hide unpinned help after the mouse transfer interval")
     sp._c2._xpHelpBtn._scripts.OnClick(sp._c2._xpHelpBtn)
-    assert(hf:IsShown() and hf.pinned, "Clicking Правила опыта (?) must pin help popup open!")
+    assert(hf:IsShown() and hf.pinned, "Clicking help must pin the popup")
+    hf.tabs.dungeons._scripts.OnClick(hf.tabs.dungeons)
+    assert(hf.intro:GetText():find("В чате показан бонус героя", 1, true))
+    for i, expected in ipairs({30, 60, 120, 200}) do
+        serverData.dlvl = i
+        assert(AP:GetParagonXPBreakdown().paragonDlvlChatBonus == expected, "Character XP table mismatch")
+    end
+    hf.tabs.paragon._scripts.OnClick(hf.tabs.paragon)
+    local hTxt = hf.intro:GetText()
+    assert(hTxt:find("в этой зоне 50% опыта", 1, true) and not hTxt:find("1040174", 1, true),
+        "Help must show the actual map effect without internal spell IDs")
+    assert(px.paragonX2Sources[2] == "Благословение новичка", "Recognize the newbie blessing")
     sp._c2._xpHelpBtn._scripts.OnLeave(sp._c2._xpHelpBtn)
     assert(hf:IsShown(), "OnLeave must keep pinned help popup visible!")
     hf.closeBtn._scripts.OnClick(hf.closeBtn)
@@ -3831,6 +3869,9 @@ def run_real_full_integrated_tests():
     local tpMM = _G.TalorianMinimapButton
     assert(apMM and apMM.badgeWrap and apMM.icon and apMM._scripts.OnEnter, "25.3: AttuneParserMinimapButton must have Prime badgeWrap & icon!")
     assert(tpMM and tpMM.icon and tpMM.UpdateVisualState and tpMM._scripts.OnEnter, "25.3: TalorianMinimapButton must have UpdateVisualState & icon!")
+    assert(tpMM:GetParent() == Minimap and tpMM:GetFrameStrata() == Minimap:GetFrameStrata()
+        and tpMM:GetFrameLevel() > Minimap:GetFrameLevel(),
+        "25.3: Talorian minimap icon must stay above the map without covering the journal header")
     local okTT1 = pcall(apMM._scripts.OnEnter, apMM)
     local okTT2 = pcall(tpMM._scripts.OnEnter, tpMM)
     assert(okTT1 and okTT2, "25.3: Minimap button tooltips must render cleanly!")
@@ -5263,22 +5304,26 @@ def run_suite_33_version_check_and_github(include_talorian=True):
         "33.5a: 1.6.999999 spoof must be rejected and NEVER touch DB!")
     assert(AP:GetVersionSecurityStats().lastRejectReason == "invalid_ver", "33.5a2: invalid_ver reason")
 
-    -- 33.5b: Realistic unsigned +1 bump rejected; 2nd strike mutes sender
-    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:1.6.9", "GUILD", "SneakyTroll")
+    -- 33.5b: Exercise a newer release even after a minor version bump.
+    local major, minor, patch = AP.VERSION:match("^(%d+)%.(%d+)%.(%d+)$")
+    local nextVersion = tonumber(patch) < 99 and (major .. "." .. minor .. "." .. (patch + 1))
+        or (major .. "." .. (minor + 1) .. ".0")
+    assert(AP.IsPlausibleUpgrade(nextVersion, AP.VERSION), "33.5b: expected a plausible newer version")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:" .. nextVersion, "GUILD", "SneakyTroll")
     assert(AP:GetAvailableUpdateVersion() == nil and AP:GetVersionSecurityStats().lastRejectReason == "unsigned",
-        "33.5b: Unsigned V:1.6.9 must be rejected!")
-    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:1.6.9", "GUILD", "SneakyTroll")
+        "33.5b: Unsigned newer version must be rejected!")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:" .. nextVersion, "GUILD", "SneakyTroll")
     assert(AP:GetVersionSecurityStats().lastRejectReason == "unsigned_spoof", "33.5b2: 2nd unsigned spoof mutes sender")
-    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:1.6.9", "GUILD", "SneakyTroll")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "V:" .. nextVersion, "GUILD", "SneakyTroll")
     assert(AP:GetVersionSecurityStats().lastRejectReason == "sender_muted", "33.5b3: Muted sender dropped in O(1)")
 
-    -- 33.5c: Replayed current signature claimed as 1.6.9 -> RSA reject + instant mute
-    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.9:" .. AP.VERSION_SIG, "GUILD", "ReplayTroll")
+    -- 33.5c: Replayed current signature claimed for the next release -> RSA reject + instant mute
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:" .. nextVersion .. ":" .. AP.VERSION_SIG, "GUILD", "ReplayTroll")
     assert(AP:GetAvailableUpdateVersion() == nil and AP:GetVersionSecurityStats().lastRejectReason == "bad_signature",
-        "33.5c: Replayed signature for 1.6.9 must fail RSA and mute sender!")
+        "33.5c: Replayed signature for a different version must fail RSA and mute sender!")
 
     -- 33.5d: WHISPER channel spoofing blocked immediately
-    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.9:" .. AP.VERSION_SIG, "WHISPER", "DalaranSpammer")
+    _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:" .. nextVersion .. ":" .. AP.VERSION_SIG, "WHISPER", "DalaranSpammer")
     assert(AP:GetVersionSecurityStats().lastRejectReason == "bad_channel", "33.5d: WHISPER must be blocked!")
 
     -- 33.5e: Version-hopping sender muted immediately
@@ -5297,7 +5342,7 @@ def run_suite_33_version_check_and_github(include_talorian=True):
     local badBase = string.rep("A", 168)
     for b = 1, 6 do
         local fakeSig = badBase .. string.format("%03d", b)
-        _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:1.6.9:" .. fakeSig, "GUILD", "BotNet" .. b)
+        _G._FireEvent("CHAT_MSG_ADDON", "AP_VER", "S:" .. nextVersion .. ":" .. fakeSig, "GUILD", "BotNet" .. b)
     end
     assert(AP:GetVersionSecurityStats().lastRejectReason == "rsa_rate_limit",
         "33.5g: Multi-bot uncached RSA flood must hit rsa_rate_limit! got=" .. tostring(AP:GetVersionSecurityStats().lastRejectReason))
@@ -5505,7 +5550,7 @@ def run_suite_34_companions_morkel_xp(include_talorian=True):
     local sp = AttuneParserFrame.tabPanels.summary
     local c2Txt = sp._c2 and sp._c2.body and sp._c2.body:GetText() or ""
     local c3Txt = sp._c3 and sp._c3.body and sp._c3.body:GetText() or ""
-    assert(c2Txt:find("Дар Сб +100%", 1, true) and c2Txt:find("Эликс. погл. +100%", 1, true),
+    assert(c2Txt:find("Дар Субботы +100%", 1, true) and c2Txt:find("Эликсир поглощения +100%", 1, true),
         "34.2a: Card 2 must clarify additive +100% notation! got=" .. c2Txt)
     assert(not c3Txt:find("Огран. 80", 1, true),
         "34.2b: Card 3 must NOT show confusing 'Огран. 80' next to Доп. уровень! got=" .. c3Txt)
@@ -6229,6 +6274,7 @@ def run_suite_36_ibput_refund_and_valdris_perf():
     end
     AP.forgeBag = { [0] = { [1] = 0, [2] = 0, [3] = 0 }, [1] = {} }
     _G.PRIME_ItemBank = { items = {}, cap = 400 }
+    AP.serverSync.wh.loaded = true -- known empty index for the price ordering case
     local ipf = origCF("Frame", "ItemProgressFrame", UIParent)
     ipf:Show()
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_HELLO", "2:3:3000:120:1:1:1", "WHISPER", UnitName("player"))
@@ -10376,8 +10422,8 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         local oEqBags, oCHI4028 = AP:GetSetting("ibEquipFromBags"), _G.CursorHasItem
         local oAbsSet = _G.CustomAttuneAbsorbedSet
 
-        -- 40.28a: st=9 (NOT_ELIGIBLE: zero-stat/transmog/artifact) and st=21 (UNSUPPORTED: Mor'Kel) MUST persist
-        --         in AttuneParserDB.valdrisKnownSkip, while st=10 (NO_RULE) is purged and tracked per-tier in sessionNoRule!
+        -- 40.28a: Only Mor'Kel is account-wide. Status 9 can mean the class cannot use this
+        --         item, so it only applies to this login. NO_RULE is tier-specific.
         --         Also verify IPROG_TIER_KNOWN guard: st=26/9/2 with cur=0 must NEVER overwrite AP.forgeBag[0][1]=2!
         AttuneParserDB = AttuneParserDB or {}
         AttuneParserDB.valdrisKnownSkip = { [2265] = 9, [50015] = 10, [48640] = 21 }
@@ -10410,7 +10456,7 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         vp.running, vp.skip, vp.skipItem, vp.skipItemAny, vp.sessionNoRule = false, {}, {}, {}, {}
         vp.blockedByTier, vp.blockedRules, vp.absorbedMaxSession = {}, {}, {}
         local c4028a, t4028a = AP:GetValdrisCandidates(3)
-        assert(t4028a == 2, "40.28a1: Permanent st=9 (2265) must stay skipped while transient st=10 (50015) stays eligible! got=" .. tostring(t4028a))
+        assert(t4028a == 3, "40.28a1: Legacy status 9 and tier-dependent 10 cannot block this character! got=" .. tostring(t4028a))
         AP.forgeBag = { [0] = { [1] = 2 } }
         AP.forgeBagEid = { [0] = { [1] = 50015 } }
         -- st=26 (REFUND_LOCKED) and st=9 (NOT_ELIGIBLE) are NOT in IPROG_TIER_KNOWN -> must NOT clobber AP.forgeBag[0][1]=2 to 0!
@@ -10421,14 +10467,15 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:1:7001:50015:0:3:0:0:10\t\tНет правила", "WHISPER", UnitName("player"))
         _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:2:7002:47099:0:0:0:0:9\t\tНе улучшается", "WHISPER", UnitName("player"))
         _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IPROG_INFO", "0:2:7003:60099:0:0:1:0:21\t\tМоркель", "WHISPER", UnitName("player"))
-        assert(AttuneParserDB.valdrisKnownSkip[60099] == 21 and AttuneParserDB.valdrisKnownSkip[47099] == 9,
-            "40.28a2: Both st=21 (Mor'Kel) and st=9 (NOT_ELIGIBLE) must persist in valdrisKnownSkip!")
+        assert(AttuneParserDB.valdrisKnownSkip[60099] == 21 and not AttuneParserDB.valdrisKnownSkip[47099],
+            "40.28a2: Only status 21 can be persisted across characters!")
         assert(vp.sessionNoRule["50015:3"] == 10 and AP.forgeBag[0][1] == 3, "40.28a3: st=10 (NO_RULE) must be tracked per-tier in sessionNoRule and update forgeBag via IPROG_TIER_KNOWN!")
-        -- Now place a tier-0 copy of 50015 in 0:1: tier-3 NO_RULE on 50015 must NOT block tier-0 50015, while st=9 skips 47099/2265!
+        -- Now place a tier-0 copy of 50015 in 0:1: tier-3 NO_RULE on 50015 must NOT block tier-0 50015, while a current st=9 skips 47099 only!
         AP.forgeBag[0][1] = 0
         local c4028a2, t4028a2 = AP:GetValdrisCandidates(3)
-        assert(t4028a2 == 1 and c4028a2[1].eid == 50015, "40.28a4: Tier-3 NO_RULE (10) on 50015 must NOT block tier-0 50015, while st=9 skips 47099/2265! got=" .. tostring(t4028a2))
+        assert(t4028a2 == 2 and c4028a2[1].eid ~= 47099 and c4028a2[2].eid ~= 47099, "40.28a4: Tier-3 NO_RULE (10) on 50015 must NOT block tier-0 50015, while a current st=9 skips 47099 only! got=" .. tostring(t4028a2))
         AttuneParserDB.valdrisKnownSkip = nil
+        vp.classDenied = nil
 
         -- 40.28b: Zero hallucination — strict CustomAttuneItemStatus truth (no entry-only absSet/serverAbsorbedItems override),
         --         PRIME_ItemBank it.flags (bit 0 usable + bit 4 attunable), ATC_NoAttune (ATTBL_1209), passive whisper observer,
@@ -11724,6 +11771,36 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
     print(f"SUITE 40 FULL MODULE AUDIT REGRESSION: PASSED (include_talorian={include_talorian})")
 
 
+def run_lua_scenarios(suite, filename, include_talorian):
+    """Run each scenario with fresh timers, caches and real TOC order."""
+    rels = ap_toc_rels() + (ttp_toc_rels() if include_talorian else [])
+    sources = {}
+    for rel in rels:
+        with open(resolve_addon_path(rel), encoding="utf-8-sig") as src:
+            sources[rel] = src.read()
+    with open(os.path.join(os.path.dirname(__file__), filename), encoding="utf-8") as src:
+        scenarios = src.read()
+
+    def load_cases():
+        vm = lupa.LuaRuntime(unpack_returned_tuples=True)
+        vm.execute(WOW_SHIM)
+        for rel, source in sources.items():
+            vm.execute(source, name="@" + rel)
+        return vm.execute(scenarios, name="@" + filename)
+
+    cases = load_cases()
+    names = sorted(cases.keys())
+    assert names and (not include_talorian or any(name.startswith("tp_") for name in names))
+    for i, name in enumerate(names):
+        if i:
+            cases = load_cases()
+        try:
+            cases[name]()
+        except Exception as exc:
+            raise AssertionError(f"{suite}.{name}: {exc}") from exc
+        print(f"PASS {suite}.{name}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
@@ -11756,6 +11833,10 @@ if __name__ == "__main__":
             ("38", {"core", "ui", "auction", "itembank", "valdris", "morkel", "talorian", "serverhub"}, lambda: run_suite_38_final_audit_bugfixes(include_talorian=True)),
             ("39", {"core", "ui", "auction", "serversync", "itembank", "valdris", "morkel", "talorian", "serverhub", "analysis"}, lambda: run_suite_39_post_release_audit_tests(include_talorian=True)),
             ("40", {"core", "ui", "skin", "integrations", "serversync", "itembank", "valdris", "talorian", "analysis"}, lambda: run_suite_40_full_module_audit_tests(include_talorian=True)),
+            ("41", {"core", "ui", "auction", "serversync", "talorian", "serverhub", "analysis"}, lambda: run_lua_scenarios(41, "server_requests.lua", True)),
+            ("42", {"core", "ui", "timers", "talorian", "serverhub", "analysis"}, lambda: run_lua_scenarios(42, "timers.lua", True)),
+            ("43", {"core", "ui", "cache", "content", "talorian", "serverhub", "analysis"}, lambda: run_lua_scenarios(43, "cache_and_content.lua", True)),
+            ("44", {"valdris", "itembank", "serversync", "talorian"}, lambda: run_lua_scenarios(44, "valdris.lua", True)),
         ]
     else:
         if not args.quiet:
@@ -11779,6 +11860,10 @@ if __name__ == "__main__":
             ("38", {"core", "ui", "auction", "itembank", "valdris", "morkel"}, lambda: run_suite_38_final_audit_bugfixes(include_talorian=False)),
             ("39", {"core", "ui", "auction", "serversync", "itembank", "valdris", "morkel"}, lambda: run_suite_39_post_release_audit_tests(include_talorian=False)),
             ("40", {"core", "ui", "skin", "integrations", "serversync", "itembank", "valdris"}, lambda: run_suite_40_full_module_audit_tests(include_talorian=False)),
+            ("41", {"core", "ui", "auction", "serversync"}, lambda: run_lua_scenarios(41, "server_requests.lua", False)),
+            ("42", {"core", "ui", "timers"}, lambda: run_lua_scenarios(42, "timers.lua", False)),
+            ("43", {"core", "ui", "cache", "content"}, lambda: run_lua_scenarios(43, "cache_and_content.lua", False)),
+            ("44", {"valdris", "itembank", "serversync"}, lambda: run_lua_scenarios(44, "valdris.lua", False)),
         ]
 
     if args.suites and args.suites.strip().lower() != "all":

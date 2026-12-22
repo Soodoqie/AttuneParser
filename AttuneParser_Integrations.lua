@@ -24,7 +24,15 @@ do
     local ejOverlay
     local pendingOpen = nil
     local hookInstalled = false
-    local badgeTimer = 0
+    local watcher
+    local AfterOnce = AP.AfterOnce or AP.After
+    local function RefreshJournal()
+        AP:RefreshEJOverlay()
+    end
+    local function QueueJournalRefresh(delay)
+        local ej = rawget(_G, "EncounterJournal")
+        if ej and ej:IsShown() then AfterOnce(delay, RefreshJournal, "ap_ej_live") end
+    end
     local UpdateEJLootBadges
 
     local function BuildEJIndex(force)
@@ -774,22 +782,11 @@ do
         elseif p.zoneName then
             AP.Chat("|cff38bdf8[AttuneParser]|r Инст не найден в Путеводителе: " .. tostring(p.zoneName))
         end
-        AP.After(0.18, function()
-            if AP.RefreshEJOverlay then AP:RefreshEJOverlay() end
-        end, "ap_ej_post_open")
+        QueueJournalRefresh(0.18)
     end
 
     function AP:OpenEncounterJournal(zoneIdOrName, itemId, diffMask)
-        local zid, zName = nil, nil
-        if type(zoneIdOrName) == "number" then
-            zid = (AP.Data and AP.Data.TopMap and AP.Data.TopMap[zoneIdOrName]) or zoneIdOrName
-            local zm = AP.Data and AP.Data.Zones and AP.Data.Zones[zid]
-            zName = zm and zm.name or nil
-        elseif type(zoneIdOrName) == "string" and zoneIdOrName ~= "" then
-            zid = AP:FindZoneByName(zoneIdOrName)
-            local zm = zid and AP.Data and AP.Data.Zones and AP.Data.Zones[zid]
-            zName = (zm and zm.name) or zoneIdOrName
-        end
+        local zid, zName = self:ResolveZoneReference(zoneIdOrName)
 
         if zid and zid > 0 and type(AP.IsZoneInstance) == "function" and not AP:IsZoneInstance(zid) then
             AP.Print(tostring(zName or zid) .. " - открытая локация (не инст Путеводителя).")
@@ -845,9 +842,7 @@ do
         if pendingOpen then
             AP.After(0.06, ApplyPendingEJTarget, "ap_ej_apply")
         else
-            AP.After(0.08, function()
-                if AP.RefreshEJOverlay then AP:RefreshEJOverlay() end
-            end, "ap_ej_refresh")
+            QueueJournalRefresh(0.08)
         end
         return true
     end
@@ -1008,14 +1003,202 @@ do
         end
     end
 
+    -- A clamped sidecar moves over the journal when its edge hits the
+    -- screen. Fit the pair in FrameXML's left slot, preserving its anchor.
+    local originalScale, fittedScale, pendingFit
+    local function SetJournalScale(ej, scale)
+        if not ej then return end
+        local current = ej:GetScale()
+        if current ~= fittedScale then originalScale = nil end
+        local base = originalScale or current
+        local target = scale or base
+        if math.abs(current - target) > 0.0001 then
+            if InCombatLockdown() and ej:IsProtected() then return false end
+            ej:SetScale(target)
+        end
+        if target < base then
+            originalScale, fittedScale = base, ej:GetScale()
+        else
+            originalScale, fittedScale = nil, nil
+        end
+        return true
+    end
+
+    local journalSlots = { "left", "doublewide", "center", "right" }
+    local journalGap = 4
+
+    local journalRow, aurasChanged
+    local function ClearRow()
+        if journalRow and watcher then watcher:UnregisterEvent("UNIT_AURA") end
+        journalRow, aurasChanged = nil, nil
+    end
+
+    -- Measure the two candidate columns from the original journal top. A
+    -- debuff may push one candidate down into the damage meter below it.
+    local function ColumnTops(panel)
+        local left, right = journalRow.left - journalGap, journalRow.right + journalGap
+        local width, height = panel:GetWidth(), panel:GetHeight()
+        local leftTop, rightTop = journalRow.top, journalRow.top
+        local uiScale = UIParent:GetEffectiveScale()
+        for i = 1, DEBUFF_MAX_DISPLAY or 16 do
+            local icon = _G["DebuffButton" .. i]
+            if icon and icon:IsVisible() and icon:GetLeft() and icon:GetBottom() then
+                local ratio = icon:GetEffectiveScale() / uiScale
+                local below = icon:GetBottom() * ratio - journalGap
+                if below >= height and icon:GetTop() * ratio > journalRow.top - height then
+                    local l, r = icon:GetLeft() * ratio, icon:GetRight() * ratio
+                    if r > left - width and l < left then leftTop = math.min(leftTop, below) end
+                    if r > right and l < right + width then rightTop = math.min(rightTop, below) end
+                end
+            end
+        end
+        return leftTop, rightTop
+    end
+
+    local function PlaceRow(panel)
+        aurasChanged = nil
+        local leftTop, rightTop = ColumnTops(panel)
+        if journalRow.leftTop == leftTop and journalRow.rightTop == rightTop then return not pendingFit end
+        journalRow.leftTop, journalRow.rightTop = leftTop, rightTop
+        local width, height = panel:GetWidth(), panel:GetHeight()
+        local left, right = journalRow.left - journalGap, journalRow.right + journalGap
+        local uiScale = UIParent:GetEffectiveScale()
+        local before = math.min(1, left / width, leftTop / height)
+        local after = math.min(1, (UIParent:GetWidth() - right) / width, rightTop / height)
+        -- The panel fits if it ends either above the obstacle or beside it.
+        local function Reserve(frame)
+            if not (frame and frame.GetLeft and frame:IsVisible()) then return end
+            local l, r, t, d = frame:GetLeft(), frame:GetRight(), frame:GetTop(), frame:GetBottom()
+            if not (l and r and t and d) then return end
+            local ratio = frame:GetEffectiveScale() / uiScale
+            local above = t * ratio + journalGap
+            if r * ratio <= journalRow.left and d * ratio < leftTop then
+                local beside = left - r * ratio - journalGap
+                before = math.min(before, math.max(beside / width, (leftTop - above) / height))
+            end
+            if l * ratio >= journalRow.right and d * ratio < rightTop then
+                local beside = l * ratio - right - journalGap
+                after = math.min(after, math.max(beside / width, (rightTop - above) / height))
+            end
+        end
+        Reserve(Minimap)
+        local meter = PrimeSkada or Skada
+        if meter and meter.GetWindows then
+            for _, window in ipairs(meter:GetWindows() or {}) do Reserve(window.bargroup) end
+        end
+        local scale = math.max(before, after)
+        if scale < .8 then return false end
+        local onLeft = before > after or (before == after and journalRow.preferLeft)
+        local x = onLeft and left - width * scale or right
+        local top = onLeft and leftTop or rightTop
+        panel:SetScale(scale)
+        panel:SetPoint("TOPLEFT", UIParent, "TOPLEFT", x / scale, (top - UIParent:GetHeight()) / scale)
+        return true
+    end
+
+    -- The panel manager can leave another window beside the journal. Measure
+    -- the occupied row in UIParent units, without anchoring to protected peers.
+    local function DockBesideRow(ej, panel, preferLeft, sw)
+        if not GetUIPanel then return end
+        local left, right
+        local uiScale = UIParent:GetEffectiveScale()
+        for _, slot in ipairs(journalSlots) do
+            local other = GetUIPanel(slot)
+            if other and other ~= ej and other:IsShown() then
+                local l, r = other:GetLeft(), other:GetRight()
+                if not l or not r then return false end
+                local ratio = other:GetEffectiveScale() / uiScale
+                left = math.min(left or sw, l * ratio)
+                right = math.max(right or 0, r * ratio)
+            end
+        end
+        if not left then return end
+        if not SetJournalScale(ej) then return false end
+        local l, r, top = ej:GetLeft(), ej:GetRight(), ej:GetTop()
+        if not l or not r or not top then return false end
+        local ratio = ej:GetEffectiveScale() / uiScale
+        journalRow = {
+            left = math.min(left, l * ratio), right = math.max(right, r * ratio),
+            top = top * ratio, preferLeft = preferLeft,
+        }
+        if watcher then watcher:RegisterEvent("UNIT_AURA") end
+        return PlaceRow(panel)
+    end
+
+    local function DockJournal(ej, panel, preferLeft)
+        local gap = journalGap
+        local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+        local anchor, parent, rel, x, y = ej:GetPoint()
+        local w = panel:GetWidth() + gap
+        local scale = 1
+        if sw <= 0 or sh <= 0 then return false end
+        local besideRow = DockBesideRow(ej, panel, preferLeft, sw)
+        if besideRow ~= nil then return besideRow end
+        if parent == UIParent and ej:GetParent() == UIParent and anchor == rel
+            and (anchor == "TOPLEFT" or anchor == "CENTER") then
+            local current = ej:GetScale()
+            local base = current == fittedScale and originalScale or current
+            local width, height
+            if anchor == "TOPLEFT" then
+                if x * base < w then preferLeft = false end
+                width = (x + ej:GetWidth()) * base + (preferLeft and 0 or w)
+                height = math.max(ej:GetHeight() * base, panel:GetHeight()) - y * base
+            else
+                local half = ej:GetWidth() * base / 2
+                if sw / 2 - half - math.abs(x) * base < w then preferLeft = x > 0 end
+                width = 2 * (half + math.max(math.abs(x) * base, w - math.abs(x) * base))
+                height = math.max(ej:GetHeight() * base, panel:GetHeight()) + 2 * math.abs(y) * base
+            end
+            scale = math.min(1, sw / width, sh / height)
+            -- The client can reject a protected resize during combat. Do not
+            -- let clamping cover the journal while waiting for a safe refit.
+            if not SetJournalScale(ej, base * scale) then return false end
+        else
+            SetJournalScale(ej)
+            local ratio = ej:GetEffectiveScale() / UIParent:GetEffectiveScale()
+            local left = (ej:GetLeft() or 0) * ratio
+            local right = sw - (ej:GetRight() or 0) * ratio
+            if (preferLeft and left or right) < w then preferLeft = left > right end
+            scale = math.min(1, math.max(left, right) / w, sh / panel:GetHeight())
+        end
+        if scale <= 0 then return false end
+        if math.abs(panel:GetScale() - scale) > 0.0001 then panel:SetScale(scale) end
+        if preferLeft then
+            panel:SetPoint("TOPRIGHT", ej, "TOPLEFT", -gap, 0)
+        else
+            panel:SetPoint("TOPLEFT", ej, "TOPRIGHT", gap, 0)
+        end
+        return true
+    end
+
+    local function SetDockVisible(fits)
+        if fits then
+            pendingFit = nil
+            if not ejOverlay:IsShown() then ejOverlay:Show() end
+        else
+            pendingFit = true
+            if ejOverlay:IsShown() then ejOverlay:Hide() end
+        end
+    end
+
     local function AnchorEJOverlay()
         if not ejOverlay then return end
+        if ejOverlay._dragging then return end
         local ej = rawget(_G, "EncounterJournal")
         local docked = AP:GetSetting("ejDocked") ~= false
         if ejOverlay.dockBtn and ejOverlay.dockBtn.label then
             ejOverlay.dockBtn.label:SetText(docked and "Открепить" or "Прикрепить")
         end
+        pendingFit = nil
+        ClearRow()
         ejOverlay:ClearAllPoints()
+        if docked and ej then
+            SetDockVisible(DockJournal(ej, ejOverlay, AP:GetSetting("ejOverlaySide") == "LEFT"))
+            return
+        end
+        SetJournalScale(ej)
+        ejOverlay:SetScale(1)
+        ejOverlay:Show()
         if not docked then
             local pos = AP:GetSetting("ejFramePos")
             if type(pos) == "table" and pos.point and pos.x and pos.y then
@@ -1023,16 +1206,15 @@ do
                 return
             end
         end
-        if not ej then
-            ejOverlay:SetPoint("RIGHT", UIParent, "RIGHT", -24, 0)
-            return
-        end
-        local side = AP:GetSetting("ejOverlaySide")
-        if side == "LEFT" then
-            ejOverlay:SetPoint("TOPRIGHT", ej, "TOPLEFT", -4, 0)
-        else
-            ejOverlay:SetPoint("TOPLEFT", ej, "TOPRIGHT", 4, 0)
-        end
+        ejOverlay:SetPoint("RIGHT", UIParent, "RIGHT", -24, 0)
+    end
+
+    local function DetachJournal(panel)
+        local ratio = panel:GetEffectiveScale() / UIParent:GetEffectiveScale()
+        local x, y = panel:GetLeft() * ratio, panel:GetTop() * ratio - UIParent:GetHeight()
+        AP:SetSetting("ejFramePos", { point = "TOPLEFT", relPoint = "TOPLEFT", x = x, y = y })
+        AP:SetSetting("ejDocked", false)
+        AnchorEJOverlay()
     end
 
     local function EnsureEJOverlay()
@@ -1048,16 +1230,17 @@ do
             self._dragging = true
             self:StartMoving()
         end)
-        f:SetScript("OnDragStop", function(self)
+        local function stopDrag(self)
             if not self._dragging then return end
-            self._dragging = false
+            self._dragging = nil
             self:StopMovingOrSizing()
-            local pt, _, rpt, x, y = self:GetPoint(1)
-            if pt then
-                AP:SetSetting("ejFramePos", { point = pt, relPoint = rpt or pt, x = math.floor(x + 0.5), y = math.floor(y + 0.5) })
-            end
-            AP:SetSetting("ejDocked", false)
-            AnchorEJOverlay()
+            return true
+        end
+        -- Closing the journal cancels the drag. A late mouse release
+        -- must not detach or reopen the now hidden overlay.
+        f:SetScript("OnHide", stopDrag)
+        f:SetScript("OnDragStop", function(self)
+            if stopDrag(self) then DetachJournal(self) end
         end)
         f:SetClampedToScreen(true)
         f:Hide()
@@ -1078,11 +1261,8 @@ do
                 AP:SetSetting("ejFramePos", nil)
                 AP:SetSetting("ejDocked", true)
             else
-                local pt, _, rpt, x, y = f:GetPoint(1)
-                if pt then
-                    AP:SetSetting("ejFramePos", { point = pt, relPoint = rpt or pt, x = math.floor(x + 0.5), y = math.floor(y + 0.5) })
-                end
-                AP:SetSetting("ejDocked", false)
+                DetachJournal(f)
+                return
             end
             AnchorEJOverlay()
         end)
@@ -1255,13 +1435,23 @@ do
 
     function AP:RefreshEJOverlay()
         local ej = rawget(_G, "EncounterJournal")
-        if not ej or not ej:IsShown() or AP:GetSetting("showEJOverlay") == false then
+        local visible = ej and ej:IsShown()
+        local overlay = AP:GetSetting("showEJOverlay") ~= false
+        if watcher then
+            watcher.elapsed = 0
+            if visible and (overlay or AP:GetSetting("showEJBadges") ~= false) then watcher:Show()
+            else watcher:Hide() end
+        end
+        if not visible or not overlay then
+            ClearRow()
+            pendingFit = nil
             if ejOverlay then ejOverlay:Hide() end
+            if fittedScale then SetJournalScale(ej) end
+            if visible then UpdateEJLootBadges() end
             return
         end
         local ov = EnsureEJOverlay()
         AnchorEJOverlay()
-        ov:Show()
 
         local ctx = AP:GetCurrentEJContext()
         local scope = AP:GetSetting("scope")
@@ -1462,17 +1652,40 @@ do
         UpdateEJLootBadges()
     end
 
+    local function RefitJournal()
+        if pendingFit or (ejOverlay and ejOverlay:IsShown()) then
+            AnchorEJOverlay()
+        elseif fittedScale then
+            SetJournalScale(rawget(_G, "EncounterJournal"))
+        end
+    end
+
+    local function QueueRowRefit()
+        if ejOverlay and (pendingFit or ejOverlay:IsShown()) and AP:GetSetting("ejDocked") ~= false then
+            AfterOnce(0, RefitJournal, "ap_ej_layout")
+        end
+    end
+
     local function TryHookEJ()
         if hookInstalled then return end
         local ej = rawget(_G, "EncounterJournal")
         if not ej then return end
         hookInstalled = true
 
+        if type(UpdateUIPanelPositions) == "function" and type(hooksecurefunc) == "function" then
+            hooksecurefunc("UpdateUIPanelPositions", QueueRowRefit)
+        end
+
         ej:HookScript("OnShow", function()
-            AP.After(0.05, function() AP:RefreshEJOverlay() end, "ap_ej_onshow")
+            QueueJournalRefresh(0.05)
         end)
         ej:HookScript("OnHide", function()
+            ClearRow()
+            pendingFit = nil
+            if AP.Cancel then AP.Cancel("ap_ej_live") end
+            watcher:Hide()
             if ejOverlay then ejOverlay:Hide() end
+            if fittedScale then SetJournalScale(ej) end
         end)
 
         for _, fnName in ipairs({
@@ -1483,53 +1696,57 @@ do
         }) do
             if type(rawget(_G, fnName)) == "function" and type(hooksecurefunc) == "function" then
                 pcall(hooksecurefunc, fnName, function()
-                    AP.After(0.05, function() AP:RefreshEJOverlay() end, "ap_ej_hook")
+                    QueueJournalRefresh(0.05)
                 end)
             end
         end
 
-        local watcher = CreateFrame("Frame", nil, ej)
-        watcher:SetScript("OnUpdate", function(_, elapsed)
-            if AP:GetSetting("showEJOverlay") == false and AP:GetSetting("showEJBadges") == false then
-                return
+        watcher = CreateFrame("Frame", nil, ej)
+        watcher.elapsed = 0
+        watcher:Hide()
+        watcher:SetScript("OnEvent", function(_, _, unit)
+            if unit == "player" then aurasChanged = true end
+        end)
+        watcher:SetScript("OnUpdate", function(self, elapsed)
+            self.elapsed = self.elapsed + elapsed
+            if self.elapsed < 0.35 then return end
+            self.elapsed = 0
+            if not self:IsShown() then return end
+            if aurasChanged and journalRow and not ejOverlay._dragging then
+                SetDockVisible(PlaceRow(ejOverlay))
             end
-            badgeTimer = badgeTimer + elapsed
-            if badgeTimer >= 0.35 then
-                badgeTimer = 0
-                local ctx = AP:GetCurrentEJContext()
-                if ejOverlay and (ctx.zoneId ~= ejOverlay._curZoneId) then
-                    AP:RefreshEJOverlay()
-                else
-                    UpdateEJLootBadges()
-                end
+            if ejOverlay and (pendingFit or ejOverlay:IsShown()) and AP:GetCurrentEJContext().zoneId ~= ejOverlay._curZoneId then
+                RefreshJournal()
+            elseif AP:GetSetting("showEJBadges") ~= false then
+                UpdateEJLootBadges()
             end
         end)
+        QueueJournalRefresh(0.05)
     end
 
-    AP:RegisterCallback("ATTUNE_UPDATED", function()
-        local ej = rawget(_G, "EncounterJournal")
-        if ej and ej:IsShown() then
-            AP.After(0.12, function() AP:RefreshEJOverlay() end, "ap_ej_live")
-        end
-    end)
+    AP:RegisterCallback("ATTUNE_UPDATED", function() QueueJournalRefresh(0.12) end)
     AP:RegisterCallback("SETTINGS_UPDATED", function(_, k)
         if k == "showEJOverlay" or k == "ejOverlaySide" or k == "ejDocked" or k == "showEJBadges" or k == "scope" or k == "excludeHeavyQuests" or k == "excludeGreen" or k == "talorianMode" then
             AP:RefreshEJOverlay()
         end
     end)
-    AP:RegisterCallback("TALORIAN_BRIDGE_UPDATED", function()
-        local ej = rawget(_G, "EncounterJournal")
-        if ej and ej:IsShown() then
-            AP.After(0.08, function() AP:RefreshEJOverlay() end, "ap_ej_live")
-        end
-    end)
+    AP:RegisterCallback("TALORIAN_BRIDGE_UPDATED", function() QueueJournalRefresh(0.08) end)
 
     local ejEv = CreateFrame("Frame")
     ejEv:RegisterEvent("PLAYER_LOGIN")
     ejEv:RegisterEvent("ADDON_LOADED")
+    ejEv:RegisterEvent("DISPLAY_SIZE_CHANGED")
+    ejEv:RegisterEvent("UI_SCALE_CHANGED")
+    ejEv:RegisterEvent("PLAYER_REGEN_DISABLED")
+    ejEv:RegisterEvent("PLAYER_REGEN_ENABLED")
     ejEv:SetScript("OnEvent", function(_, event, a1)
         if event == "PLAYER_LOGIN" or (event == "ADDON_LOADED" and a1 == "Blizzard_EncounterJournal") then
             TryHookEJ()
+        elseif event == "PLAYER_REGEN_DISABLED" then
+            -- Damage meters can appear as combat starts.
+            QueueRowRefit()
+        elseif event ~= "ADDON_LOADED" and (pendingFit or fittedScale or (ejOverlay and ejOverlay:IsShown())) then
+            AfterOnce(0, RefitJournal, "ap_ej_layout")
         end
     end)
 end
