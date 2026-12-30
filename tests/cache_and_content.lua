@@ -58,7 +58,7 @@ end
 function cases.ap_source_and_spawn_replay()
     local id = 2100119
     local function packet(first, src, pt)
-        message("ASMSG_ATC_ITEM", id .. "\t" .. first .. "\t1:60576:6125:1008:17:MSV:" .. src)
+        message("ASMSG_ATC_ITEM", id .. "\t" .. first .. "\t1:60576:6125:1008:17:MSV:" .. src .. ":0:0:0:0:0")
         message("ASMSG_ATC_SPAWNS", "60576\t" .. first .. "\t1008:6125:50:" .. pt)
     end
     packet(1, "a", 1)
@@ -119,8 +119,16 @@ function cases.ap_suffix_counts_match_filtered_pool()
     assert(green.totalPool == 173 and green.randomSuffixNew == 54)
     CustomAttuneAbsorbedSet = { [2100119] = true }
     z = AP:GetZoneAnalysis(6125, { scope = "account", includeItems = true, excludeGreen = false })
+    -- Entry-wide completion does not identify a particular roll.
+    assert(z.newCount == 227 and z.forgeCount == 0)
+    CustomAttuneProgress = function(id, suffix)
+        if id == 2100119 and suffix == 0 then return 0 end
+        return -1
+    end
+    AP:InvalidateItemStatus(2100119)
+    z = AP:GetZoneAnalysis(6125, { scope = "account", includeItems = true, excludeGreen = false })
     assert(z.newCount == 226 and z.forgeCount == 1 and z.randomSuffixForge == 1)
-    assert(z.forgeByTier[0] == 1 and #z.forgeItems == 1 and z.forgeItems[1].gainRem == 0)
+    assert(z.forgeByTier[0] == 1 and #z.forgeItems == 1 and z.forgeItems[1].gainRem > 0)
 end
 
 function cases.ap_xp_no_extra_inventory_scan()
@@ -159,12 +167,12 @@ end
 function cases.ap_msv_key_and_limit()
     local function xp(l, m, k) return AP:GetAttuneInstanceXP(l, m, k) end
     close(xp(1, 1008).mobMult, 2)
-    close(xp(4, 1008).mobMult, 2.6)
-    assert(xp(4, 1008).cap == 5200 and xp(3, 1008).cap == 4800)
+    close(xp(4, 1008).mobMult, 4)
+    assert(xp(4, 1008).cap == 8000 and xp(3, 1008).cap == 6000)
     close(xp(1, 33, 1).mobMult, 1.2)
-    close(xp(1, 269, 21).mobMult, 1.35 * 1.4)
-    close(xp(1, 269, 22).mobMult, 1.35 * 1.44)
-    close(xp(1, 269, 99).mobMult, 1.35 * 3)
+    close(xp(1, 269, 21).mobMult, 1.2 * 1.4)
+    close(xp(1, 269, 22).mobMult, 1.2 * 1.44)
+    close(xp(1, 269, 99).mobMult, 1.2 * 3)
     assert(xp(1, 999999).mobMult == nil)
 end
 
@@ -178,8 +186,8 @@ function cases.ap_titan_instance_not_selection()
     local rank = AP.instanceRank
     assert(rank and rank.step == 10)
     local x = AP:GetAttuneInstanceXP(4, 1008, nil, rank)
-    assert(x.cap == 13000 and x.mobMult == 3.25)
-    assert(AP:GetAttuneInstanceXP(3, 1008, nil, rank).cap == 4800)
+    assert(x.cap == 20000 and x.mobMult == 5)
+    assert(AP:GetAttuneInstanceXP(3, 1008, nil, rank).cap == 6000)
     rankMessage(0)
     assert(not AP.instanceRank)
     rankMessage(2)
@@ -198,7 +206,7 @@ function cases.ap_paragon_live_and_passive()
     assert(AP:GetParagonXPBreakdown().paragonVowPct == 20)
     serverData = { level = 499, mapXP = 0, dlvl = 3, dlvlBonus = 15 }
     p = AP:GetParagonXPBreakdown()
-    assert(p.paragonVowPct == 0 and p.paragonMobMult == 0 and p.paragonDlvlBonus == 15)
+    assert(p.paragonVowPct == 20 and p.paragonMapXP == 50 and p.paragonDlvlBonus == 85)
 end
 
 function cases.ap_keep_permanent_bonuses_across_maps()
@@ -274,7 +282,7 @@ function cases.ap_map_ids_match_sources()
     end
     local n = 0
     for _ in pairs(maps) do n = n + 1 end
-    assert(n == 75 and maps[6125] and maps[4812])
+    assert(n == 80 and maps[6125] and maps[4812] and maps[6182] and maps[6932])
 end
 
 function cases.ap_no_duplicate_static_stats_pass()
@@ -314,6 +322,32 @@ local function rowText(hf, index)
     return table.concat(cells, "|")
 end
 
+function cases.ap_forge_help_rank_and_day()
+    serverData = {level=700,stat19=10,dlvl=4,dlvlBonus=100,mapXP=100}
+    local hf = xpHelp()
+    assert(page(hf,"forge"):find("после ответа",1,true))
+    local function click() hf.forgeSwitch._scripts.OnClick(hf.forgeSwitch) end
+    local rows = {}
+    for i=1,10 do
+        local bonus = i==10 and 6 or i/2
+        rows[i] = table.concat({i,1,1,0,0,1,bonus,bonus,0,0,0,0,0,0,0},":")
+    end
+    message("ASMSG_TITAN_RANK","10\t2\t10\t1\t10\t"..table.concat(rows,";"))
+    for i=1,10 do _TickAll(0.1) end
+    assert(hf.intro:GetText():find("Титан 10",1,true))
+    assert(rowText(hf,5)=="4. Титан|до 5%|5-10%|5-10%|15-20%")
+    assert(rowText(hf,15)=="Титан 10|5-10%|10-15%|5-10%|25-30%")
+    local nr,srv,addon = #_REGIONS,#_SENT_SRV,#_SENT_ADDON
+    click()
+    assert(rowText(hf,15)=="Титан 10|15-20%|15-20%|10-15%|50-55%")
+    assert(not AP:GetActiveDailyGift().isWednesday and hf.forgeSwitch:IsShown())
+    page(hf,"hero")
+    assert(not hf.forgeSwitch:IsShown() and rowText(hf,15)=="")
+    for i=1,12 do page(hf,"forge"); click(); click(); page(hf,"items") end
+    assert(#_REGIONS==nr and #_SENT_SRV==srv and #_SENT_ADDON==addon)
+    assert(page(hf,"forge"):find("Без Дара Среды",1,true))
+end
+
 function cases.ap_xp_help_explains_both_totals()
     IsInGuild = function() return true end
     IsSpellKnown = function(id) return id == 413025 end
@@ -342,7 +376,7 @@ function cases.ap_xp_help_explains_both_totals()
     assert(rowText(hf, 5) == "Дар и эликсир вместе|300|300|200" and rowText(hf, 6) == "")
     local dungeon = page(hf, "dungeons")
     assert(rowText(hf, 2) == "Необычная|+0%|+0%|+30%|4 000")
-    assert(rowText(hf, 5) == "Титаническая|+30%|+25%|+200%|5 200")
+    assert(rowText(hf, 5) == "Титаническая|+100%|+100%|+200%|8 000")
     assert(dungeon:find("15 минут", 1, true))
     local all = items .. paragon .. hero .. dungeon .. summary
     assert(not all:find("ilvl") and not all:find("%d%d%d%d%d%d") and not all:find("римерно", 1, true))
@@ -362,11 +396,11 @@ function cases.ap_xp_help_refreshes_without_new_hover()
     assert(hf.pinned and hf.page.id == "paragon")
     assert(rowText(hf, 3) == "Сложность|Титан 10 +85%|185" and rowText(hf, 6) == "Вехи|500 +10%|203")
     page(hf, "dungeons")
-    assert(hf.intro:GetText():find("13 000", 1, true))
+    assert(hf.intro:GetText():find("20 000", 1, true))
     rankMessage(0)
     for i = 1, 5 do _TickAll(0.1) end
-    assert(not hf.intro:GetText():find("13 000", 1, true) and hf.intro:GetText():find("без учёта ступени", 1, true))
-    assert(page(hf, "paragon"):find("ступени «Титана»", 1, true) and rowText(hf, 3) == "")
+    assert(not hf.intro:GetText():find("20 000", 1, true) and hf.intro:GetText():find("базовый Титан", 1, true))
+    assert(not page(hf, "paragon"):find("Ждём данные о ступени", 1, true) and rowText(hf, 3) == "Сложность|Титаническая +25%|125")
 end
 
 function cases.ap_xp_help_names_passive_bonus()
@@ -481,7 +515,7 @@ function cases.ap_xp_help_compact_card_keeps_detail()
     AP:Fire("XP_MODIFIERS_UPDATED")
     for i = 1, 5 do _TickAll(0.1) end
     local text = plain(card.body:GetText())
-    assert(text:find("до 125", 1, true) and text:find("Как идёт опыт?", 1, true))
+    assert(text:find("до 125", 1, true) and text:find("Опыт и ковка", 1, true))
     assert(text:find("Пыль", 1, true) and text:find("Нет данных для расчёта", 1, true))
     assert(hf:GetHeight() > 400 and rowText(hf, 6) == "Вехи|500 +10%|137")
 end
@@ -547,7 +581,7 @@ end
 function cases.tp_old_snapshot_suffixes_once()
     CustomAttuneAbsorbedSet = nil
     local key = UnitName("player") .. "@" .. GetRealmName()
-    TalorianTP_DB.zoneCache[key] = { ["4812:0"] = { t = 8, c = 1, n = 2, rn = 3, f = 1, rf = 1 } }
+    TalorianTP_DB.zoneCache[key] = { ["4812:0"] = { atlas = AP.Data.atlasRevision, t = 8, c = 1, n = 2, rn = 3, f = 1, rf = 1 } }
     local s = TP.GetZoneAnalysisCached(icc, nil, AP, nil, true)
     assert(s._fromSnapshot and s.newCount == 5 and s.forgeCount == 2)
 end
@@ -562,6 +596,23 @@ function cases.tp_unchanged_locks_reuse_epoch()
     GetNumSavedInstances = function() return 0 end
     TP.RefreshRaidLocks()
     assert(TP._lockEpoch == before + 1)
+end
+
+function cases.tp_ported_targets_are_analysis_only()
+    local calls = 0
+    TalorianTP_SetTarget = function() calls = calls + 1 end
+    TP.EnsureAttuneParserBridge()
+    AP.serverAttuneLoaded=true
+    for _,zone in ipairs({5035,6182,5088,4950,6932}) do
+        assert(not AP:HasTalorianDestination(zone))
+        assert(not TalorianTP_SelectZone(zone, "Нексус"))
+        for mode=1,2 do
+            assert(TalorianTP_OpenAnalysisForZone(zone,nil,{scope="account",diffId=mode,status="new"}))
+            local f=TalorianAnalysisFrame
+            assert(not f.targetBtn:IsShown() and f.itemRows[1]:IsShown() and f.itemRows[1].itemData)
+        end
+    end
+    assert(calls==0 and AP:HasTalorianDestination(4812))
 end
 
 function cases.tp_msv_gate_is_not_a_teleport()
@@ -588,7 +639,7 @@ function cases.tp_live_zone_wins_without_poisoning_saved_progress()
     CustomAttuneAbsorbedSet = nil
     AP.serverAttuneLoaded = false
     local key = UnitName("player") .. "@" .. GetRealmName()
-    TalorianTP_DB.zoneCache[key] = { ["4812:0"] = { t = 528, f = 10 } }
+    TalorianTP_DB.zoneCache[key] = { ["4812:0"] = { atlas = AP.Data.atlasRevision, t = 528, f = 10 } }
     message("ASMSG_ATC_ZONE", "6125\t1\t2100000:4:1:1:1:1:100")
     assert(TP.GetZoneAnalysisCached(icc, nil, AP, nil, true)._fromSnapshot)
     message("ASMSG_ATC_ZONE", "4812\t1\t51215:0:4:3:1:8:100")
@@ -612,6 +663,7 @@ function cases.tp_search_after_item_load()
     local opts = { status = "all", query = "SURVIVAL" }
     TalorianTP_OpenAnalysisForZone(4812, nil, opts)
     GetItemInfo = function(id) if id == 51215 then return "SURVIVAL" end end
+    AP:GetItemInfo(51215) -- client provided a new name while inspecting this item
     TalorianTP_OpenAnalysisForZone(4812, nil, opts)
     assert(TalorianAnalysisFrame.selTitle:GetText():find("Цитадель", 1, true))
 end

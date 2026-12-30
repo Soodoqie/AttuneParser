@@ -257,11 +257,16 @@ function cases.ap_cold_or_truncated_bank()
     sent("IB_OPEN", 1)
     recv("IB_RESET", "2\t100")
     recv("IB_DONE", "")
+    recv("IB_DONE", "")
     _TIME = _TIME + 1
     AP:RunValdrisStep()
-    assert(vp.bankWaitUntil and not ss.ib.fullLoaded)
+    assert(not vp.running and not ss.ib.fullLoaded and ss.ib.incomplete)
+    earned[0], bags[1] = 0, link(45111)
+    assert(not AP:StartValdrisAutoUpgrade())
     sent("IB_OPEN", 1)
     sent("IB_TAKE", 0)
+    sent("IPROG_DO", 0)
+    sent("IPROG_QUERY", 0)
 end
 
 function cases.ap_same_variant_swapped_during_return()
@@ -415,23 +420,50 @@ function cases.ap_mismatched_inventory_slot()
     sent("IPROG_DO", 0)
 end
 
+-- A deliberately independent native handler. It owns the busy flag and
+-- paid message. ATP may see the reply before its transport post-hook.
+local function nativeButton(early)
+    local f = ItemProgressFrame
+    f.LeftInset = CreateFrame("Frame", nil, f)
+    local button = CreateFrame("Button", "ItemProgressAllGo", f.LeftInset)
+    local busy
+    button:SetScript("OnClick", function()
+        if busy then return end
+        busy = true
+        local cfg = PrimeHelperCfg or {}
+        if early then early() end
+        SendServerMessage("ACMSG_IPROG_ALL", (cfg.eqOnly and "1:" or "0:") .. (({2,3,4})[cfg.qi] or 2))
+    end)
+    ss.tryHookValdris()
+    ss.tryHookValdris()
+    return function()
+        for _, name in ipairs({"PreClick","OnClick","PostClick"}) do
+            button:GetScript(name)(button, "LeftButton")
+        end
+    end
+end
+
 function cases.ap_batch_support_and_duplicate_click()
     setup()
     earned[0], inv[9] = 0, link(45111)
-    PrimeHelperCfg = {allBags = true, qi = 2}
+    PrimeHelperCfg = {eqOnly = false, qi = 2}
     GetRealmName = function() return "Hardmode" end
-    assert(not AP:StartValdrisBatch())
+    AP.isHardmode = true
+    recv("FORGE_MAP","")
+    local press = nativeButton()
+    assert(AP:StartValdrisBatch() and AP:StartValdrisBatch())
     sent("IPROG_ALL", 0)
-    recv("IPROG_ALL", "0:0:")
-    _TIME = _TIME + 6
-    assert(AP:StartValdrisBatch())
+    press()
+    press()
     assert(not AP:StartValdrisBatch() and not AP:StartValdrisAutoUpgrade())
     sent("IPROG_ALL", 1, "0:3")
     inv[9] = nil
     recv("IPROG_ALL", "1:0:")
+    recv("IPROG_ALL", "1:0:")
     _TickAll(0.38)
     assert(vp.batch)
     bags[3] = link(45111)
+    recv("FORGE_MAP","B:0:3:1")
     for i = 1, 8 do _TickAll(0.1) end
     assert(not vp.batch and inv[9] == link(45111) and bags[3] == nil)
     sent("IPROG_DO", 0)
@@ -440,10 +472,17 @@ end
 function cases.ap_batch_timeout_no_paid_retry()
     setup()
     earned[0], inv[9] = 0, link(45111)
-    PrimeHelperCfg = {qi = 3}
+    PrimeHelperCfg = {qi = 3, eqOnly = true}
+    recv("FORGE_MAP","")
     assert(AP:StartValdrisBatch())
+    nativeButton()()
+    inv[9], bags[2] = nil, link(45111)
+    recv("FORGE_MAP","B:0:2:1")
     _TickAll(9)
     assert(not vp.batch and not AP:StartValdrisBatch())
+    recv("IPROG_ALL", "1:0:")
+    _TickAll(0.6)
+    assert(not inv[9] and bags[2])
     sent("IPROG_ALL", 1, "1:4")
     sent("IPROG_DO", 0)
 end
@@ -465,10 +504,12 @@ function cases.ap_shift_click_controls()
     _TIME = _TIME + 2
     for _, only in ipairs({1, 0}) do
         for index = 1, 3 do
-            PrimeHelperCfg = {qi = index, allBags = only == 0}
+            PrimeHelperCfg = {qi = index, eqOnly = only == 1, allBags = only == 1}
             _SENT_SRV, _SENT_ADDON = {}, {}
             press()
             press()
+            sent("IPROG_ALL", 0)
+            nativeButton()()
             sent("IPROG_ALL", 1, only .. ":" .. (index + 1))
             recv("IPROG_ALL", "0:0:")
             _TickAll(0.5)
@@ -477,17 +518,283 @@ function cases.ap_shift_click_controls()
     end
 end
 
+function cases.ap_batch_primescope_and_throttle()
+    setup()
+    AP.isHardmode = true
+    PrimeHelperCfg = nil
+    earned[0], inv[9] = 0, link(45111)
+    recv("IPROG_HELLO", "2:3:2000:120:1:1:1")
+    AP:SetValdrisDelaySec(0.5)
+    assert(AP:GetValdrisEffectiveDelay() == 2)
+    ss.ibSplit.running = true
+    assert(not AP:StartValdrisBatch() and not AP:StartValdrisAutoUpgrade())
+    ss.ibSplit.running = false
+    local note
+    AP.Chat = function(line) note = line end
+    assert(AP:StartValdrisBatch())
+    assert(note:find("надетые и сумки", 1, true) and note:find("Улучшить всё", 1, true))
+    nativeButton()()
+    sent("IPROG_ALL", 1, "0:2")
+    assert(not AP:CanItemBankAutoEquipNow(true) and not AP:CanItemBankAutoPutNow(true))
+    recv("IPROG_ALL", "1:0:")
+    _TickAll(0.5)
+    assert(not vp.batch and (vp.nextDoAt or 0) <= _TIME)
+    sent("IPROG_QUERY", 0)
+    sent("IPROG_DO", 0)
+end
+
+function cases.ap_batch_unknown_or_duplicate()
+    setup()
+    AP.isHardmode, PrimeHelperCfg = true, {}
+    earned[0], bags[1], bags[2] = 0, link(45111), link(45111)
+    assert(not AP:StartValdrisBatch())
+    bags[2] = nil
+    GetContainerItemInfo = function() return "icon",1,true end
+    assert(not AP:StartValdrisBatch())
+    sent("IPROG_ALL",0)
+end
+
+function cases.ap_batch_equipped_checkbox()
+    setup()
+    AP.isHardmode, PrimeHelperCfg = true, {eqOnly=1}
+    earned[0], inv[9] = 0, link(45111)
+    assert(AP:StartValdrisBatch())
+    nativeButton()()
+    sent("IPROG_ALL",1,"1:2")
+end
+
+function cases.ap_native_early_reply_and_delayed_bag()
+    setup()
+    earned[-27], inv[9], bags[2] = 0, link(45111,-27), link(45111)
+    recv("FORGE_MAP","")
+    PrimeHelperCfg = {eqOnly=true}
+    nativeButton(function()
+        inv[9] = nil
+        recv("IPROG_ALL","1:0:")
+    end)()
+    assert(vp.batch and vp.batch.settle and not AP:StartValdrisBatch())
+    _TickAll(0.4)
+    bags[4] = link(45111,-27)
+    _TickAll(0.2)
+    assert(not inv[9] and bags[4])
+    recv("FORGE_MAP","B:0:4:1")
+    for i=1,10 do _TickAll(0.1) end
+    assert(not vp.batch and inv[9] == link(45111,-27) and bags[2] == link(45111) and not bags[4])
+    sent("IPROG_ALL",1,"1:2")
+    sent("IPROG_DO",0)
+end
+
+function cases.ap_native_transport_only_and_current_snapshot()
+    setup()
+    earned[0], inv[9] = 0, link(45111)
+    assert(AP:StartValdrisBatch())
+    inv[9], earned[-27] = link(45111,-27), 1
+    recv("FORGE_MAP","E:9:1")
+    SendServerMessage("ACMSG_IPROG_ALL","1:2")
+    assert(vp.batch and not AP:StartValdrisBatch() and not AP:StartValdrisAutoUpgrade())
+    inv[9], bags[3] = nil, link(45111,-27)
+    recv("FORGE_MAP","B:0:3:2")
+    recv("IPROG_ALL","1:0:")
+    for i=1,10 do _TickAll(0.1) end
+    assert(inv[9] == link(45111,-27) and not bags[3] and not vp.batch)
+    sent("IPROG_ALL",1)
+end
+
+function cases.ap_native_new_213_head_and_weapon()
+    setup()
+    GetItemInfo = function(item)
+        local id = AP.ExtractItemId(item)
+        if id == 2101000 then return "Дымчатый головной покров",link(id),3,213,80,"Доспехи","Латы",1,"INVTYPE_HEAD" end
+        if id == 2101008 then return "Топор-громокол",link(id),3,213,80,"Оружие","Топоры",1,"INVTYPE_2HWEAPON" end
+        return "Пыль",link(id),1,1,1,"","",1,""
+    end
+    earned[-27], earned[0] = 0, 0
+    inv[1], inv[16] = link(2101000,-27), link(2101008)
+    bags[1], bags[2], bags[3] = link(70017),link(70018),link(70019)
+    recv("FORGE_MAP","")
+    PrimeHelperCfg = {eqOnly=true,qi=2}
+    assert(AP:StartValdrisBatch())
+    nativeButton()()
+    inv[1], inv[16], bags[1] = nil, nil, nil
+    bags[4], bags[5] = link(2101008),link(2101000,-27)
+    recv("FORGE_MAP","B:0:4:1;B:0:5:1")
+    recv("IPROG_ALL","2:0:")
+    for i=1,15 do _TickAll(0.1) end
+    assert(not vp.batch and inv[1] == link(2101000,-27) and inv[16] == link(2101008))
+    assert(not bags[1] and not bags[4] and not bags[5] and not cursor)
+    sent("IPROG_ALL",1,"1:3")
+    sent("IPROG_DO",0)
+    -- A newly equipped off-hand must survive a delayed two-handed return.
+    earned[0] = 1
+    recv("FORGE_MAP","E:1:1;E:16:1")
+    SendServerMessage("ACMSG_IPROG_ALL","1:3")
+    inv[17], bags[4], inv[16] = link(2101007), inv[16], nil
+    recv("FORGE_MAP","B:0:4:2")
+    recv("IPROG_ALL","1:0:")
+    for i=1,15 do _TickAll(0.1) end
+    assert(not vp.batch and not inv[16] and inv[17] == link(2101007) and bags[4] == link(2101008))
+end
+
+function cases.ap_native_stop_pending_autoopen()
+    setup()
+    AP:SetSetting("valdrisAutoOpen",true)
+    earned[0], inv[9] = 0, link(45111)
+    recv("IPROG_OPEN","1")
+    _TickAll(0.08)
+    nativeButton()()
+    recv("IPROG_ALL","0:0:")
+    for i=1,35 do _TickAll(0.1) end
+    assert(not vp.running and not vp.batch and inv[9] and not next(bags))
+    sent("IPROG_ALL",1)
+    sent("IPROG_QUERY",0)
+    sent("IPROG_DO",0)
+end
+
+function cases.ap_native_declined_click_not_an_order()
+    setup()
+    earned[0], inv[9] = 0, link(45111)
+    nativeButton()
+    ItemProgressAllGo:GetScript("PreClick")(ItemProgressAllGo)
+    ItemProgressAllGo:GetScript("PostClick")(ItemProgressAllGo)
+    inv[9], bags[4] = nil, link(45111)
+    recv("IPROG_ALL","1:0:")
+    for i=1,15 do _TickAll(0.1) end
+    assert(not vp.batch and not inv[9] and bags[4] and not cursor)
+    sent("IPROG_ALL",0)
+end
+
+function cases.ap_native_ambiguous_or_interrupted()
+    setup()
+    earned[0] = 0
+    local lk = link(45111)
+    for _, mode in ipairs({"prior","duplicate","other","replaced","recent_swap","combat","unknown","declined","moved","occupied"}) do
+        bags, inv = {}, {[9]=lk}
+        if mode == "prior" then bags[1] = lk end
+        if mode == "occupied" then bags[4] = link(2100078) end
+        recv("FORGE_MAP","")
+        SendServerMessage("ACMSG_IPROG_ALL", mode == "unknown" and "1:6" or "1:2")
+        inv[9], bags[4] = nil, lk
+        if mode == "prior" then bags[1] = nil end
+        if mode == "duplicate" then bags[1] = lk end
+        if mode == "other" then inv[9] = link(45111,-98) end
+        if mode == "moved" then inv[8] = lk end
+        if mode == "recent_swap" then ss.ibEq.lastSwapAt=GetTime()-0.15 end
+        if mode == "replaced" or mode == "recent_swap" then
+            inv[9] = link(2100078)
+            _FireEvent("PLAYER_EQUIPMENT_CHANGED",9,true)
+            inv[9] = nil
+        end
+        _IN_COMBAT = mode == "combat"
+        recv("FORGE_MAP","B:0:4:1")
+        recv("IPROG_ALL",mode == "declined" and "0:1:error" or "1:0:")
+        for i=1,40 do _TickAll(0.1) end
+        _IN_COMBAT = false
+        assert(not vp.batch and not cursor and bags[4] == lk and inv[9] ~= lk,mode)
+    end
+    sent("IPROG_DO",0)
+end
+
+function cases.ap_native_unrelated_success_never_reverses_manual_removal()
+    setup()
+    for _, mode in ipairs({"unabsorbed","absent","wrong","unchanged","no_initial","stale","blacklist"}) do
+        earned[0], earned[-27] = mode == "unabsorbed" and -1 or 1, 0
+        bags, inv = {[1] = link(2100078,-27)}, {[9] = link(45111)}
+        AP.autoSwap.blacklist = mode == "blacklist" and {["45111:-1"]=true} or {}
+        if mode == "no_initial" then
+            inv[9] = nil
+            recv("FORGE_MAP","")
+            inv[9] = link(45111)
+        else
+            recv("FORGE_MAP", mode == "unchanged" and "E:9:1" or "B:0:4:1")
+        end
+        SendServerMessage("ACMSG_IPROG_ALL","0:2")
+        inv[9], bags[4] = nil, link(45111)
+        _FireEvent("PLAYER_EQUIPMENT_CHANGED",9,false)
+        recv("IPROG_ALL","1:0:")
+        if mode ~= "stale" then
+            local result = mode == "absent" and "" or mode == "wrong" and ";B:0:4:2" or ";B:0:4:1"
+            recv("FORGE_MAP","B:0:1:1" .. result)
+        end
+        for i=1,40 do _TickAll(0.1) end
+        assert(not vp.batch and not inv[9] and bags[4] and not cursor,mode)
+    end
+    sent("IPROG_DO",0)
+    sent("IPROG_QUERY",0)
+end
+
+function cases.ap_batch_no_space_or_unknown_link()
+    setup()
+    earned[0], inv[9] = 0, link(45111)
+    PrimeHelperCfg = {eqOnly=true}
+    for i=1,5 do bags[i] = link(2100078) end
+    assert(not AP:StartValdrisBatch())
+    bags[1] = nil
+    assert(AP:StartValdrisBatch())
+    bags[2] = "item:45111"
+    assert(not AP:StartValdrisBatch())
+    sent("IPROG_ALL",0)
+end
+
+function cases.ap_batch_skip_fully_absorbed_variant()
+    setup()
+    PrimeHelperCfg = {eqOnly=true}
+    earned[0], inv[9] = 0, link(45111)
+    earned[-27], inv[10] = 3, link(2100027,-27)
+    assert(AP:StartValdrisBatch()) -- FULLY_ABSORBED cannot spend dust
+    AP:SetSetting("valdrisMaxTier", 1)
+    assert(AP:StartValdrisBatch())
+    earned[-27] = 1
+    assert(not AP:StartValdrisBatch()) -- target reached, server could still charge
+    earned[-27], earned[0] = 3, 3
+    assert(not AP:StartValdrisBatch()) -- no candidates remain
+    sent("IPROG_ALL",0)
+end
+
+function cases.ap_native_same_click_two_observers()
+    setup()
+    PrimeHelperCfg = {eqOnly=true}
+    earned[0], inv[6] = 1, link(24109)
+    recv("FORGE_MAP","E:6:1")
+    local press = nativeButton(function()
+        -- Stock SendServerMessage and its inner whisper can both be observed.
+        AP._observeSync("ACMSG_IPROG_ALL", GetTime(), "1:2", true)
+    end)
+    press()
+    assert(vp.batch and vp.batch.worn and #vp.batch.worn == 1)
+    inv[6], bags[5] = nil, link(24109)
+    recv("IPROG_ALL","1:9:unabsorbed")
+    recv("FORGE_MAP","B:0:5:2")
+    for i=1,10 do _TickAll(0.1) end
+    assert(not vp.batch and inv[6] == link(24109) and not bags[5])
+    sent("IPROG_ALL", 1)
+    sent("IPROG_DO", 0)
+end
+
+function cases.ap_native_separate_orders_remain_ambiguous()
+    setup()
+    earned[0], inv[9] = 0, link(45111)
+    recv("FORGE_MAP","")
+    nativeButton()()
+    SendServerMessage("ACMSG_IPROG_ALL","0:2")
+    inv[9], bags[2] = nil, link(45111)
+    recv("FORGE_MAP","B:0:2:1")
+    recv("IPROG_ALL","1:0:")
+    for i=1,10 do _TickAll(0.1) end
+    assert(not vp.batch and not inv[9] and bags[2] and not cursor)
+    sent("IPROG_ALL", 2)
+end
+
 function cases.ap_batch_limits()
     setup()
     earned[0], inv[9] = 1, link(45111)
-    PrimeHelperCfg = {allBags = true, qi = 1}
+    PrimeHelperCfg = {eqOnly = false, qi = 1}
     assert(not AP:StartValdrisBatch()) -- may get forged again during bag pass
     AP:SetSetting("valdrisMaxTier", 1)
     earned[-97], inv[10] = 0, link(2100027, -97)
     assert(not AP:StartValdrisBatch()) -- capped item must not get a second paid step
     AP:SetSetting("valdrisMaxTier", 3)
     inv[10] = nil
-    PrimeHelperCfg.allBags = false
+    PrimeHelperCfg.eqOnly = true
     AP:SetSetting("valdrisIncludeEquipped", false)
     assert(not AP:StartValdrisBatch())
     AP:SetSetting("valdrisIncludeEquipped", true)

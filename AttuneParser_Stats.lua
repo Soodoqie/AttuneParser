@@ -14,13 +14,7 @@ local tinsert, tconcat, tsort = table.insert, table.concat, table.sort
 local STATS = {}
 AP.statsCalc = STATS
 
-local DIFF_MODS = {
-    [0] = { id = 0, short = "Обычн.", name = "Обычный (без штрафов)", dmg = 0,   heal = 0,   armor = 0,   avoid = 0,  mobHp = 1.00, color = "|cffcbd5e1" },
-    [1] = { id = 1, short = "1 Необ.", name = "1 Необычная",          dmg = -20, heal = -15, armor = 0,   avoid = 0,  mobHp = 1.48, color = "|cff1eff00" },
-    [2] = { id = 2, short = "2 Эпик",  name = "2 Эпическая",          dmg = -40, heal = -30, armor = -15, avoid = -15, mobHp = 2.18, color = "|cffbb79e8" },
-    [3] = { id = 3, short = "3 Лег.",  name = "3 Легендарная",        dmg = -60, heal = -50, armor = -45, avoid = -40, mobHp = 2.96, color = "|cffff8000" },
-    [4] = { id = 4, short = "4 Титан", name = "4 Титаническая",       dmg = -75, heal = -80, armor = -65, avoid = -75, mobHp = 3.80, color = "|cff00ffcc" },
-}
+local DIFF_MODS = AP.Rules.Difficulties
 
 -- 0-indexed equipment slots used by Custom_SlotEnchant (15 enchantable slots)
 local SLOT_ENCH_ORDER = { 0, 1, 2, 14, 4, 8, 9, 5, 6, 7, 10, 11, 15, 16, 17 }
@@ -832,7 +826,7 @@ local function ResolveParagonStatName(idx)
 end
 
 local function CollectParagonData()
-    local sd = rawget(_G, "serverData")
+    local sd = AP.paragonMods or rawget(_G, "serverData")
     local pst = rawget(_G, "ParagonStats")
     local sdHasData = (type(sd) == "table") and (
         (tonumber(sd.level) or 0) > 0
@@ -878,12 +872,16 @@ local function CollectParagonData()
             return res
         end
     end
-    res.level = tonumber(sd.level) or 0
-    res.lvlStep = tonumber(sd.lvlStep) or 100
+    local progress = AP:GetParagonInfo()
+    res.level = progress.isParagonHT and progress.level or tonumber(sd.level) or 0
+    res.lvlStep = math_max(1, tonumber(sd.lvlStep) or 100)
     res.lvlNext = tonumber(sd.lvlNext) or (math_floor(res.level / res.lvlStep) + 1) * res.lvlStep
     res.lvlPctStep = (tonumber(sd.lvlPct) or 250) / 100
     res.lvlBonusMaxPct = (tonumber(sd.lvlBonusMax) or 2500) / 100
-    if sd.lvlBonus ~= nil then
+    if res.level ~= tonumber(sd.level) then
+        res.lvlBonusPct = math_min(res.lvlBonusMaxPct, math_floor(res.level / res.lvlStep) * res.lvlPctStep)
+        res.lvlNext = (math_floor(res.level / res.lvlStep) + 1) * res.lvlStep
+    elseif sd.lvlBonus ~= nil then
         res.lvlBonusPct = (tonumber(sd.lvlBonus) or 0) / 100
     elseif type(pst) == "table" and type(pst.LevelBonus) == "function" then
         local okB, lb = pcall(pst.LevelBonus)
@@ -915,38 +913,33 @@ local function CollectParagonData()
     local function processStat(i)
         if seenIds[i] then return end
         seenIds[i] = true
-        local pts = 0
-        if type(pst) == "table" and type(pst.Spent) == "function" then
-            local okS, sp = pcall(pst.Spent, i)
-            if okS and tonumber(sp) then pts = tonumber(sp) end
+        local pts, val, def = AP.Rules.ParagonStat(sd, i, AP.paragonDefinitions, i == 19 and AP.Rules.defaultXPPerk or nil)
+        if pts == nil and not AP.paragonDefinitions and type(pst) == "table" and type(pst.Spent) == "function" then
+            local ok, spent = pcall(pst.Spent, i)
+            if ok then pts = tonumber(spent) end
+            val = nil
         end
-        if pts <= 0 then
-            local rawPts = tonumber(sd["stat" .. i]) or (type(sd.stats) == "table" and tonumber(sd.stats[i])) or 0
-            local pendPts = tonumber(sd["stat" .. i .. "Pending"]) or 0
-            pts = math_max(0, rawPts - pendPts)
-        end
-        if pts <= 0 then return end
-
+        if not pts or pts <= 0 then return end
         res.spentPoints = res.spentPoints + pts
         res.available = true
         local fb = PARAGON_FALLBACK_DEF[i]
-        local per100 = 0
-        local lim = (fb and fb.lim) or 0
-        if type(pst) == "table" and type(pst.Per) == "function" then
-            local okP, pv = pcall(pst.Per, i)
-            if okP and tonumber(pv) and tonumber(pv) > 0 then per100 = tonumber(pv) end
+        local lim = def and def.cap or (fb and fb.lim) or 0
+        if not val then
+            local per100 = (fb and fb.per) or 0
+            if type(pst) == "table" and type(pst.Per) == "function" then
+                local ok, per = pcall(pst.Per, i)
+                if ok and tonumber(per) then per100 = tonumber(per) end
+            end
+            if type(pst) == "table" and type(pst.Limit) == "function" then
+                local ok, limit = pcall(pst.Limit, i)
+                if ok and tonumber(limit) then lim = tonumber(limit) end
+            end
+            val = pts * per100 / 100
         end
-        if per100 <= 0 and fb then per100 = fb.per or 0 end
-        if type(pst) == "table" and type(pst.Limit) == "function" then
-            local okL, lv = pcall(pst.Limit, i)
-            if okL and tonumber(lv) then lim = tonumber(lv) end
-        end
-
-        local val = pts * (per100 / 100)
         local kind = (fb and fb.kind) or "other"
         local valStr = ""
         if kind == "unit" and fb and fb.flatKey then
-            local fVal = math_floor(val + 0.5)
+            local fVal = math_floor(val)
             res.flat[fb.flatKey] = (res.flat[fb.flatKey] or 0) + fVal
             valStr = "+" .. FmtNum(fVal)
         elseif kind == "crit" then
@@ -959,7 +952,7 @@ local function CollectParagonData()
             res.goldBonusSilver = (res.goldBonusSilver or 0) + val
             valStr = string.format("+%.0f сер.", val)
         elseif kind == "res" then
-            local rVal = math_floor(val + 0.5)
+            local rVal = math_floor(val)
             res.resists[i] = rVal
             valStr = "+" .. FmtNum(rVal) .. " сопр."
         else
@@ -979,16 +972,15 @@ local function CollectParagonData()
     for i = 1, 26 do processStat(i) end
 
     -- Fallback resistance school bonus if server didn't send resBonus directly
-    if res.resBonusPct <= 0 and res.resSchools <= 0 then
+    if sd.resBonus == nil and sd.resSchools == nil and res.resBonusPct <= 0 and res.resSchools <= 0 then
         local maxedRes = 0
         for _, rid in ipairs({ 22, 23, 24, 25, 26 }) do
-            local rPts = tonumber(sd["stat" .. rid]) or (type(sd.stats) == "table" and tonumber(sd.stats[rid])) or 0
-            local rPend = tonumber(sd["stat" .. rid .. "Pending"]) or 0
-            if (rPts - rPend) >= 50 then maxedRes = maxedRes + 1 end
+            local pts = AP.Rules.ParagonStat(sd, rid, AP.paragonDefinitions)
+            if (pts or 0) >= (tonumber(sd.resThr) or 50) then maxedRes = maxedRes + 1 end
         end
         if maxedRes > 0 then
             res.resSchools = maxedRes
-            res.resBonusPct = maxedRes * 2.0
+            res.resBonusPct = maxedRes * (tonumber(sd.resPer) or 200) / 100
         end
     end
     return res
@@ -1198,23 +1190,24 @@ local function ParseSlotSocketsMap(body)
     for rec in body:gmatch("[^;]+") do
         local s, i, g = rec:match("^(%-?%d+):(%-?%d+):(%d+)$")
         s, i, g = tonumber(s), tonumber(i), tonumber(g)
-        if s and i and g and g > 0 then
-            local row = dst[s]
-            if not row then
-                row = {}
-                dst[s] = row
-            end
-            row[i] = g
+        -- custom_slot_sockets::SlotHasSocket allows one socket except shirt and tabard.
+        if not s or s < 0 or s == 3 or s > 17 or i ~= 0 or not g or g <= 0 or dst[s] then return false end
+        local row = dst[s]
+        if not row then
+            row = {}
+            dst[s] = row
         end
+        row[i] = g
     end
     slotSocketsState.map = dst
     slotSocketsState.rawMap = body
     slotSocketsState.loaded = true
+    return true
 end
 
 local function ParseSlotSocketsMeta(body)
     body = tostring(body or "")
-    local r, y, b, m = body:match("^(%d+):(%d+):(%d+):(%d+)")
+    local r, y, b, m = body:match("^(%d+):(%d+):(%d+):([01])$")
     if r then
         slotSocketsState.meta.r = tonumber(r) or 0
         slotSocketsState.meta.y = tonumber(y) or 0
@@ -1222,15 +1215,19 @@ local function ParseSlotSocketsMeta(body)
         slotSocketsState.meta.met = (tonumber(m) == 1)
         slotSocketsState.meta.has = true
         slotSocketsState.rawMeta = body
+        return true
     end
 end
 
 local function HandleSlotSocketMsg(prefix, message)
     if prefix == "ASMSG_SSOCK_MAP" then
-        ParseSlotSocketsMap(message)
+        local same = slotSocketsState.loaded and message == slotSocketsState.rawMap
+        if not same and not ParseSlotSocketsMap(message) then return false end
         if AP._observeSync then AP._observeSync("ACMSG_SSOCK_SYNC", GetTime()) end
+        if same then return true end
     elseif prefix == "ASMSG_SSOCK_META" then
-        ParseSlotSocketsMeta(message)
+        if message == slotSocketsState.rawMeta then return true end
+        if not ParseSlotSocketsMeta(message) then return false end
     else
         return false
     end
@@ -1842,7 +1839,6 @@ local function CollectLiveHeroStats()
     end
     if type(GetSpellBonusHealing) == "function" then
         live.healSp = tonumber((GetSpellBonusHealing())) or 0
-        if live.healSp > live.sp then live.sp = live.healSp end
     end
     if type(GetCritChance) == "function" then live.critMelee = tonumber((GetCritChance())) or 0 end
     if type(GetSpellCritChance) == "function" then
@@ -1899,16 +1895,22 @@ function AP:CollectHeroStatsBreakdown(simOpts)
     local attRaw = (type(AP.GetAbsorbedAccountStats) == "function") and AP:GetAbsorbedAccountStats() or {}
     local attTbl = attRaw.statsTotal or {}
 
-    local diffIdx = tonumber(simOpts.diff)
-    if diffIdx == nil then diffIdx = para.dlvl or 0 end
-    if diffIdx < 0 then diffIdx = 0 elseif diffIdx > 4 then diffIdx = 4 end
-    local diffDef = DIFF_MODS[diffIdx] or DIFF_MODS[0]
-
-    local classFile = ""
-    if type(UnitClass) == "function" then
-        local _, cf = UnitClass("player")
-        classFile = cf or ""
+    -- Live armor and avoidance already include the current pair of debuffs.
+    -- The selected level for the next run is not evidence that a debuff is active.
+    local current = DIFF_MODS[0]
+    if type(UnitDebuff) == "function" then
+        for i = 1, 40 do
+            local name, _, _, _, _, _, _, _, _, _, spell = UnitDebuff("player", i)
+            if not name then break end
+            if spell and spell >= 91100 and spell <= 91102 then current = DIFF_MODS[spell - 91098]; break end
+        end
     end
+
+    local diffIdx = tonumber(simOpts.diff)
+    if diffIdx == nil then diffIdx = current.id > 0 and current.id or para.dlvl or 0 end
+    if diffIdx < 0 then diffIdx = 0 elseif diffIdx > 4 then diffIdx = 4 end
+    local classFile = type(UnitClass) == "function" and select(2, UnitClass("player")) or ""
+    local diffDef = AP.Rules.Difficulty(diffIdx, AP.instanceRank, classFile)
     local pStr = live.primary[1] and live.primary[1].eff or 0
     local pAgi = live.primary[2] and live.primary[2].eff or 0
     local pInt = live.primary[4] and live.primary[4].eff or 0
@@ -1916,7 +1918,14 @@ function AP:CollectHeroStatsBreakdown(simOpts)
     local isHybridCaster = (classFile == "PALADIN" or classFile == "DRUID" or classFile == "SHAMAN")
         and (pInt > pStr and pInt > pAgi) and (live.sp > live.ap * 0.6)
     local isCaster = isPureCaster or isHybridCaster
-    local isStrClass = (classFile == "WARRIOR" or classFile == "DEATHKNIGHT" or (classFile == "PALADIN" and not isCaster))
+    local cat = false
+    if classFile == "DRUID" and type(GetShapeshiftFormInfo) == "function" and type(GetShapeshiftForm) == "function" then
+        local form = GetShapeshiftForm() or 0
+        if form > 0 then
+            local _, name, _, _, id = GetShapeshiftFormInfo(form)
+            cat = id == 768 or (name and type(GetSpellInfo) == "function" and name == GetSpellInfo(768))
+        end
+    end
 
     local addKings = (simOpts.kings == true) and (not buffs.hasKings)
     local addMotW = (simOpts.motw == true) and (not buffs.hasMotW)
@@ -2057,18 +2066,23 @@ function AP:CollectHeroStatsBreakdown(simOpts)
     local dInt = primary.int.sim - primary.int.live
     local dSpi = primary.spi.sim - primary.spi.live
 
+    local function avoidance(chance)
+        -- The client clamps negative chances. A zero cannot be inverted.
+        if chance <= 0 and diffDef.avoid > current.avoid then return nil end
+        return math_max(0, chance + diffDef.avoid - current.avoid)
+    end
     local dArmorPre = (addMotW and 1012 or 0) + dAgi * 2 + (addProcs and (allProcFlat.armor or 0) or 0)
-    local simArmor = math_floor((live.armor + dArmorPre) * (1 + diffDef.armor / 100) + 0.5)
+    local simArmor = AP.Rules.ProjectArmor(live.armor, dArmorPre, current.armor, diffDef.armor)
 
     local apMultExtra = 1.0
     if addProcs and (allProcPct.apPct or 0) ~= 0 then
         apMultExtra = apMultExtra * (1 + (allProcPct.apPct or 0) / 100)
     end
-    local apFromPrimary = isStrClass and (dStr * 2) or (dAgi * 1 + dStr * 1)
+    local apFromPrimary = AP.Rules.MeleeAP(classFile, dStr, dAgi, cat)
     local apFromConv = math_floor(
         dInt * ((convSum.int_ap or 0) / 100)
         + dSta * ((convSum.sta_ap or 0) / 100)
-        + dArmorPre * ((convSum.armor_ap or 0) / 100) + 0.5)
+        + (simArmor - live.armor) * ((convSum.armor_ap or 0) / 100) + 0.5)
     local apAddFlat = ((addMightInt and (not isCaster)) and 687 or 0) + (addProcs and (allProcFlat.ap or 0) or 0)
     local simAP = math_floor((live.ap + apFromPrimary + apFromConv + apAddFlat) * apMultExtra + 0.5)
 
@@ -2086,22 +2100,24 @@ function AP:CollectHeroStatsBreakdown(simOpts)
             + dAP * ((convSum.ap_sp or 0) / 100)
             + dStr * ((convSum.str_sp or 0) / 100)
             + dSta * ((convSum.sta_sp or 0) / 100) + 0.5)
-    elseif classFile == "PALADIN" and (not isCaster) then
-        spFromConv = math_floor(dAP * 0.30 + 0.5)
     end
     local spAddFlat = addProcs and (allProcFlat.sp or 0) or 0
     local simSP = math_floor((live.sp + spFromConv + spAddFlat) * spMultExtra + 0.5)
 
     local hpMultExtra = (addProcs and (allProcPct.hpPct or 0) ~= 0) and (1 + (allProcPct.hpPct or 0) / 100) or 1.0
-    local simHP = math_floor((live.hp + dSta * 10) * hpMultExtra + 0.5)
+    local simHP = math_floor((live.hp + AP.Rules.StaminaHP(primary.sta.sim) - AP.Rules.StaminaHP(primary.sta.live)) * hpMultExtra + 0.5)
 
-    local procCritBonus = addProcs and ((allProcPct.critPct or 0) + (allProcFlat.crit or 0) / 45.91) or 0
-    local procHasteBonus = addProcs and ((allProcPct.hastePct or 0) + (allProcFlat.haste or 0) / 32.79) or 0
-    local procArpBonus = addProcs and ((allProcFlat.arp or 0) / 14.0) or 0
+    local level = type(UnitLevel) == "function" and UnitLevel("player") or 80
+    local function procRating(kind, melee)
+        if not addProcs then return 0 end
+        return AP.Rules.RatingBonus(kind, allProcFlat[kind] or 0, level, classFile, melee)
+            + (allProcPct[kind .. "Pct"] or 0)
+    end
+    local procCritBonus, procArpBonus = procRating("crit"), procRating("arp")
     local simCritM = live.critMelee + procCritBonus
     local simCritS = live.critSpell + procCritBonus
-    local simHasteM = live.hasteMelee + procHasteBonus
-    local simHasteS = live.hasteSpell + procHasteBonus
+    local simHasteM = live.hasteMelee + procRating("haste", true)
+    local simHasteS = live.hasteSpell + procRating("haste")
     local simArpPct = math_min(100, live.arpPct + procArpBonus)
 
     -- Multiplicative Damage / Crit Damage / Healing buckets (now including Talents + Gems/Sets!)
@@ -2128,7 +2144,7 @@ function AP:CollectHeroStatsBreakdown(simOpts)
         * ComputeBucketMult(para.mods.healPct)
         * ComputeBucketMult(talents.passiveMods.healPct) * ComputeBucketMult(gear.setPassiveMods.healPct, (gear.gemMods.healPct or 0) + (slotS.mods.healPct or 0))
         * (addProcs and ComputeBucketMult(allProcPct.healPct) or 1.0)
-        * ComputeBucketMult(guild.mods.healPct) * (1 + diffDef.heal / 100)
+        * ComputeBucketMult(guild.mods.healPct)
 
     local leechTotal = (slotE.mods.leechPct or 0) + (perks.passiveMods.leechPct or 0)
         + (talents.passiveMods.leechPct or 0) + (addProcs and (allProcPct.leechPct or 0) or 0) + (guild.mods.leechPct or 0)
@@ -2166,9 +2182,9 @@ function AP:CollectHeroStatsBreakdown(simOpts)
             hitSpell = live.hitSpell,
             arpPct = simArpPct,
             exp = live.exp,
-            dodge = math_max(0, live.dodge + diffDef.avoid),
-            parry = math_max(0, live.parry + diffDef.avoid),
-            block = math_max(0, live.block + diffDef.avoid),
+            dodge = avoidance(live.dodge),
+            parry = avoidance(live.parry),
+            block = avoidance(live.block),
             dmgMultTotal = dmgMultTotal,
             dmgMultSlot = dmgMultSlot,
             dmgMultPerk = dmgMultPerk,
@@ -2186,7 +2202,7 @@ function AP:CollectHeroStatsBreakdown(simOpts)
             paraAvoidPct = para.resBonusPct or 0,
             paraSpPct = para.mods.spPct or 0,
             paraHealPct = para.mods.healPct or 0,
-            healMultTotal = healMultTotal,
+            healMultTotal = healMultTotal, receivedHeal = 1 + diffDef.heal / 100,
             leechTotal = leechTotal,
             runTotal = runTotal,
             addKings = addKings,
@@ -2518,13 +2534,13 @@ do
 
         lines[#lines + 1] = ""
         -- 6. Final Combat Summary
-        lines[#lines + 1] = "|cff38bdf8=== Итог к бою (" .. d.diff.color .. d.diff.name .. "|r|cff38bdf8) ===|r"
-        lines[#lines + 1] = string.format("  Множитель урона: |cffffffff%s|r (сложн. %d%%, враги ХП x%.2f)",
+        lines[#lines + 1] = "|cff38bdf8=== Прогноз к бою (" .. d.diff.color .. d.diff.name .. "|r|cff38bdf8) ===|r"
+        lines[#lines + 1] = string.format("  Множитель урона: |cffffffff%s|r (сложн. %d%%, ХП от сложности x%g)",
             FmtMult(s.dmgMultTotal), d.diff.dmg, d.diff.mobHp)
         lines[#lines + 1] = string.format("  Крит. урон: |cff40ff40%s|r (чары %s, Paragon %s, перки %s, мета/тал. %s)",
             FmtMult(s.critDmgMult), FmtPct(s.critDmgSlot, true), FmtPct(s.critDmgPara or 0, true), FmtPct(s.critDmgPerk, true), FmtPct((s.critDmgGear or 0) + (s.critDmgTalent or 0), true))
-        lines[#lines + 1] = string.format("  Лечение: |cffffffff%s|r | Вампиризм: |cffc084fc%s|r | Бег: |cff40ff40%s|r",
-            FmtMult(s.healMultTotal), FmtPct(s.leechTotal, false), FmtPct(s.runTotal, true))
+        lines[#lines + 1] = string.format("  Лечение %s, получаемое %s | Вампиризм: |cffc084fc%s|r | Бег: |cff40ff40%s|r",
+            FmtMult(s.healMultTotal), FmtMult(s.receivedHeal), FmtPct(s.leechTotal, false), FmtPct(s.runTotal, true))
         local pMain, pMainLbl = d.primary.str, "Сила"
         if d.isCaster or (d.primary.int.live > d.primary.str.live and d.primary.int.live > d.primary.agi.live) then
             pMain, pMainLbl = d.primary.int, "Интеллект"
@@ -2696,7 +2712,7 @@ do
         return out
     end
 
-    local function RefreshStatsWindow()
+    local function RefreshStatsWindow(opened)
         if not calcFrame or not calcFrame:IsShown() then return end
         local okC, d = pcall(AP.CollectHeroStatsBreakdown, AP, simState)
         if not okC or type(d) ~= "table" then
@@ -2705,6 +2721,7 @@ do
             return
         end
         calcFrame._lastData = d
+        if simState.diff == nil then AP:EnsureInstanceRank(d.diff.id, opened == true) end
 
         local pLvl = (type(UnitLevel) == "function" and UnitLevel("player")) or 80
         calcFrame.subTitle:SetText(string.format("|cff94a3b8Ур. %d | Paragon %d | Сложность: %s%s|r",
@@ -2939,14 +2956,24 @@ do
             b:SetPoint("TOPLEFT", simCard, "TOPLEFT", dx, -29)
             b:SetScript("OnClick", function() simState.diff = idx; RefreshStatsWindow() end)
             b:SetScript("OnEnter", function(self)
+                local def = AP.Rules.Difficulty(idx, AP.instanceRank, select(2, UnitClass("player")))
                 GameTooltip:SetOwner(self, "ANCHOR_TOP")
                 GameTooltip:SetText(def.color .. def.name .. "|r")
-                GameTooltip:AddLine(string.format("Ваш урон: %d%% | Лечение: %d%% | Броня: %d%% | Укл/пар/бл: %d",
+                GameTooltip:AddLine(string.format("Ваш урон %g%% | Получаемое лечение %g%% | Броня %g%% | Укл/пар/бл %g п. п.",
                     def.dmg, def.heal, def.armor, def.avoid), 0.9, 0.9, 0.9, true)
-                GameTooltip:AddLine(string.format("Здоровье врагов: x%.2f", def.mobHp), 0.78, 0.85, 0.95, true)
+                GameTooltip:AddLine(string.format("Бонус сложности к здоровью врагов x%g", def.mobHp), 0.78, 0.85, 0.95, true)
+                if def.id > 0 then
+                    local forge = AP.lootForgeEnabled and AP:GetLootForgeHint(idx)
+                    if forge then GameTooltip:AddLine(forge, 1, 0.83, 0.45, true) end
+                    GameTooltip:AddLine("Карта и сила группы могут отдельно менять здоровье. У волн и ключей свои правила.", 0.78, 0.85, 0.95, true)
+                    if def.classDR > 0 then
+                        GameTooltip:AddLine("Ваш класс получает на " .. def.classDR .. "% меньше урона от существ.", 0.78, 0.85, 0.95, true)
+                    end
+                end
                 GameTooltip:Show()
             end)
             b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            if AP.lootForgeEnabled then AP:BindDifficultyTip(b, idx) end
             f.diffBtns[idx] = b
             dx = dx + 102
         end
@@ -3216,7 +3243,7 @@ do
         end
         f:Show()
         if type(f.Raise) == "function" then pcall(f.Raise, f) end
-        RefreshStatsWindow()
+        RefreshStatsWindow(true)
         return f
     end
 
@@ -3250,5 +3277,10 @@ do
         end
     end)
 
+    AP:RegisterCallback("XP_MODIFIERS_UPDATED", function()
+        if calcFrame and calcFrame:IsShown() then
+            AfterOnce(0.18, RefreshStatsWindow, "ap_stats_calc_ref")
+        end
+    end)
     STATS.Refresh = RefreshStatsWindow
 end

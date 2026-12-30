@@ -1,19 +1,24 @@
 -- AttuneParser_Valdris.lua - Автоулучшение у Валдриса (Custom_ItemProgress), выбор вещей, Alt-клик и Мор'Кель
 local AP = rawget(_G, "AttuneParser")
-if not AP or not AP.serverSync then return end
+if not AP or not AP.ModuleLoaded or not AP.serverSync or not AP.serverSync.bankIncomplete then return end
 
 local function Now()
     return (type(GetTime) == "function" and GetTime()) or 0
 end
 
-local function SnapshotBagLinks()
+local function SnapshotBagLinks(requireLoaded)
     local snap = {}
     if type(GetContainerNumSlots) == "function" and type(GetContainerItemLink) == "function" then
         for b = 0, 4 do
             local nS = GetContainerNumSlots(b) or 0
             for s = 1, nS do
                 local lk = GetContainerItemLink(b, s)
-                if lk then snap[b * 100 + s] = lk end
+                if lk then
+                    snap[b * 100 + s] = lk
+                elseif requireLoaded and GetContainerItemInfo then
+                    local icon, _, locked = GetContainerItemInfo(b, s)
+                    if icon or locked then return nil end
+                end
             end
         end
     end
@@ -756,7 +761,8 @@ do
         local serverBase = (thrMs ~= nil and thrMs >= 0) and (thrMs / 1000) or 3.0
         local custom = AP:GetValdrisDelaySec()
         if custom > 0 then
-            return custom, true, serverBase, 0
+            -- A manual preference cannot shorten the server's per-account limit.
+            return math_max(custom, serverBase), true, serverBase, 0
         end
         if thrMs == 0 then
             return 0.05, false, 0, 0.05
@@ -1205,8 +1211,8 @@ do
 
     local function BankItems()
         local ib, native = SS.ib, _G.PRIME_ItemBank
-        if ib.fullLoaded and not ib.loadingAt then return ib.items, false end
-        if ib.loadingAt or ib.incomplete or (native and native.loading) then return {}, true end
+        if SS.bankIncomplete() then return {}, true end
+        if ib.fullLoaded then return ib.items, false end
         local items, available = SS._ibGetItems()
         if not available then return items, true end
         local index = (_G.PRIME_WhereItems and _G.PRIME_WhereItems.ibg) or SS.wh.ibg
@@ -2141,6 +2147,11 @@ do
     local function ReturnActiveBankItem()
         local br = vp.activeBankReturn
         if not br then return false end
+        if SS.bankIncomplete() then
+            vp.activeBankReturn = nil
+            AP.Chat("|cffffd200[Прогрессия]|r Банк загружен не полностью. Проверьте вещь в сумке.")
+            return false
+        end
         local busy = IsPlayerBusyCombatOrDead()
         if busy or type(SS._ibSendAddon) ~= "function" then return false end
         if type(GetContainerNumSlots) ~= "function" or type(GetContainerItemLink) ~= "function" then return false end
@@ -2235,7 +2246,7 @@ do
             silent = opts and opts.silent,
             onReady = opts and opts.onReady,
         }
-        if not AP:TakeItemBankItem(guid) then
+        if not SS.takeForValdris(vp.pendingBankTake) then
             vp.pendingBankTake = nil
             return false, "Ошибка запроса предмета из Банка вещей"
         end
@@ -2575,6 +2586,10 @@ do
 
     function AP:RunValdrisStep()
         if not vp.running then return false, "stopped" end
+        if SS.ib.incomplete and AP:GetSetting("valdrisIncludeBank") ~= false then
+            AP:StopValdrisAutoUpgrade("Откройте Банк вещей и дождитесь полного списка.")
+            return false, "bank_incomplete"
+        end
         if not IsValdrisFrameOpen() then
             AP:StopValdrisAutoUpgrade("closed")
             return false, "closed"
@@ -2667,8 +2682,8 @@ do
                 AP:ScheduleValdrisStep(0.20)
                 return true, "bank_loading"
             end
-            vp.bankSpaceFull = true
-            AP.Chat("|cffffd200[Прогрессия]|r Банк не загрузился. Продолжаю без него. Откройте Банк вещей и повторите ковку.")
+            AP:StopValdrisAutoUpgrade("Банк не загрузился. Откройте Банк вещей и повторите ковку.")
+            return false, "bank_incomplete"
         end
         vp.bankWaitUntil = nil
         local cands, _, needsWarm, incomplete = AP:GetValdrisCandidates()
@@ -2925,6 +2940,8 @@ do
         end
         local doAt = GetTime()
         vp.lastDoSentAt = doAt
+        -- CheckThrottle runs before Perform, including a refused upgrade.
+        vp.nextDoAt = doAt + AP:GetValdrisEffectiveDelay()
         vp.inFlightDo = {
             key = cand.key,
             bag = rec.bag,
@@ -2949,22 +2966,38 @@ do
     -- The current HELLO has no capability bit. A shown PrimeHelper panel
     -- alone proves nothing. Never use a paid operation as a support probe.
     local function BatchSupported()
-        local realm = GetRealmName and GetRealmName() or ""
-        return not vp.batchUnavailable and (vp.batchConfirmed or realm:upper() == "HARD TEST")
+        return not vp.batchUnavailable and (AP.isHardmode or vp.batchConfirmed)
     end
 
     local function BatchOptions()
-        local cfg = _G.PrimeHelperCfg or {}
-        local quality = ({ 2, 3, 4 })[cfg.qi or 1] or 2
-        return not cfg.allBags, quality
+        local cfg = _G.PrimeHelperCfg
+        -- Custom_ItemProgress.allCfg() defaults to an empty table (bags on).
+        if type(cfg) ~= "table" then return false, 2 end
+        local quality = ({ 2, 3, 4 })[tonumber(cfg.qi) or 1] or 2
+        return not not cfg.eqOnly, quality
+    end
+
+    local function BatchScope(equippedOnly, minimum)
+        return (equippedOnly and "только надетые" or "надетые и сумки")
+            .. ", от " .. ({ [2] = "зелёных", [3] = "синих", [4] = "фиолетовых" })[minimum]
+    end
+
+    -- Require an explicit suffix, including zero. A short link is not
+    -- evidence that a bag contains a different variant of a worn item.
+    local function BatchKey(link)
+        local id, suffix = link:match("item:(%d+):[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)")
+        if id then return id .. ":" .. tonumber(suffix) end
     end
 
     local function CheckBatch(equippedOnly, minimum)
-        local plan = { worn = {}, before = SnapshotBagLinks() }
+        local before, hasWorn = SnapshotBagLinks(true), false
+        if not before then return nil, "Дождитесь загрузки вещей в сумках." end
         local target = AP:GetValdrisMaxTier()
         local eligible, seen = 0, {}
         local function check(link, inv, bag, slot)
             if not link then return true end
+            local key = BatchKey(link)
+            if not key then return false, "Дождитесь загрузки меток вещей." end
             local name, q, _, loc = ResolveItemEquipMeta(link, AP.ExtractItemId(link))
             if not name or not q then return false, "Дождитесь загрузки вещей." end
             if q < minimum or (not inv and (not loc or loc == "")) then return true end
@@ -2973,15 +3006,16 @@ do
             end
             local id, suffix = AP.ExtractItemId(link), AP.ExtractSuffix(link)
             local tier = inv and ResolveEquipForge(inv, id, link) or ResolveBagForge(bag, slot, id, link)
-            local key = id .. ":" .. suffix
-            if inv then
-                if seen[key] then return false, "Для одинаковых вещей используйте обычную ковку." end
-                seen[key] = true
-                plan.worn[#plan.worn + 1] = { invSlot = inv, entry = id, sfx = suffix }
-            elseif seen[key] then
-                return false, "В сумке есть копия надетой вещи. Используйте обычную ковку."
-            end
+            if seen[key] then return false, "Для одинаковых вещей используйте обычную ковку." end
+            seen[key] = true
+            if inv then hasWorn = true end
             if tier >= 3 then return true end
+            -- A completed Titan tier credits all lower tiers of this variant.
+            -- Perform rejects it as FULLY_ABSORBED without charging any dust.
+            if type(_G.CustomAttuneAbsorbedTier) == "function" then
+                local ok, earned = pcall(_G.CustomAttuneAbsorbedTier, id, suffix)
+                if ok and earned == 3 then return true end
+            end
             if tier >= target or AP:IsItemBlacklisted(id, tier) then
                 return false, "Сервер не учитывает цель или чёрный список. Используйте обычную ковку."
             end
@@ -3004,37 +3038,137 @@ do
             return true
         end
         for _, def in ipairs(EQUIP_SLOTS) do
-            local ok, why = check(GetInventoryItemLink("player", def.id), def.id)
+            local link = GetInventoryItemLink("player", def.id)
+            if not link and GetInventoryItemID and GetInventoryItemID("player", def.id) then
+                return nil, "Дождитесь загрузки экипировки."
+            end
+            local ok, why = check(link, def.id)
             if not ok then return nil, why end
         end
-        for pos, link in pairs(plan.before) do
+        for pos, link in pairs(before) do
             if not equippedOnly then
                 local ok, why = check(link, nil, math_floor(pos / 100), pos % 100)
                 if not ok then return nil, why end
-            elseif seen[AP.ExtractItemId(link) .. ":" .. AP.ExtractSuffix(link)] then
-                return nil, "В сумке есть копия надетой вещи. Используйте обычную ковку."
+            else
+                local key = BatchKey(link)
+                if not key then return nil, "Дождитесь загрузки меток вещей." end
+                if seen[key] then return nil, "В сумке есть копия надетой вещи. Используйте обычную ковку." end
             end
         end
         if eligible == 0 then return nil, "Нет готовых вещей для этих условий." end
-        if #plan.worn > 0 and not FindFreeNormalBagSlot() then return nil, "Освободите место в обычной сумке." end
-        return plan
+        if hasWorn and not FindFreeNormalBagSlot() then return nil, "Освободите место в обычной сумке." end
+        return eligible
     end
 
-    local function BeginBatch(batch, now)
-        batch.started = now
+    -- Custom_Attune refreshes FORGE_MAP after bag and equipment changes.
+    -- A missing E row means tier zero only for the item equipped at that
+    -- snapshot. Do not copy inferred tiers from a later bag/slot cache.
+    local confirmedLinks, confirmedTiers = {}, {}
+    local function ObserveForgeMap(_, prefix)
+        if prefix ~= "ASMSG_FORGE_MAP" or not GetInventoryItemLink then return end
+        for _, def in ipairs(EQUIP_SLOTS) do
+            confirmedLinks[def.id] = GetInventoryItemLink("player", def.id)
+            confirmedTiers[def.id] = AP.forgeEquip[def.id] or 0
+        end
+        local batch = vp.batch or vp.nativeClick
+        if not batch then return end
+        batch.results = {}
+        for bag, slots in pairs(AP.forgeBag) do
+            if bag >= 0 and bag <= 4 then
+                for slot, tier in pairs(slots) do
+                    local link = GetContainerItemLink(bag, slot)
+                    if link then batch.results[bag * 100 + slot] = { link = link, tier = tier } end
+                end
+            end
+        end
+    end
+    AP:RegisterCallback("FORGE_UPDATED", ObserveForgeMap)
+
+    -- Only the native panel sends ALL. Its reply contains counts, no slot
+    -- or new GUID. Snapshot at the actual click, never at the ATP preview.
+    local function NativeSnapshot()
+        local before = SnapshotBagLinks(true)
+        if not before or not GetInventoryItemLink or not GetContainerItemLink or not GetContainerNumSlots then return {} end
+        local seen, worn, hands = {}, {}, {}
+        for _, link in pairs(before) do
+            local key = BatchKey(link)
+            if not key then return {} end
+            seen[key] = true
+        end
+        for _, def in ipairs(EQUIP_SLOTS) do
+            local link = GetInventoryItemLink("player", def.id)
+            if link then
+                local key = BatchKey(link)
+                if not key then return {} end
+                local id, suffix = AP.ExtractItemId(link), AP.ExtractSuffix(link)
+                local _, quality, _, loc = ResolveItemEquipMeta(link, id)
+                local tier = confirmedTiers[def.id]
+                local eligible = AP.forgeMapLoaded and confirmedLinks[def.id] == link and tier and tier >= 0 and tier < 3
+                    and loc and loc ~= "" and EvalItemForValdris(id, suffix, tier, AP:GetValdrisMaxTier(), link, loc, nil, nil, def.id)
+                local r = { invSlot = def.id, key = key, quality = quality, duplicate = seen[key] ~= nil, from = eligible and tier or nil }
+                if def.id == 16 or def.id == 17 then hands[def.id] = key end
+                if type(seen[key]) == "table" then seen[key].duplicate = true end
+                seen[key] = r
+                if eligible then worn[#worn + 1] = r end
+            elseif GetInventoryItemID and GetInventoryItemID("player", def.id) then
+                return {}
+            end
+        end
+        return { before = before, worn = worn, hands = hands }
+    end
+
+    local function ObserveNativeClick(frame)
+        local button = rawget(_G, "ItemProgressAllGo")
+        if type(button) ~= "table" or button == vp.observedAll or not frame.LeftInset
+            or type(button.GetParent) ~= "function" or button:GetParent() ~= frame.LeftInset
+            or type(button.HookScript) ~= "function" then return end
+        -- Observe only. The button may decline a click while busy. A snapshot
+        -- is actionable only if the transport observer also saw the request.
+        button:HookScript("PreClick", function()
+            vp.nativeClick = NativeSnapshot()
+        end)
+        button:HookScript("PostClick", function() vp.nativeClick = nil end)
+        vp.observedAll = button
+    end
+
+    local function CancelAutoOpen()
+        if AP.Cancel then
+            AP.Cancel("ap_valdris_autoopen")
+            AP.Cancel("ap_valdris_open")
+        end
+    end
+
+    function SS.onNativeForgeAll(now, body)
+        -- A single stock click can pass through both observed transports.
+        -- Its PreClick snapshot stays valid until PostClick, never longer.
+        local click = vp.nativeClick
+        if click and click == vp.batch and click.body == body then return end
+        CancelAutoOpen()
+        -- A second request before settling cannot be paired with either
+        -- anonymous reply. Let the server finish, leave equipment to the user.
+        local overlap = AP.HasValdrisPendingOps(vp) or vp.inFlightDo or AP.BankActionBusy()
+        local batch = click or NativeSnapshot()
+        batch.body = body
+        local minimum = tonumber(tostring(body):match("^[01]:([234])$"))
+        if overlap or not minimum or vp.batchUnavailable then batch.worn = nil end
+        if overlap and (vp.pendingBankTake or vp.pendingBankReturn or vp.pendingUnequip
+            or vp.activeBankReturn or vp.activeEquippedRestore) then
+            -- The native pass may already have replaced a queued item's GUID.
+            -- Keep the outstanding DO for its receipt, discard stale moves.
+            vp.pendingBankTake, vp.pendingBankReturn, vp.pendingUnequip = nil, nil, nil
+            vp.activeBankReturn, vp.activeEquippedRestore = nil, nil
+            AP.Chat("|cffffd200[Прогрессия]|r Ковка начата во время перекладки. Проверьте сумки и снаряжение.")
+        end
+        if vp.running then AP:StopValdrisAutoUpgrade("Запущена штатная ковка.") end
+        batch.started, batch.minimum = now, minimum
         vp.batch = batch
         vp.passiveInfo, vp.readyInfo = {}, {}
         vpDrv:Show()
         RefreshValdrisBar()
     end
 
-    function SS.onNativeForgeAll(now)
-        if vp.batch or not BatchSupported() then return end
-        if vp.running then AP:StopValdrisAutoUpgrade("Запущена штатная ковка.") end
-        BeginBatch({ native = true }, now)
-    end
-
     function AP:StartValdrisBatch()
+        CancelAutoOpen()
         if not BatchSupported() then return false, "Массовая ковка здесь не подтверждена. Используйте ЛКМ." end
         if not IsValdrisFrameOpen() or IsValdrisDispTabOpen() or not vp.hello or not vp.hello.enabled then
             return false, "Откройте вкладку ковки у Валдриса."
@@ -3047,23 +3181,71 @@ do
             or (CursorHasItem and CursorHasItem()) or (SpellIsTargeting and SpellIsTargeting()) then
             return false, "Дождитесь окончания боя или текущего действия."
         end
+        if AP.BankActionBusy() then return false, "Дождитесь окончания операции в хранилище." end
         if AP:GetSetting("valdrisIncludeEquipped") ~= true then return false, "Включите «Надетые»." end
         local now = GetTime()
         if now < (vp.nextDoAt or 0) or GetValdrisWhisperWait(now) > 0 then return false, "Дождитесь ответа Валдриса." end
         local equippedOnly, minimum = BatchOptions()
-        local plan, err = CheckBatch(equippedOnly, minimum)
-        if not plan then return false, err end
-        BeginBatch(plan, now)
-        if not SendIProgSrv("ACMSG_IPROG_ALL", (equippedOnly and "1:" or "0:") .. minimum) then
-            vp.batch = nil
-            RefreshValdrisBar()
-            return false, "Не удалось отправить запрос."
-        end
+        local count, err = CheckBatch(equippedOnly, minimum)
+        if not count then return false, err end
+        AP.Chat("|cff38bdf8[Прогрессия]|r Проверка без расхода пыли. По оценке ATP подходит " .. count
+            .. " шт. (" .. BatchScope(equippedOnly, minimum) .. "). Сверьте настройки и нажмите «Улучшить всё» у Валдриса."
+            .. " Пыль тратится за каждую вещь. Банк, цель и исключения ATP не учитываются.")
         return true
     end
 
     -- The server can put a newly forged item outside the temporary slot.
-    -- Restore only an empty source slot and a single newly arrived variant.
+    -- Only a unique, newly arrived variant can go back into the empty slot.
+    -- No equip-by-name fallback, binding confirmations or repeated clicks.
+    local function TryBatchRestore(batch, r)
+        if r.duplicate or r.changed or not r.quality or not PickupContainerItem or not EquipCursorItem then return "skip" end
+        if r.attempted then return "wait" end
+        if IsPlayerBusyCombatOrDead() or AP.IsCombatLocked() or not CursorHasItem or CursorHasItem()
+            or (UnitCastingInfo and UnitCastingInfo("player")) or (UnitChannelInfo and UnitChannelInfo("player"))
+            or (UnitOnTaxi and UnitOnTaxi("player")) or (SpellIsTargeting and SpellIsTargeting())
+            or (IsInventoryItemLocked and IsInventoryItemLocked(r.invSlot)) then return "wait" end
+        for _, def in ipairs(EQUIP_SLOTS) do
+            local link = GetInventoryItemLink("player", def.id)
+            if link then
+                local key = BatchKey(link)
+                if not key then return "wait" end
+                if key == r.key then return "skip" end
+                -- Equipping a two-handed weapon could evict a new off-hand.
+                if (r.invSlot == 16 or r.invSlot == 17) and def.id == 33 - r.invSlot
+                    and key ~= batch.hands[def.id] then return "skip" end
+            elseif GetInventoryItemID and GetInventoryItemID("player", def.id) then
+                return "wait"
+            end
+        end
+        local links = SnapshotBagLinks(true)
+        local found
+        if not links then return "wait" end
+        for pos, link in pairs(links) do
+            local key = BatchKey(link)
+            if not key then return "wait" end
+            if key == r.key then
+                if found or batch.before[pos] then return "skip" end
+                found = pos
+            end
+        end
+        if not found then return "wait" end
+        -- A success for a bag item is not proof that a manually removed
+        -- piece was upgraded. Require a later server row for its exact slot.
+        local result = batch.results and batch.results[found]
+        if not result or result.link ~= links[found] or result.tier ~= r.from + 1 then return "wait" end
+        local b, s = math_floor(found / 100), found % 100
+        if IsBagSlotLocked(b, s) then return "wait" end
+        r.attempted = true
+        if not pcall(PickupContainerItem, b, s) or not CursorHasItem() then return "skip" end
+        if not AP.IsCombatLocked() and not GetInventoryItemLink("player", r.invSlot)
+            and not (GetInventoryItemID and GetInventoryItemID("player", r.invSlot)) then
+            pcall(EquipCursorItem, r.invSlot)
+        end
+        if CursorHasItem() then ClearCursorSafe(); return "skip" end
+        vp.pauseEquipUntil = GetTime() + 1
+        return "equipping"
+    end
+
     local function UpdateBatch(now)
         local batch = vp.batch
         if not batch then return end
@@ -3071,30 +3253,40 @@ do
             if now - batch.started < 8 then return end
             vp.batchUnavailable = true
             AP.Chat("|cffffd200[Прогрессия]|r Нет ответа на массовую ковку. Проверьте вещи. Повторного запроса не будет.")
-        elseif now < (batch.retryAt or batch.settle) or vp.activeEquippedRestore then
+        elseif now < (batch.retryAt or batch.settle) then
             return
-        elseif batch.worn then
-            while #batch.worn > 0 do
-                local r = table.remove(batch.worn, 1)
-                if not GetInventoryItemLink("player", r.invSlot) then
-                    for pos, link in pairs(SnapshotBagLinks()) do
-                        if Matches(link, r.entry, r.sfx) and not batch.before[pos] then
-                            if r.bag then r.bag = nil; break end
-                            r.bag, r.slot, r.link = math_floor(pos / 100), pos % 100, link
-                        end
+        elseif batch.done > 0 then
+            if not batch.checked and batch.worn then
+                -- ALL cannot identify which items were upgraded. More empty
+                -- source slots than successes means an unrelated move.
+                local missing = 0
+                for _, r in ipairs(batch.worn) do
+                    if (not r.quality or r.quality >= batch.minimum) and not GetInventoryItemLink("player", r.invSlot) then
+                        missing = missing + 1
                     end
-                    if r.bag then
-                        vp.activeEquippedRestore = r
-                        return
-                    end
-                    if now < batch.settle + 2 then
-                        table.insert(batch.worn, 1, r)
-                        batch.retryAt = now + 0.15
-                        return
-                    end
-                    AP.Chat("|cffffd200[Прогрессия]|r Не удалось определить вещь для возврата. Проверьте сумки.")
                 end
+                if missing > batch.done then batch.worn = nil end
+                batch.checked = true
             end
+            if not batch.worn then batch.worn, batch.skipped = {}, true end
+            for i = #batch.worn, 1, -1 do
+                local r = batch.worn[i]
+                local current = GetInventoryItemLink("player", r.invSlot)
+                local status
+                if current then
+                    if r.attempted and BatchKey(current) ~= r.key then batch.skipped = true end
+                elseif not r.quality or r.quality >= batch.minimum then
+                    status = now < batch.settle + 3 and TryBatchRestore(batch, r) or "skip"
+                    if status == "skip" then batch.skipped = true end
+                end
+                if status == "equipping" then break end
+                if status ~= "wait" then table.remove(batch.worn, i) end
+            end
+            if #batch.worn > 0 then
+                batch.retryAt = now + 0.12
+                return
+            end
+            if batch.skipped then AP.Chat("|cffffd200[Прогрессия]|r Проверьте сумки и снаряжение. Безопасный возврат не подтверждён.") end
         end
         vp.batch = nil
         RefreshValdrisBar()
@@ -3102,7 +3294,12 @@ do
     end
 
     function AP:StartValdrisAutoUpgrade()
+        if SS.ib.incomplete and AP:GetSetting("valdrisIncludeBank") ~= false then
+            return false, "Откройте Банк вещей и дождитесь полного списка."
+        end
+        if AP.BankActionBusy() then return false, "Дождитесь окончания операции в хранилище." end
         if vp.batch or vp.running or AP.HasValdrisPendingOps(vp) then return false, "Дождитесь окончания ковки и возврата вещей." end
+        if CursorHasItem and CursorHasItem() then return false, "Сначала положите вещь с курсора." end
         if not IsValdrisFrameOpen() then
             return false, "Откройте окно улучшения (Прогрессия предметов)"
         end
@@ -3211,23 +3408,17 @@ do
 
     local IPROG_HANDLERS = {
         ASMSG_IPROG_ALL = function(msg, now)
-            local done, failed, reason = msg:match("^(%d+):(%d+):(.*)$")
+            local done, _, reason = msg:match("^(%d+):(%d+):(.*)$")
+            if not done then done = msg:match("^(%d+):%d+$") end
             if not done then return end
+            -- A synchronous reply may precede the secure transport post-hook.
+            local batch = vp.nativeClick or vp.batch
+            if not batch or batch.settle then return end
             vp.batchConfirmed, vp.batchUnavailable = true, nil
-            local batch = vp.batch
-            if batch and batch.settle then return end
             vp.passiveInfo, vp.readyInfo, vp.recentUpgradedSlot = {}, {}, {}
-            vp.nextDoAt = now + AP:GetValdrisEffectiveDelay()
-            if not batch then return end
-            batch.settle = now + 0.35
-            if reason == "far" then
-                batch.worn = nil
-                AP.Chat("|cffffd200[Прогрессия]|r Подойдите ближе к Валдрису.")
-            elseif not batch.native then
-                vp.doneCount = tonumber(done)
-                AP.Chat("|cff38bdf8[Прогрессия]|r Улучшено вещей: " .. done
-                    .. (failed ~= "0" and (". Не удалось улучшить надетых: " .. failed .. ". " .. reason) or ""))
-            end
+            batch.settle, batch.done = now + 0.35, tonumber(done)
+            vp.doneCount = batch.done
+            if reason == "far" then batch.worn = nil end
         end,
         ASMSG_IPROG_OPEN = function(msg)
             local mode, preSlot = strsplit("\t", msg)
@@ -3246,9 +3437,9 @@ do
             AP.After(0.05, function()
                 SS.tryHookValdris()
                 RefreshValdrisBar()
-                if AP:GetSetting("valdrisAutoOpen") == true and IsValdrisFrameOpen() and not vp.running then
+                if AP:GetSetting("valdrisAutoOpen") == true and IsValdrisFrameOpen() and not vp.running and not vp.batch and not vp.batchUnavailable then
                     AP.After(0.42, function()
-                        if IsValdrisFrameOpen() and not vp.running and AP:GetSetting("valdrisAutoOpen") == true then
+                        if IsValdrisFrameOpen() and not vp.running and not vp.batch and not vp.batchUnavailable and AP:GetSetting("valdrisAutoOpen") == true then
                             AP:StartValdrisAutoUpgrade()
                         end
                     end, "ap_valdris_autoopen")
@@ -3553,7 +3744,7 @@ do
                     AP.Chat("|cffff8040[Прогрессия]|r Пропуск " .. tostring(d.name or effEid) .. ": превышено число повторов при троттлинге.")
                     if vp.running then AP:ScheduleValdrisStep(0.05) end
                 else
-                    local waitSec = BumpValdrisThrottle(true)
+                    local waitSec = math_max(BumpValdrisThrottle(true), (AP:GetValdrisEffectiveDelay()))
                     vp.nextDoAt = now + waitSec
                     RefreshValdrisRunningBtn()
                     if vp.running then AP:ScheduleValdrisStep(waitSec) end
@@ -3669,6 +3860,12 @@ do
     end
 
     function SS.onValdrisEquipChanged(slotId)
+        local batch = vp.batch or vp.nativeClick
+        if batch and batch.worn and slotId and GetInventoryItemLink("player", slotId) then
+            for _, item in ipairs(batch.worn) do
+                if item.invSlot == slotId then item.changed = true end
+            end
+        end
         local r = vp.activeEquippedRestore
         if not r or not slotId or slotId ~= r.invSlot then return end
         if FinishEquip(r, GetTime()) and vp.running then AP:ScheduleValdrisStep(0.08) end
@@ -4271,12 +4468,14 @@ do
             GameTooltip:AddLine("ЛКМ запускает или останавливает ковку до выбранной ступени. Учитываются галочки «Банк» и «Надетые».", 0.9, 0.9, 0.9, true)
             if BatchSupported() then
                 local eqOnly, quality = BatchOptions()
-                GameTooltip:AddLine("Shift + ЛКМ улучшает на одну ступень за пыль. Сервер пропускает банк и сам выбирает порядок.", 1, 0.82, 0.25, true)
-                GameTooltip:AddLine("Валдрис проверит " .. (eqOnly and "только надетые" or "надетые и сумки")
-                    .. ", от " .. ({ [2] = "зелёных", [3] = "синих", [4] = "фиолетовых" })[quality] .. ".", 0.85, 0.9, 1, true)
+                GameTooltip:AddLine("Shift + ЛКМ проверяет вещи и исключения без расхода пыли. Запуск за пыль - «Улучшить всё» у Валдриса.", 1, 0.82, 0.25, true)
+                if not eqOnly then
+                    GameTooltip:AddLine("Сначала эпические вещи и выше, затем остальные. В каждой группе сначала надетые.", 0.85, 0.9, 1, true)
+                end
+                GameTooltip:AddLine("Выбрано у Валдриса: " .. BatchScope(eqOnly, quality) .. ". Банк, цель и исключения ATP не учитываются.", 0.85, 0.9, 1, true)
             end
             if sum.bankIncomplete then
-                GameTooltip:AddLine("Банк загружен не полностью. При запуске откроется Банк вещей для проверки меток.", 1, 0.82, 0.25, true)
+                GameTooltip:AddLine("Банк загружен не полностью. Откройте Банк вещей и дождитесь проверки меток.", 1, 0.82, 0.25, true)
             end
             ShowWornPreview(sum.excludedEquipped)
             GameTooltip:AddLine("ПКМ обновляет список.", 0.4, 1.0, 0.4, true)
@@ -4494,6 +4693,7 @@ do
         SetupValdrisAltHooks()
         local ipf = rawget(_G, "ItemProgressFrame")
         if not ipf then return false end
+        ObserveNativeClick(ipf)
         if vp.hookedFrame ~= ipf then
             vp.hookDone = true
             vp.hookedFrame = ipf
@@ -4687,3 +4887,5 @@ do
     AP._ValdrisDefaultIcon = DEFAULT_PICK_ICON
     AP._ValdrisInvIdToLoc = INV_ID_TO_LOC
 end
+
+AP.ModuleLoaded("Valdris", 2)

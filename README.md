@@ -5,7 +5,7 @@
 <br/>
 
 <p>
-  <a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><img src=".github/assets/btn-download.svg" height="42" alt="Скачать ZIP v1.6.0" /></a>
+  <a href="https://github.com/Soodoqie/AttuneParser/releases/latest"><img src=".github/assets/btn-download.svg" height="42" alt="Скачать ZIP v1.8.0" /></a>
   <a href="#features"><img src=".github/assets/btn-features.svg" height="42" alt="Возможности" /></a>
   <a href="#tabs"><img src=".github/assets/btn-tabs.svg" height="42" alt="Вкладки /ap" /></a>
   <a href="CHANGELOG.md"><img src=".github/assets/btn-changelog.svg" height="42" alt="Changelog" /></a>
@@ -105,9 +105,10 @@
 
 ### `// 03. INSTALL & COMMANDS`
 
-1. Скачайте свежий **`AttuneParser-v*.zip`** со страницы [**Releases**](https://github.com/Soodoqie/AttuneParser/releases/latest).
+1. Полностью закройте WoW. Скачайте свежий **`AttuneParser-v*.zip`** со страницы [**Releases**](https://github.com/Soodoqie/AttuneParser/releases/latest).
 2. Распакуйте папку `AttuneParser` в `Interface\AddOns\`.
-3. **Рекомендуемая пара:** [**TalorianTP**](https://github.com/Soodoqie/TalorianTP/releases/latest) — работает напрямую поверх общего ядра `AttuneParser` (телепорты в 128 локаций, Талориан, сейф золота, Пепе и 3D-указатель).
+3. Если пользуетесь Талорианом, обновите [**TalorianTP до версии 4.7.0**](https://github.com/Soodoqie/TalorianTP/releases/latest) после установки ATP.
+4. Запустите WoW заново. Введите `/ap ver` и проверьте номер версии и отметку `RSA OK`.
 
 <details>
 <summary><strong><code>›</code> Список слэш-команд (/ap)</strong></summary>

@@ -1,6 +1,6 @@
 -- AttuneParser_ServerSync.lua - Синхронизация с сервером (ASMSG/ACMSG), обёртки ядра и вкладка "Сервер и боссы"
 local AP = rawget(_G, "AttuneParser")
-if not AP then return end
+if not AP or not AP.ModuleLoaded then return end
 
 ---------------------------------------------------------------------------
 -- 1. ServerSync (отдельный модуль AttuneParser_ServerSync.lua)
@@ -63,7 +63,7 @@ local SS = {
     rb = { contents = {}, used = 0, max = 0, loaded = false },
     dsp = { skill = 0, maxSkill = 0, rank = 0, alertOn = true, shards = {}, sessionDust = 0, sessionGained = 0 },
     wb = { cd = {}, names = {}, icons = {}, idx = {}, desc = {}, srvNow = nil, locSnap = nil, loaded = false, lastReq = 0, wvReqAt = 0 },
-    vault = { state = 0, quick = 0, curBest = 0, curMap = "", curStage = 0, curIlvl = 0, best = 0, mapName = "", stage = 0, ilvl = 0, claimed = 0, resetIn = 0, resetAt = 0, opts = {}, pending = nil, loaded = false },
+    vault = { state = 0, quick = 0, curBest = 0, curMap = "", curStage = 0, curIlvl = 0, best = 0, mapName = "", stage = 0, ilvl = 0, claimed = 0, resetIn = 0, resetAt = nil, opts = {}, pending = nil, loaded = false },
     mkey = { level = 0, best = 0, prevBest = 0, chest = false, runs = 0, dungeon = "", loaded = false },
     ibEq = { pending = false, scheduledAt = 0, inFlightGuid = nil, inFlightAt = 0, inFlightSlot = nil, inFlightSlotId = nil, prevForgeEquip = nil, prevIBWorn = nil, lastSwapAt = 0, lastTryAt = 0, graceUntil = 0, failUntil = {}, bagFailUntil = {}, lastError = nil, lastEquipped = nil, countSession = 0, warmRetries = 0, combatWaitRegen = false, ibCombatBlocked = false, bagNonWeaponCombatBlocked = false, bagAllCombatBlocked = false, lastBagSwapAt = 0, lastBagSwapGrp = nil, lastBagSwapKey = nil, lastBagSwapSlotId = nil, prevBagForgeEquip = nil, prevBagIBWorn = nil, combatNotified = false },
     ibPut = { pending = false, scheduledAt = 0, inFlightBag = nil, inFlightSlot = nil, inFlightKey = nil, inFlightAt = 0, lastTryAt = 0, manualPauseUntil = 0, fullUntil = 0, failUntil = {}, lastError = nil, lastPutName = nil, countSession = 0, warmRetries = 0 },
@@ -80,11 +80,14 @@ AP.serverSync = SS
 local function ParseIBToken(tok)
     if type(tok) ~= "string" or tok == "" then return nil end
     local f = { strsplit(":", tok) }
-    if #f < 11 then return nil end
+    if #f < 11 or #f > 13 then return nil end
+    for i, value in ipairs(f) do
+        if not value:match(i == 3 and "^%-?%d+$" or "^%d+$") or math.abs(tonumber(value)) > 4294967295 then return nil end
+    end
     local guid = tonumber(f[1])
     local entry = tonumber(f[2])
-    if not guid or not entry then return nil end
-    local suffix = tonumber(f[3]) or 0
+    if guid == 0 or entry == 0 or tonumber(f[8]) > 3 then return nil end
+    local suffix = tonumber(f[3])
     local perm = tonumber(f[4]) or 0
     local g1 = tonumber(f[5]) or 0
     local g2 = tonumber(f[6]) or 0
@@ -134,15 +137,36 @@ local function LoadRBCacheFromDB()
     end
 end
 
+-- byGuid owns the row, and each row knows its index in our dense list.
+-- Resolve imported snapshots once on demand. No changes to the native ItemBank rows.
+local function BankIndex(row)
+    if row.index and SS.ib.items[row.index] == row then return row.index end
+    for i, current in ipairs(SS.ib.items) do
+        if current.guid == row.guid then return i end
+    end
+end
+
 local function UpsertIBItem(it)
     if not it then return end
-    if SS.ib.byGuid[it.guid] then
-        for i = #SS.ib.items, 1, -1 do
-            if SS.ib.items[i].guid == it.guid then table.remove(SS.ib.items, i) end
-        end
-    end
-    SS.ib.items[#SS.ib.items + 1] = it
+    local prev = SS.ib.byGuid[it.guid]
+    it.index = (prev and BankIndex(prev)) or (#SS.ib.items + 1)
+    SS.ib.items[it.index] = it
     SS.ib.byGuid[it.guid] = it
+end
+
+local function RemoveIBItem(guid)
+    local items, byGuid = SS.ib.items, SS.ib.byGuid
+    local row = byGuid[guid]
+    if not row then return false end
+    byGuid[guid] = nil
+    local idx = BankIndex(row)
+    if idx then
+        local last = items[#items]
+        items[idx] = last
+        items[#items] = nil
+        if last ~= row then last.index = idx end
+    end
+    return true
 end
 
 local function NormalizeShardGuid(raw)
@@ -304,6 +328,49 @@ local function ReceiveCooldowns(msg, prefix)
 end
 
 local whResets = {}
+-- A new week can start while the panel is closed. Retire only published
+-- fields; an incoming multi-packet reply may already belong to the next week.
+local function RetireVault(nextState)
+    local v = SS.vault
+    if nextState ~= nil and v.state ~= nextState or v.resetAt and GetTime() >= v.resetAt then
+        v.quick, v.state, v.loaded = nextState or 0, nextState or 0, false
+        v.curBest, v.curMap, v.curStage, v.curIlvl = 0, "", 0, 0
+        v.best, v.mapName, v.stage, v.ilvl, v.claimed = 0, "", 0, 0, 0
+        v.resetIn, v.resetAt, v.opts = 0, nil, {}
+    end
+end
+
+-- A master-window snapshot ends with STATS and END. END also occurs on its own.
+-- Keep it separate from the weekly vault and from the level of a running key.
+local master
+local function IsUnsigned(n)
+    return n and n >= 0 and n % 1 == 0
+end
+
+function SS.bankIncomplete()
+    local native = rawget(_G, "PRIME_ItemBank")
+    return SS.ib.loadingAt ~= nil or SS.ib.incomplete == true or (type(native) == "table" and native.loading == true)
+end
+
+local recentTakes = {}
+
+local function InterruptBankActions()
+    SS.ibEq.pending, SS.ibPut.pending = false, false
+    if SS.ibSplit.running then AP:StopItemBankSplit("при смене списка банка", true) end
+    local vp = SS.valdris
+    if vp.running and AP:GetSetting("valdrisIncludeBank") ~= false and (not vp.bankWaitUntil or SS.ib.incomplete) then
+        AP:StopValdrisAutoUpgrade("Список банка изменился. Дождитесь полной загрузки и проверьте вещи.")
+    end
+end
+
+local function InvalidateBank()
+    local ib = SS.ib
+    ib.fullLoaded, ib.loaded, ib.incomplete = false, false, true
+    ib.loadingAt, ib.expectedCount = nil, nil
+    InterruptBankActions()
+    AP:Fire("SERVER_SYNC_UPDATED", "IB_INCOMPLETE")
+end
+
 local SRV_HANDLERS = {
     ASMSG_IB_OPEN = function() GotRead("ACMSG_IB_OPEN") end,
     ASMSG_IB_RESET = function(msg)
@@ -316,23 +383,37 @@ local SRV_HANDLERS = {
         SS.ib.capLvl = tonumber(a[7]) or SS.ib.capLvl
         SS.ib.capMax = tonumber(a[8]) or SS.ib.capMax
         SS.ib.sfxBatch = (tonumber(a[9]) == 1)
-        SS.ib.loaded = true
+        SS.ib.snapshotId = (SS.ib.snapshotId or 0) + 1
+        SS.ib.loaded, SS.ib.fullLoaded, SS.ib.incomplete = false, false, false
         SS.ib.expectedCount = tonumber(a[1])
         SS.ib.loadingAt = GetTime()
-        SS.ib.fullLoaded = SS.ib.expectedCount == 0
+        if not (a[1] or ""):match("^%d+$") or not IsUnsigned(SS.ib.expectedCount) then
+            InvalidateBank()
+            return
+        end
+        InterruptBankActions()
     end,
 
     ASMSG_IB_ITEM = function(msg)
+        if not SS.ib.loadingAt then return end
         for tok in msg:gmatch("[^;]+") do
-            UpsertIBItem(ParseIBToken(tok))
+            local it = ParseIBToken(tok)
+            if not it or SS.ib.byGuid[it.guid] or #SS.ib.items >= SS.ib.expectedCount then
+                InvalidateBank()
+                return
+            end
+            UpsertIBItem(it)
         end
-        SS.ib.loaded = true
     end,
 
     ASMSG_IB_ADD = function(msg, prefix)
         local it = ParseIBToken(msg)
-        if not it then return end
+        -- Deltas have no snapshot ID. Never count them as missing ITEM rows.
+        if not it then InvalidateBank(); return end
+        local previous = SS.ib.byGuid[it.guid]
+        if SS.ib.loadingAt or (previous and previous.entry ~= it.entry) then InvalidateBank() end
         UpsertIBItem(it)
+        SS.ib.revision = (SS.ib.revision or 0) + 1
         if it.guid and it.entry and SS.wh and SS.wh.ibg and SS.wh.ib then
             local prevEid = SS.wh.ibg[it.guid]
             if prevEid ~= it.entry then
@@ -344,22 +425,19 @@ local SRV_HANDLERS = {
                 SS.wh.ib[it.entry] = (SS.wh.ib[it.entry] or 0) + 1
             end
         end
-        SS.ib.loaded = true
+        SS.ib.loaded = not SS.ib.incomplete
         if type(SS.onIBUpdate) == "function" then SS.onIBUpdate(prefix) end
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
         AP:Fire("ATTUNE_UPDATED", prefix)
     end,
 
     ASMSG_IB_DEL = function(msg, prefix)
-        local guid = tonumber(msg:match("^(%d+)"))
-        local removedIb = false
-        if guid and SS.ib.byGuid[guid] then
-            SS.ib.byGuid[guid] = nil
-            for i = #SS.ib.items, 1, -1 do
-                if SS.ib.items[i].guid == guid then table.remove(SS.ib.items, i) end
-            end
-            removedIb = true
-        end
+        local guid = tonumber(msg:match("^(%d+)$"))
+        if not guid or guid <= 0 or guid > 4294967295 then InvalidateBank(); return end
+        recentTakes[guid] = nil
+        if SS.ib.loadingAt then InvalidateBank() end
+        local removedIb = RemoveIBItem(guid)
+        if removedIb then SS.ib.revision = (SS.ib.revision or 0) + 1 end
         local hadWh = guid and SS.wh and SS.wh.ibg and (SS.wh.ibg[guid] ~= nil) or false
         if SS.ibPut then SS.ibPut.fullUntil = 0 end
         if guid and type(SS.onIBDel) == "function" then SS.onIBDel(guid) end
@@ -370,9 +448,12 @@ local SRV_HANDLERS = {
     end,
 
     ASMSG_IB_DONE = function(_, prefix)
-        SS.ib.loaded = true
-        SS.ib.fullLoaded = not SS.ib.expectedCount or #SS.ib.items >= SS.ib.expectedCount
-        SS.ib.incomplete = not SS.ib.fullLoaded
+        if not SS.ib.loadingAt then return end
+        if #SS.ib.items ~= SS.ib.expectedCount then
+            InvalidateBank()
+            return
+        end
+        SS.ib.loaded, SS.ib.fullLoaded, SS.ib.incomplete = true, true, false
         SS.ib.loadingAt, SS.ib.expectedCount = nil, nil
         if type(SS.onIBUpdate) == "function" then SS.onIBUpdate(prefix) end
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
@@ -385,7 +466,7 @@ local SRV_HANDLERS = {
         SS.ib.capMax = tonumber(a[2]) or SS.ib.capMax
         SS.ib.cap = tonumber(a[3]) or SS.ib.cap
         if SS.ibPut then SS.ibPut.fullUntil = 0 end
-        SS.ib.loaded = true
+        SS.ib.loaded = not SS.bankIncomplete()
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
         AP:Fire("ATTUNE_UPDATED", prefix)
     end,
@@ -393,7 +474,7 @@ local SRV_HANDLERS = {
     ASMSG_IB_RES = function(msg)
         local cStr, rTxt, nStr = strsplit("\t", msg)
         if type(SS.onIBRes) == "function" then
-            SS.onIBRes(tonumber(cStr) or 0, rTxt or "", tonumber(nStr))
+            if tonumber(cStr) then SS.onIBRes(tonumber(cStr), rTxt or "", tonumber(nStr)) end
         end
     end,
 
@@ -530,17 +611,48 @@ local SRV_HANDLERS = {
     end,
 
     ASMSG_DSP_PREF = function(msg, prefix)
-        SS.dsp.alertOn = (msg:match("^([^\t]*)") ~= "0")
+        local value = strsplit("\t", msg)
+        if value ~= "0" and value ~= "1" then return end
+        SS.dsp.alertOn, SS.dsp.prefKnown, SS.dsp.prefPending = value == "1", true, nil
+        AP:Fire("SERVER_SYNC_UPDATED", prefix)
+    end,
+
+    ASMSG_DSP_MASS = function(msg, prefix)
+        local done, asked, why, loot, gains, skill = strsplit("\t", msg)
+        done, asked, gains, skill = tonumber(done), tonumber(asked), tonumber(gains), tonumber(skill)
+        if not IsUnsigned(done) or not IsUnsigned(asked) or done > asked or asked > 250
+            or not IsUnsigned(gains) or not IsUnsigned(skill) then return end
+        local own = AP.petLootJunk and AP.petLootJunk.own
+        if own and own.confirmed and asked ~= math.min(250, own.total) then return end
+        local total = 0
+        for row in loot:gmatch("[^,]+") do
+            local amount = row:match("^%d+:(%d+)$")
+            if not amount then return end
+            total = total + tonumber(amount)
+        end
+        SS.dsp.sessionDust = (SS.dsp.sessionDust or 0) + total
+        SS.dsp.sessionGained = (SS.dsp.sessionGained or 0) + gains
+        SS.dsp.skill, SS.ib.dspSkill = skill, skill
+        local fromPet = AP.FinishPetLootBatch("splitn")
+        AP.UpdatePetLootSkill(skill, prefix)
+        if not fromPet and SS.onDisperseResult then SS.onDisperseResult("splitn", done, asked, why) end
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
     end,
 
     ASMSG_DSP_RES = function(msg, prefix)
-        local code, _, qty, _, bQty, gained, newSkill = strsplit("\t", msg)
+        local code, dust, qty, bonus, bQty, gained, newSkill, extra = strsplit("\t", msg)
+        if extra or not code or code == "" or not IsUnsigned(tonumber(dust)) or not IsUnsigned(tonumber(qty))
+            or not IsUnsigned(tonumber(bonus)) or not IsUnsigned(tonumber(bQty))
+            or (gained ~= "0" and gained ~= "1") or not IsUnsigned(tonumber(newSkill)) then return end
         if code == "ok" then
             SS.dsp.sessionDust = (SS.dsp.sessionDust or 0) + (tonumber(qty) or 0) + (tonumber(bQty) or 0)
             SS.dsp.sessionGained = (SS.dsp.sessionGained or 0) + (tonumber(gained) or 0)
         end
+        if not AP.FinishPetLootBatch("split") and SS.onDisperseResult then
+            SS.onDisperseResult("split", code == "ok" and 1 or 0, 1, code == "ok" and "" or code)
+        end
         local nsk = tonumber(newSkill)
+        AP.UpdatePetLootSkill(nsk, prefix)
         if nsk and nsk > 0 then
             SS.dsp.skill = nsk
             SS.ib.dspSkill = math_max(SS.ib.dspSkill or 0, nsk)
@@ -569,15 +681,22 @@ local SRV_HANDLERS = {
     ASMSG_WV2_INFO_END = FinishWaveInfo,
 
     ASMSG_MPLUS_M_VAULT = function(msg, prefix)
-        SS.vault.quick = tonumber(msg) or 0
-        SS.vault.loaded = true
+        local state = tonumber(msg)
+        if state ~= 0 and state ~= 1 and state ~= 2 then return end
+        -- A button badge does not contain a weekly record or a list of items.
+        RetireVault(state)
+        SS.vault.quick = state
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
     end,
 
     ASMSG_MPLUS_VAULT = function(msg)
         local a = { strsplit("\t", msg) }
+        SS.vault.pending = nil
+        local state, expected = tonumber(a[1]), tonumber(a[12])
+        if (state ~= 0 and state ~= 1 and state ~= 2) or not tonumber(a[11]) then return end
+        if a[12] and (not expected or expected < 0 or expected > 3 or expected % 1 ~= 0) then return end
         SS.vault.pending = {
-            state = tonumber(a[1]) or 0,
+            state = state, expected = expected,
             curBest = tonumber(a[2]) or 0,
             curMap = a[3] or "",
             curStage = tonumber(a[4]) or 0,
@@ -596,7 +715,7 @@ local SRV_HANDLERS = {
         if not SS.vault.pending then return end
         local idx, entry = strsplit("\t", msg)
         local i, e = tonumber(idx), tonumber(entry)
-        if i and e and i >= 0 and i < 3 then
+        if i and e and e > 0 and i % 1 == 0 and i >= 0 and i < (SS.vault.pending.expected or 3) then
             SS.vault.pending.opts[i + 1] = e
         end
     end,
@@ -604,16 +723,56 @@ local SRV_HANDLERS = {
     ASMSG_MPLUS_VAULT_END = function(_, prefix)
         local p = SS.vault.pending
         if not p then return end
-        GotRead("ACMSG_MPLUS_VAULT")
         SS.vault.pending = nil
+        for i = 1, p.expected or 0 do if not p.opts[i] then return end end
+        GotRead("ACMSG_MPLUS_VAULT")
         for k, v in pairs(p) do SS.vault[k] = v end
-        SS.vault.resetAt = GetTime() + (p.resetIn or 0)
+        SS.vault.resetAt = p.resetIn > 0 and GetTime() + p.resetIn or nil
         SS.vault.quick = (p.state == 1) and 1 or ((p.state == 2) and 2 or 0)
         SS.vault.loaded = true
         AP:Fire("SERVER_SYNC_UPDATED", prefix)
     end,
 
+    ASMSG_MPLUS_M_OPEN = function(msg)
+        master = nil
+        local a = { strsplit("\t", msg) }
+        local count, kind, where = tonumber(a[14]), tonumber(a[26]), tonumber(a[27])
+        local level, best, chest = tonumber(a[30]), tonumber(a[9]), tonumber(a[15])
+        if #a < 30 or not IsUnsigned(best) or not IsUnsigned(where) or not IsUnsigned(level) then return end
+        if (count ~= 0 and count ~= 1) or (chest ~= 0 and chest ~= 1) then return end
+        if kind ~= 0 and kind ~= 1 and kind ~= 2 then return end
+        if kind > 0 and (level < 1 or where < 1 or where > 3) then return end
+        if kind == 1 and not IsUnsigned(tonumber(a[29])) then return end
+        master = { count = count, kind = kind, where = where, best = best, chest = chest == 1,
+            level = kind == 1 and level or 0, choice = kind == 2 and level or 0, map = tonumber(a[29]) }
+    end,
+    ASMSG_MPLUS_M_KEY = function(msg)
+        if not master or master.count ~= 1 then return end
+        local index, _, map, _, name, level = strsplit("\t", msg)
+        if index == "0" and master.kind == 1 and master.map == tonumber(map) and master.level == tonumber(level) then
+            master.dungeon = name
+        end
+    end,
+    ASMSG_MPLUS_M_STATS = function(msg)
+        if not master then return end
+        local stats = { strsplit("\t", msg) }
+        if #stats < 9 then master = nil return end
+        for i = 1, 9 do
+            if not IsUnsigned(tonumber(stats[i])) then master = nil return end
+        end
+        master.runs = tonumber(stats[1])
+    end,
+    ASMSG_MPLUS_M_END = function(_, prefix)
+        local m = master
+        master = nil
+        if not m or not m.runs or (m.count == 1 and not m.dungeon) then return end
+        m.loaded = true
+        SS.mkey = m
+        AP:Fire("SERVER_SYNC_UPDATED", prefix)
+    end,
+
     ASMSG_MKEY_STATE = function(msg, prefix)
+        master, SS.mkey = nil, {}
         local a = { strsplit("\t", msg) }
         SS.mkey.level = tonumber(a[1]) or 0
         SS.mkey.best = tonumber(a[2]) or 0
@@ -658,6 +817,7 @@ evFrame:RegisterEvent("BANKFRAME_CLOSED")
 evFrame:RegisterEvent("GUILDBANKFRAME_CLOSED")
 evFrame:RegisterEvent("TRADE_CLOSED")
 evFrame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
+    if not AP.TTP_API then return end
     if event == "ADDON_LOADED" and a1 == "AttuneParser" then
         LoadRBCacheFromDB()
     elseif event == "PLAYER_LOGIN" then
@@ -675,13 +835,7 @@ evFrame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         end
     elseif event == "CHAT_MSG_ADDON" then
         if type(a1) == "string" and IsServerAddonMsg(a3, a4) then
-            local p4 = a1:sub(1, 9)
-            local p2 = a1:sub(1, 10)
-            if p4 == "ASMSG_IB_" or p4 == "ASMSG_WH_" or p4 == "ASMSG_RB_"
-               or p2 == "ASMSG_DSP_" or a1 == "ASMSG_WB_CD" or a1 == "ASMSG_WV2_WBOSS"
-               or a1 == "ASMSG_WV2_WEEK" or a1 == "ASMSG_WV2_INFO_END"
-               or a1:sub(1, 17) == "ASMSG_MPLUS_VAULT" or a1 == "ASMSG_MPLUS_M_VAULT"
-               or a1 == "ASMSG_MKEY_STATE" then
+            if SRV_HANDLERS[a1] then
                 HandleServerAddon(a1, a2)
             elseif a1:sub(1, 12) == "ASMSG_IPROG_" and type(SS.onIProgMsg) == "function" then
                 SS.onIProgMsg(a1, a2)
@@ -697,6 +851,24 @@ end)
 ---------------------------------------------------------------------------
 -- 2. Public actions & enriched queries on AP
 ---------------------------------------------------------------------------
+-- The bank reports several operations through the same untagged IB_RES.
+-- Never start a competing move while another owner awaits that result.
+function AP.BankActionBusy(owner, guid)
+    local now = GetTime()
+    -- Different explicit GUIDs may be taken independently. Automatic jobs
+    -- and PUTALL depend on the whole bank and must see every pending TAKE.
+    for id, deadline in pairs(recentTakes) do
+        if now >= deadline then recentTakes[id] = nil
+        elseif owner ~= "manual" or not guid or id == guid then return true end
+    end
+    if AP.petLootJunk and AP.petLootJunk.busy then return true end
+    local eq, put, split = SS.ibEq, SS.ibPut, SS.ibSplit
+    if owner ~= "split" and (split.running or split.inFlightKind) then return true end
+    if owner ~= "equip" and eq.inFlightGuid and now - (eq.inFlightAt or 0) < 3 then return true end
+    if owner ~= "put" and put.inFlightKey and now - (put.inFlightAt or 0) < 2.5 then return true end
+    return false
+end
+
 function AP.HasValdrisPendingOps(vp)
     vp = vp or (AP.serverSync and AP.serverSync.valdris)
     if not vp then return false end
@@ -779,19 +951,46 @@ function AP:OpenItemBank()
     return SendAddonWhisp("ACMSG_IB_OPEN", "")
 end
 
+local function PublicBankBusy(guid)
+    return AP.IsValdrisBusy(false, 0) or AP.BankActionBusy("manual", guid)
+        or (AP.aucEngine and AP.aucEngine.state ~= "IDLE")
+end
+
+local function SendBankTake(guid, valdris)
+    if not IsUnsigned(guid) or guid == 0 or guid > 4294967295 or SS.bankIncomplete()
+        or (SS.ib.fullLoaded and not SS.ib.byGuid[guid]) then return false end
+    -- Valdris owns pendingBankTake and confirms the bag location itself.
+    if valdris then return SendAddonWhisp("ACMSG_IB_TAKE", tostring(guid)) end
+    -- IB_RES carries no GUID. Release only on the matching DEL or timeout.
+    recentTakes[guid] = GetTime() + 3.2
+    local sent = SendAddonWhisp("ACMSG_IB_TAKE", tostring(guid))
+    if not sent then recentTakes[guid] = nil end
+    return sent
+end
+
+function SS.takeForValdris(request)
+    local vp = SS.valdris
+    if not request or vp.pendingBankTake ~= request or vp.batch or AP.BankActionBusy() then return false end
+    return SendBankTake(request.guid, true)
+end
+
 function AP:TakeItemBankItem(guid)
     guid = tonumber(guid)
-    if not guid then return false end
-    return SendAddonWhisp("ACMSG_IB_TAKE", tostring(guid))
+    if PublicBankBusy(guid) then return false end
+    return SendBankTake(guid)
 end
 
 function AP:SplitItemBankItem(guid)
     guid = tonumber(guid)
-    if not guid then return false end
-    return SendAddonWhisp("ACMSG_IB_SPLIT", tostring(guid))
+    if not IsUnsigned(guid) or guid == 0 or guid > 4294967295 or SS.bankIncomplete()
+        or (SS.ib.fullLoaded and not SS.ib.byGuid[guid]) or PublicBankBusy(guid) or AP.IsInCombat() then return false end
+    if not SendAddonWhisp("ACMSG_IB_SPLIT", tostring(guid)) then return false end
+    AP.BeginExternalDisperse("split")
+    return true
 end
 
 function AP:PutAllToItemBank(tabMode)
+    if SS.bankIncomplete() or PublicBankBusy() then return false end
     return SendAddonWhisp("ACMSG_IB_PUTALL", tostring(tonumber(tabMode) or 1))
 end
 
@@ -806,13 +1005,13 @@ function AP:DepositAllResources(catId)
 end
 
 function AP:ToggleDisperseAlert()
-    local d = AP:GetDisperseSummary()
-    local newVal = not d.alertOn
-    local pd = rawget(_G, "PRIME_Disperse")
-    if not SendSrv("ACMSG_DSP_PREF", newVal and "1" or "0") then return false end
-    if pd then pd.alertOn = newVal end
-    SS.dsp.alertOn = newVal
-    return true
+    local now = GetTime()
+    if (SS.dsp.prefPending and now - SS.dsp.prefPending < 3)
+        or AP:RecentCommand("ACMSG_DSP_PREF", "1", 0.5) or AP:RecentCommand("ACMSG_DSP_PREF", "0", 0.5) then return false end
+    SS.dsp.prefPending = now
+    local sent = SendSrv("ACMSG_DSP_PREF", self:GetDisperseSummary().alertOn and "0" or "1")
+    if not sent then SS.dsp.prefPending = nil end
+    return sent
 end
 
 function AP:RequestMPlusVault()
@@ -820,6 +1019,7 @@ function AP:RequestMPlusVault()
 end
 
 function AP:GetMPlusVaultSummary()
+    RetireVault()
     return {
         state = SS.vault.state or 0,
         quick = SS.vault.quick or 0,
@@ -839,6 +1039,8 @@ function AP:GetMKeySummary()
     local mk = SS.mkey or {}
     return {
         level = mk.level or 0,
+        choice = mk.choice or 0,
+        where = mk.where or 0,
         best = mk.best or 0,
         prevBest = mk.prevBest or 0,
         chest = mk.chest == true,
@@ -898,7 +1100,7 @@ function AP:GetDisperseSummary()
         elseif kind == 3 then cnt3 = cnt3 + 1 end
     end
     local alertOn
-    if type(pd) == "table" and pd.alertOn ~= nil then
+    if not SS.dsp.prefKnown and type(pd) == "table" and pd.alertOn ~= nil then
         alertOn = (pd.alertOn == true)
     else
         alertOn = (SS.dsp.alertOn ~= false)
@@ -1290,30 +1492,30 @@ do
 end
 
 -- AutoAbsorb & AutoSell direct server setters
-function AP:SetAutoAbsorbGroupBit(bitVal, on)
+local function SetAutoAbsorbBit(field, prefix, defaultMask, limit, bitVal, on)
     AP.autoSwap = AP.autoSwap or {}
-    local cur = AP.autoSwap.groupMask or 3
-    local nxt = ToggleBitVal(cur, bitVal, 32, on)
-    if not SendSetting("ACMSG_AAMASK_SET", tostring(nxt)) then return nil end
-    AP.autoSwap.groupMask = nxt
-    AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
+    local nxt = ToggleBitVal(AP.autoSwap[field] or defaultMask, bitVal, limit, on)
+    if not SendSetting(prefix, tostring(nxt)) then return nil end
+    if AP.autoSwap[field] ~= nxt then
+        AP.autoSwap[field] = nxt
+        AP:Fire("AUTOSWAP_UPDATED", "LOCAL", field)
+    end
     return nxt
 end
 
+function AP:SetAutoAbsorbGroupBit(bitVal, on)
+    return SetAutoAbsorbBit("groupMask", "ACMSG_AAMASK_SET", 3, 32, bitVal, on)
+end
+
 function AP:SetAutoAbsorbQualBit(bitVal, on)
-    AP.autoSwap = AP.autoSwap or {}
-    local cur = AP.autoSwap.qualMask or 60
-    local nxt = ToggleBitVal(cur, bitVal, 64, on)
-    if not SendSetting("ACMSG_AAQUAL_SET", tostring(nxt)) then return nil end
-    AP.autoSwap.qualMask = nxt
-    AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
-    return nxt
+    return SetAutoAbsorbBit("qualMask", "ACMSG_AAQUAL_SET", 60, 64, bitVal, on)
 end
 
 function AP:SetAutoSellQualBit(bitVal, on)
     if not (AP.autoSwap and AP.autoSwap.unlocked) then return nil end
+    if not AP.Rules.RecycleBits[bitVal] then return nil end
     local cur = AP.autoSwap.sellMask or 0
-    local nxt = ToggleBitVal(cur, bitVal, 64, on)
+    local nxt = ToggleBitVal(cur, bitVal, 512, on)
     if not SendSetting("ACMSG_AS_QMASK_SET", tostring(nxt)) then return nil end
     AP.autoSwap.sellMask = nxt
     AP:Fire("AUTOSWAP_UPDATED", "LOCAL")
@@ -1322,6 +1524,7 @@ end
 
 function AP:SetAutoSellSrcBit(bitVal, on)
     if not (AP.autoSwap and AP.autoSwap.unlocked) then return nil end
+    if bitVal ~= 1 and bitVal ~= 2 then return nil end
     local cur = AP.autoSwap.srcMask or 2
     local nxt = ToggleBitVal(cur, bitVal, 4, on)
     if not SendSetting("ACMSG_AS_SRC_SET", tostring(nxt)) then return nil end
@@ -1339,17 +1542,26 @@ function AP:SetAutoSellConfirm(on)
 end
 
 function AP:PromptUnlockAutoSell()
+    local function blocked()
+        return AP.autoSwap.unlocked or AP:RecentCommand("ACMSG_AS_UNLOCK", nil, 8)
+    end
+    if blocked() then return false end
     if StaticPopupDialogs and StaticPopup_Show then
+        local consumed = false
         StaticPopupDialogs["ATTUNEPARSER_UNLOCK_AS"] = {
-            text = "Разблокировать авто-продажу поглощенных за 30 Донат монет?\nДействует на весь аккаунт.",
+            text = "Разблокировать авторазбор и продажу хлама за 30 донат-монет?\nДействует на весь аккаунт.",
             button1 = YES or "Да",
             button2 = NO or "Нет",
             timeout = 0,
             whileDead = 1,
             hideOnEscape = 1,
             OnAccept = function()
+                if consumed then return end
+                consumed = true
+                if blocked() then return end
                 SendSrv("ACMSG_AS_UNLOCK", "1")
             end,
+            OnCancel = function() consumed = true end,
         }
         StaticPopup_Show("ATTUNEPARSER_UNLOCK_AS")
         return true
@@ -1472,51 +1684,13 @@ do
             local st = origStock(self)
             local rb, rbUsed, rbMax = AP:GetResourceBankCounts()
             local ids = AP.FORGE_ITEM_IDS or {}
-            local r1 = (st.rate1 and st.rate1 > 0) and st.rate1 or 3
-            local r2 = (st.rate2 and st.rate2 > 0) and st.rate2 or 3
-            local fee = st.bagumFeeCopper or 1000000
-
-            local rbEp = rb[ids.dustEpic or 70017] or 0
-            local rbLg = rb[ids.dustLeg or 70018] or 0
-            local rbTi = rb[ids.dustTit or 70019] or 0
-            local rbFr = rb[ids.frostEmblem or 49426] or 0
-            local rbTr = rb[ids.triumphEmblem or 47241] or 0
-            local rbTok = rb[ids.masteryToken or 70000] or 0
-
-            st.rbDustEpic = rbEp
-            st.rbDustLeg = rbLg
-            st.rbDustTit = rbTi
-            st.rbPartEpic = rb[70021] or 0
-            st.rbPartLeg = rb[70022] or 0
-            st.rbPartTit = rb[70023] or 0
-            st.rbUsed = rbUsed or 0
-            st.rbMax = rbMax or 0
-            st.rbActive = (next(rb) ~= nil) or (rbMax > 0)
-
-            st.dustEpic = (st.dustEpic or 0) + rbEp
-            st.dustLeg = (st.dustLeg or 0) + rbLg
-            st.dustTit = (st.dustTit or 0) + rbTi
-            st.totalTitanInstant = (st.totalTitanInstant or 0) + rbTi
-
-            st.epicToLeg = math_floor(st.dustEpic / r1)
-            st.epicRem = st.dustEpic % r1
-            st.legAfterCraft = st.dustLeg + st.epicToLeg
-            st.legToTit = math_floor(st.legAfterCraft / r2)
-            st.legDirectToTit = math_floor(st.dustLeg / r2)
-            st.legRem = st.legAfterCraft % r2
-            st.craftableTit = st.legToTit
-            st.totalTitPotential = st.dustTit + (st.titanBoxes or 0) + st.legToTit
-            st.bagumTitCostCopper = (st.epicToLeg + st.legToTit) * fee
-
-            st.frostEmblem = (st.frostEmblem or 0) + rbFr
-            st.triumphEmblem = (st.triumphEmblem or 0) + rbTr
-            st.masteryToken = (st.masteryToken or 0) + rbTok
-            st.triToFrost = math_floor(st.triumphEmblem / 2)
-            st.frostFromLowerEmblems = st.triToFrost
-                + math_floor(((rb[45624] or 0) + ((type(GetItemCount) == "function" and tonumber(GetItemCount(45624, true))) or 0)) / 3)
-                + math_floor(((rb[40753] or 0) + ((type(GetItemCount) == "function" and tonumber(GetItemCount(40753, true))) or 0)) / 3)
-                + math_floor(((rb[40752] or 0) + ((type(GetItemCount) == "function" and tonumber(GetItemCount(40752, true))) or 0)) / 3)
-            st.totalFrostPotential = st.frostEmblem + st.frostFromLowerEmblems
+            -- Resource bank remains visible separately. Bagum never spends from it.
+            st.rbDustEpic = rb[ids.dustEpic or 70017] or 0
+            st.rbDustLeg = rb[ids.dustLeg or 70018] or 0
+            st.rbDustTit = rb[ids.dustTit or 70019] or 0
+            st.rbPartEpic, st.rbPartLeg, st.rbPartTit = rb[70021] or 0, rb[70022] or 0, rb[70023] or 0
+            st.rbUsed, st.rbMax = rbUsed or 0, rbMax or 0
+            st.rbActive = next(rb) ~= nil or st.rbMax > 0
             return st
         end
     end
@@ -1547,7 +1721,8 @@ do
                 end
             end
 
-            local out = origOwned(self, zoneIdFilter, includeNeedsForge)
+            local zonePool = zoneIdFilter and AP.GetZonePoolLookup(zoneIdFilter)
+            local out = origOwned(self, zoneIdFilter, includeNeedsForge, zonePool)
             local hasBank = false
             local seenKey = {}
             for _, row in ipairs(out) do
@@ -1559,20 +1734,8 @@ do
                 end
             end
 
-            local topFilter = (zoneIdFilter and AP.Data and AP.Data.TopMap and AP.Data.TopMap[zoneIdFilter]) or zoneIdFilter
-            local zonePool = nil
-            if topFilter then
-                zonePool = {}
-                local zStatic = AP.Data and AP.Data.ZoneItems and AP.Data.ZoneItems[topFilter]
-                if zStatic then
-                    for _, ze in ipairs(zStatic) do zonePool[ze] = true end
-                end
-                local zSrv = AP.serverZoneItems and AP.serverZoneItems[topFilter]
-                if zSrv then
-                    for ze in pairs(zSrv) do zonePool[ze] = true end
-                end
-            end
             local function TryPush(whereLabel, eid, link, pTier, guid, cntVal, dspVal)
+                if zonePool and not zonePool[eid] then return end
                 if not eid or eid <= 0 then return end
                 if not AP:CanHeroAbsorb(eid, link) then return end
                 local info = AP:GetItemInfo(eid, link)
@@ -1580,7 +1743,6 @@ do
                 pTier = tonumber(pTier) or 0
                 local doneTier = (info.doneTier ~= nil) and info.doneTier or -1
                 if (not includeNeedsForge) and pTier <= doneTier then return end
-                if zoneIdFilter and info.primaryZone ~= topFilter and info.primaryZone ~= zoneIdFilter and not (zonePool and zonePool[eid]) then return end
                 local dupK = whereLabel .. ":" .. eid .. ":" .. pTier
                 if guid then dupK = whereLabel .. ":g:" .. guid end
                 if seenKey[dupK] then return end
@@ -1599,7 +1761,7 @@ do
                 info.canGainNow = canNow
                 info.needsForgeUpgrade = not canNow
                 info.gainNowPct = canNow and math_max(0, gPct - (info.curPct or 0)) or 0
-                info.gainNowStats = canNow and math_floor((info.coreStatsSum or 0) * (info.gainNowPct / 100) + 0.5) or 0
+                info.gainNowStats = canNow and AP:GainNow(info) or 0
                 out[#out + 1] = info
             end
 
@@ -1747,7 +1909,8 @@ do
                     AP:StopItemBankSplit("user")
                     return
                 elseif norm == "ibsplit go" and type(AP.StartItemBankSplit) == "function" then
-                    AP:StartItemBankSplit(true)
+                    local ok, why = AP:StartItemBankSplit(true)
+                    if not ok and why and not SS.ibSplit.running then AP.Chat("|cffffd200[Разбор]|r " .. why) end
                     return
                 elseif type(AP.PrintItemBankSplitPlan) == "function" then
                     AP:PrintItemBankSplitPlan(true, 25, true)
@@ -1970,40 +2133,45 @@ function SyncTab.BuildLeftCard(skin, box, leftCard)
 
     local lHdr2 = skin.MakeText(leftCard, "H", 13.5, "GameFontNormal")
     lHdr2:SetPoint("TOPLEFT", 10, -172)
-    lHdr2:SetText("|cffffd200Автопродажа освоенных дублей|r")
+    lHdr2:SetText("|cffffd200Авторазбор и продажа хлама|r")
 
-    addCheck(10, -192, 148, "Автопродажа",
+    addCheck(10, -192, 148, "Включить",
         function() return AP:GetAutoSwapSummary().active == true end,
         function() AP:SetAutoSellActive(not (AP:GetAutoSwapSummary().active == true)) end,
-        "При открытии торговца автоматически продает уже полностью освоенные лишние вещи выбранного качества (кроме черного списка).", true)
-    addCheck(166, -192, 150, "Подтверждать",
+        "Серый хлам продаётся. Поглощённые вещи из сумок разбираются на материалы. Можно потерять последнюю копию.", true)
+    addCheck(166, -192, 150, "Спросить при входе",
         function() return AP:GetAutoSwapSummary().confirm == true end,
         function() AP:SetAutoSellConfirm(not (AP:GetAutoSwapSummary().confirm == true)) end,
-        "Показывать диалог подтверждения перед продажей лишних вещей.", true)
+        "Запрашивать подтверждение при входе в игру.", true)
 
     local asQualLbl = skin.MakeText(leftCard, "B", 11, "GameFontNormalSmall")
     asQualLbl:SetPoint("TOPLEFT", 10, -214)
-    asQualLbl:SetText("|cffb0a080Качество для автопродажи:|r")
+    asQualLbl:SetText("|cffb0a080Без ковки по цвету, с ковкой по ступени|r")
     local asQuals = {
-        {1, "|cff9d9d9dСерый|r"}, {2, "|cffffffffБелый|r"}, {4, "|cff1eff00Зеленый|r"},
-        {8, "|cff0070ddСиний|r"}, {16, "|cffa335eeЭпик|r"}, {32, "|cffff8000Легенд.|r"},
+        {1, "|cff9d9d9dСерый|r"}, {4, "|cff1eff00Зелёный|r"},
+        {8, "|cff0070ddСиний|r"}, {16, "|cffa335eeЭпик|r"},
+        {64, "Ковка I"}, {128, "Ковка II"}, {256, "Ковка III"},
     }
     for i, qd in ipairs(asQuals) do
-        local col, row = (i - 1) % 3, math_floor((i - 1) / 3)
-        addCheck(10 + col * 102, -230 - row * 20, 100, qd[2],
+        local forged = i > 4
+        local x = forged and (i - 5) * 102 or (i - 1) * 76
+        local tip = forged and "Разбор из сумок только после поглощения Титана с тем же суффиксом. Последняя копия тоже может исчезнуть."
+            or (i == 1 and "Продажа серого хлама, даже если его не поглощали."
+            or "Разбор поглощённых вещей без ковки из сумок. Последняя копия тоже может исчезнуть.")
+        addCheck(10 + x, forged and -250 or -230, forged and 100 or 74, qd[2],
             function() return AP.HasBitMask(AP:GetAutoSwapSummary().sellMask or 0, qd[1]) end,
-            function() AP:SetAutoSellQualBit(qd[1]) end, nil, true)
+            function() AP:SetAutoSellQualBit(qd[1]) end, tip, true)
     end
 
     local asSrcLbl = skin.MakeText(leftCard, "B", 11, "GameFontNormalSmall")
     asSrcLbl:SetPoint("TOPLEFT", 10, -274)
-    asSrcLbl:SetText("|cffb0a080Откуда продавать:|r")
-    addCheck(10, -290, 148, "Только надетые",
+    asSrcLbl:SetText("|cffb0a080Откуда брать вещи|r")
+    addCheck(10, -290, 148, "Надетый хлам",
         function() return AP.HasBitMask(AP:GetAutoSwapSummary().srcMask or 0, 1) end,
-        function() AP:SetAutoSellSrcBit(1) end, nil, true)
+        function() AP:SetAutoSellSrcBit(1) end, "На персонаже продаются только серые вещи при полном проходе.", true)
     addCheck(166, -290, 150, "Из сумок",
         function() return AP.HasBitMask(AP:GetAutoSwapSummary().srcMask or 0, 2) end,
-        function() AP:SetAutoSellSrcBit(2) end, nil, true)
+        function() AP:SetAutoSellSrcBit(2) end, "Продажа хлама и разбор вещей по выбранным фильтрам.", true)
 
     SyncTab.MakeDivider(leftCard, -311)
 
@@ -2072,22 +2240,9 @@ function SyncTab.BuildLeftCard(skin, box, leftCard)
     end)
     ibPutModeBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    local sweepNowBtn = skin.MakeBtn(leftCard, 150, 24, "Продать сейчас", "green")
+    local sweepNowBtn = skin.MakeBtn(leftCard, 150, 24, "Разобрать и продать", "green")
     sweepNowBtn:SetPoint("BOTTOMLEFT", leftCard, "BOTTOMLEFT", 10, 10)
-    sweepNowBtn:SetScript("OnClick", function()
-        if StaticPopupDialogs and StaticPopup_Show then
-            StaticPopupDialogs["ATTUNEPARSER_SWEEP_SRV"] = {
-                text = "Продать СЕЙЧАС освоенные дубликаты по выбранным фильтрам?",
-                button1 = YES or "Да",
-                button2 = NO or "Нет",
-                timeout = 0, whileDead = 1, hideOnEscape = 1,
-                OnAccept = function() AP:SweepAbsorbedNow(true) end,
-            }
-            StaticPopup_Show("ATTUNEPARSER_SWEEP_SRV")
-        else
-            AP:SweepAbsorbedNow(true)
-        end
-    end)
+    sweepNowBtn:SetScript("OnClick", function() AP:PromptSweepAbsorbed() end)
 
     local unlockBtn = skin.MakeBtn(leftCard, 148, 24, "Разблокировать", "dark")
     unlockBtn:SetPoint("BOTTOMRIGHT", leftCard, "BOTTOMRIGHT", -10, 10)
@@ -2468,6 +2623,19 @@ function SyncTab.RelayoutColumns(box, ui)
     end
 end
 
+function AP.FormatKeySlot(mk, short)
+    local label
+    if (mk.level or 0) > 0 then
+        local name = not short and mk.dungeon and mk.dungeon ~= "" and (" " .. mk.dungeon) or ""
+        label = string.format("ключ |cff38bdf8+%d|r%s", mk.level, name)
+    elseif (mk.choice or 0) > 0 then
+        label = string.format("выбор подземелья +%d", mk.choice)
+    else
+        return nil
+    end
+    return label .. (mk.where == 2 and " (банк)" or mk.where == 3 and " (почта)" or "")
+end
+
 function SyncTab.FormatVaultAndKeyText(vt, mk)
     local vtStr = "|cff94a3b8нет данных|r"
     if vt.quick == 1 then
@@ -2478,18 +2646,15 @@ function SyncTab.FormatVaultAndKeyText(vt, mk)
         vtStr = string.format("Лучший: |cff38bdf8+%d|r (ilvl %d)", vt.curBest or 0, vt.curIlvl or 0)
     end
     if mk.loaded then
-        local kParts = {}
-        if (mk.level or 0) > 0 then
-            local dName = (mk.dungeon and mk.dungeon ~= "") and (" " .. mk.dungeon) or ""
-            kParts[#kParts + 1] = string.format("|cff38bdf8+%d|r%s", mk.level, dName)
-        elseif (mk.best or 0) > 0 then
-            kParts[#kParts + 1] = string.format("лучший |cff38bdf8+%d|r", mk.best)
+        local kParts = { AP.FormatKeySlot(mk) }
+        if not kParts[1] and (mk.best or 0) > 0 then
+            kParts[1] = string.format("лучший |cff38bdf8+%d|r", mk.best)
         end
         if mk.chest then
-            kParts[#kParts + 1] = "|cff40ff40Ежедн. сундук!|r"
+            kParts[#kParts + 1] = "|cff40ff40Сундук за забег!|r"
         end
         if #kParts > 0 then
-            vtStr = (vt.loaded and (vtStr .. " | ") or "") .. table.concat(kParts, " | ")
+            vtStr = ((vt.loaded or vt.quick == 1 or vt.quick == 2) and (vtStr .. " | ") or "") .. table.concat(kParts, " | ")
         end
     end
     return vtStr
@@ -2533,8 +2698,8 @@ function SyncTab.RefreshData(skin, box, ui)
     local ibCap = (type(pibRef) == "table" and tonumber(pibRef.cap) and tonumber(pibRef.cap) > 0 and tonumber(pibRef.cap)) or SS.ib.cap or 0
 
     R.statusTxt:SetText(string.format(
-        "Банк вещей: |cffffffff%d / %d|r | Автонадевание: %s (%d) | Склад: %s (%d)\nБанк ресурсов: |cffffffff%d / %d|r | Пыль: %d Мерц. / %d Пыл. / %d Астр.\nРасщепление: навык |cff38bdf8%d / %d|r (ранг %d) | Осколки: %s\nДобыто за сессию: +%d пыли (+%d навык)\nСундук и ключ M+: %s",
-        ibSum.itemCount or 0, ibCap, ibAutoStr, ibSum.eligibleCount or 0, ibPutStr, ibPutSum.eligibleCount or 0,
+        "Банк вещей: |cffffffff%s / %d|r | Автонадевание: %s (%d) | Склад: %s (%d)\nБанк ресурсов: |cffffffff%d / %d|r | Пыль: %d Мерц. / %d Пыл. / %d Астр.\nРасщепление: навык |cff38bdf8%d / %d|r (ранг %d) | Осколки: %s\nДобыто за сессию: +%d пыли (+%d навык)\nСундук и ключ M+: %s",
+        SS.bankIncomplete() and "?" or tostring(ibSum.itemCount or 0), ibCap, ibAutoStr, ibSum.eligibleCount or 0, ibPutStr, ibPutSum.eligibleCount or 0,
         st.rbUsed or 0, st.rbMax or 0, st.rbDustEpic or 0, st.rbDustLeg or 0, st.rbDustTit or 0,
         dsp.skill or 0, dsp.maxSkill or 0, dsp.rank or 0, shardStr,
         dsp.sessionDust or 0, dsp.sessionGained or 0,
@@ -2547,6 +2712,9 @@ function SyncTab.RefreshData(skin, box, ui)
     if SS.ibSplit and SS.ibSplit.running then
         skin.PaintBtn(R.ibSplitBtn, "red")
         R.ibSplitBtn.label:SetText("Стоп разбор")
+    elseif SS.ibSplit and SS.ibSplit.inFlightKind then
+        skin.PaintBtn(R.ibSplitBtn, "dark")
+        R.ibSplitBtn.label:SetText("Ждём итог")
     else
         local sp = (type(AP.GetItemBankSplitPlan) == "function") and AP:GetItemBankSplitPlan(true) or nil
         local sc = (sp and sp.totalCount) or 0
@@ -2602,3 +2770,5 @@ function AP.BuildServerSyncTab(parent)
     return box
 end
 end
+
+AP.ModuleLoaded("ServerSync", 2)

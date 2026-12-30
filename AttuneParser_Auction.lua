@@ -404,8 +404,8 @@ do
                                 it.coreStatsSum = cs
                                 it.statsKnown = true
                                 local pct = tonumber(it.gainNowPct) or 0
-                                it.gainNowStats = math_floor(cs * (pct / 100) + 0.5)
-                                it.immediateNewStats = math_floor(cs * ((it.newBasePct or 20) / 100) + 0.5)
+                                it.gainNowStats = AP:ProjectGain(it.itemId, rp, (it.curPct or 0) + pct, it.curPct)
+                                it.immediateNewStats = AP:ProjectGain(it.itemId, rp, it.newBasePct or 20)
                                 if (it.buyout or 0) > 0 and (it.gainNowStats or 0) > 0 then
                                     it.goldPerStat = (it.buyout / 10000) / it.gainNowStats
                                 end
@@ -435,7 +435,7 @@ do
                                         local maxPct = (AP.TIER_PCT and AP.TIER_PCT[3]) or 90
                                         local targetPct = (it.lotTier ~= nil and AP.TIER_PCT and AP.TIER_PCT[it.lotTier]) or (it.isNew and (it.newBasePct or 20) or maxPct)
                                         it.gainNowPct = math_max(0, targetPct - (it.curPct or 0))
-                                        it.gainNowStats = math_floor((it.coreStatsSum or 0) * ((it.gainNowPct or 0) / 100) + 0.5)
+                                        it.gainNowStats = AP:GainNow(it)
                                         if (it.buyout or 0) > 0 and (it.gainNowStats or 0) > 0 then
                                             it.goldPerStat = (it.buyout / 10000) / it.gainNowStats
                                         else
@@ -1084,14 +1084,14 @@ do
                             exactCoreFound = exactCore
                         end
                     end
-                    gainStats = (liveCore > 0 and gainPct > 0) and math_floor(liveCore * (gainPct / 100) + 0.5) or (cur.gainNowStats or 0)
+                    gainStats = AP:ProjectGain(cur.itemId, rpLive, (cur.curPct or 0) + gainPct, cur.curPct)
                     if liveTier ~= nil then
                         if liveTier > (cur.doneTier or -1) then
                             lotTier = liveTier
                             needsCheck = false
                             local lp = (AP.TIER_PCT and AP.TIER_PCT[liveTier]) or 20
                             gainPct = math_max(0, lp - (cur.curPct or 0))
-                            gainStats = math_floor(liveCore * (gainPct / 100) + 0.5)
+                            gainStats = AP:ProjectGain(cur.itemId, rpLive, lp, cur.curPct)
                         else
                             lotTier = nil
                             needsCheck = true
@@ -1462,6 +1462,11 @@ do
                 -- and explicit rate-limit errors may have no fourth field.
                 local resultId = tonumber(t[4])
                 if resultId and pb.lot and resultId ~= pb.lot.id then return end
+                if (t[2] ~= "0" and t[2] ~= "1") or (t[4] and not resultId)
+                    or (ok and (resultId or t[5]) and t[5] ~= "buyout") then
+                    AP:StopAuctionEngine("Выкуп не подтверждён. Проверьте ставки и почту.")
+                    return
+                end
                 if pb.sameLot or (pb.concurrent and not resultId) then
                     AP:StopAuctionEngine("Одновременные ставки. Проверьте результат на почте и баланс.")
                     return

@@ -1376,8 +1376,8 @@ do
                         tostring(z.zoneId or "?"),
                         z.isLocked and "|cffff5050Есть КД|r" or "|cff40ff40Свободно (без КД)|r"), 0.9, 0.9, 0.9)
                     GameTooltip:AddLine(" ")
-                    GameTooltip:AddLine(string.format("Новых: |cff40ff40%d|r (+%d стат макс) | Ковка: |cffffd200%d|r (+%d стат ост.)",
-                        z.newCount or 0, z.newMaxStats or 0, z.forgeCount or 0, z.forgeRemainStats or 0), 1, 1, 1)
+                    GameTooltip:AddLine(string.format("Новых: |cff40ff40%d|r (+%s стат макс) | Ковка: |cffffd200%d|r (+%s стат ост.)",
+                        z.newCount or 0, AP.GainText(z.newMaxStats, z.newHigh), z.forgeCount or 0, AP.GainText(z.forgeRemainStats, z.forgeHigh)), 1, 1, 1)
                     if z.byDiff then
                         local parts = {}
                         local maxD = z.maxDiffs or 4
@@ -1488,9 +1488,9 @@ do
                     if #parts > 0 then diffLine = "\nРежимы: " .. table.concat(parts, " | ") end
                 end
                 ov.statsTxt:SetText(string.format(
-                    "Новых: |cff40ff40%d|r (сразу +%d, макс +%d стат)\nКовка 90%%: |cffffd200%d|r (Обычный:%d Эпический:%d Легендарный:%d, +%d стат)\nБез уровня (1 ур.): %d%s",
-                    za.newCount or 0, za.newImmediateStats or 0, za.newMaxStats or 0,
-                    za.forgeCount or 0, fb[0] or 0, fb[1] or 0, fb[2] or 0, za.forgeRemainStats or 0,
+                    "Новых: |cff40ff40%d|r (сразу +%s, макс +%s стат)\nКовка 90%%: |cffffd200%d|r (Обычный:%d Эпический:%d Легендарный:%d, +%s стат)\nБез уровня (1 ур.): %d%s",
+                    za.newCount or 0, AP.GainText(za.newImmediateStats, za.immediateHigh), AP.GainText(za.newMaxStats, za.newHigh),
+                    za.forgeCount or 0, fb[0] or 0, fb[1] or 0, fb[2] or 0, AP.GainText(za.forgeRemainStats, za.forgeHigh),
                     za.noReqCount or 0, diffLine
                 ))
 
@@ -1533,10 +1533,10 @@ do
 
                 local merged = {}
                 for _, ni in ipairs(za.newItems or {}) do
-                    table.insert(merged, { id = ni.id, sfx = ni.sfx, gain = ni.gainMax or 0, diffMask = ni.diffMask, isNew = true })
+                    table.insert(merged, { id = ni.id, sfx = ni.sfx, gain = ni.gainMax or 0, high = ni.high, diffMask = ni.diffMask, isNew = true })
                 end
                 for _, fi in ipairs(za.forgeItems or {}) do
-                    table.insert(merged, { id = fi.id, sfx = fi.sfx, gain = fi.gainRem or 0, tier = fi.tier, diffMask = fi.diffMask, isNew = false })
+                    table.insert(merged, { id = fi.id, sfx = fi.sfx, gain = fi.gainRem or 0, high = fi.high, tier = fi.tier, diffMask = fi.diffMask, isNew = false })
                 end
                 table.sort(merged, function(a, b) return (a.gain or 0) > (b.gain or 0) end)
 
@@ -1554,7 +1554,7 @@ do
                             tier = mi.tier,
                             info = info,
                             leftTxt = tag .. (dPre ~= "" and dPre or " ") .. ItemColorName(info),
-                            rightTxt = "|cffffd200+" .. (mi.gain or 0) .. "|r",
+                            rightTxt = "|cffffd200+" .. AP.GainText(mi.gain, mi.high) .. "|r",
                         })
                     end
                 end

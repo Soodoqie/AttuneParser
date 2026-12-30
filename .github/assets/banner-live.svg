@@ -166,7 +166,7 @@
 
     <!-- Top-Left Live HUD -->
     <circle class="pulseDot" cx="30" cy="24" r="3.2" fill="#ffffff" filter="url(#glow)" />
-    <text class="hudBright" x="42" y="28">BUILD::v1.6.0  //  ATTUNEPARSER</text>
+    <text class="hudBright" x="42" y="28">BUILD::v1.8.0  //  ATTUNEPARSER</text>
 
     <!-- Top-Right Audio/Signal Equalizer + Tag -->
     <rect class="eq" x="1146" y="17" width="3" height="12" rx="1" style="animation-duration:1.3s;animation-delay:0.0s" />

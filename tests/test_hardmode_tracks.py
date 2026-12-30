@@ -44,8 +44,18 @@ def ap_toc_rels(skip_data=False, skip_core=False):
 def ttp_toc_rels(skip_data=False):
     return ["TalorianTP\\" + fn for fn in read_toc_lua_files(TALORIAN_DIR, "TalorianTP.toc", skip_data=skip_data)]
 
+# The host shim normally uses the runtime's operators. Lua 5.1 has no such
+# syntax, so the isolated TOC suites supply the same API via the host.
+SHIM_BITS = r'''bit = {
+    band = function(a, b) return (a & b) end,
+    bor  = function(a, b) return (a | b) end,
+    bxor = function(a, b) return (a ~ b) end,
+    lshift = function(a, n) return (a << n) end,
+    rshift = function(a, n) return (a >> n) end,
+}'''
+
 WOW_SHIM = r'''
-unpack = table.unpack
+unpack = table.unpack or unpack
 table.getn = function(t) return #t end
 function wipe(t) for k in pairs(t) do t[k] = nil end return t end
 function strsplit(sep, str)
@@ -65,13 +75,7 @@ function strsplit(sep, str)
     return unpack(out)
 end
 
-bit = {
-    band = function(a, b) return (a & b) end,
-    bor  = function(a, b) return (a | b) end,
-    bxor = function(a, b) return (a ~ b) end,
-    lshift = function(a, n) return (a << n) end,
-    rshift = function(a, n) return (a >> n) end,
-}
+''' + SHIM_BITS + r'''
 
 _G._SENT_SRV = {}
 _G._SENT_ADDON = {}
@@ -209,7 +213,10 @@ local function MakeRegion(kind, parent)
     function r:GetFont() return "Fonts\\FRIZQT__.TTF", 12, "" end
     function r:SetJustifyH() end
     function r:SetJustifyV() end
-    function r:SetWordWrap() assert(self == r, "Attempt to find 'this' in non-table object (used '.' instead of ':' ?)") end
+    function r:SetWordWrap(enabled)
+        assert(self == r, "Attempt to find 'this' in non-table object (used '.' instead of ':' ?)")
+        self._wrap = enabled
+    end
     function r:Show() assert(self == r, "Attempt to find 'this' in non-table object"); self._shown = true end
     function r:Hide() assert(self == r, "Attempt to find 'this' in non-table object"); self._shown = false end
     function r:IsShown() return self._shown end
@@ -378,6 +385,18 @@ function _G._FireEvent(ev, ...)
         end
     end
 end
+function _G._ReloadPerkData(replyOnly)
+    if not replyOnly then AttuneParser:Fire("PERK_DATA_REQUESTED") end
+    PEARK_DATA_LOADING = true
+    _FireEvent("CHAT_MSG_ADDON", "ASMSG_PERK_DATA_RESET", "", "WHISPER", UnitName("player"))
+    PearkSets = {}
+    for id in pairs(PearkProgress) do
+        table.insert(PearkSets, {id=id, categoryID=5, subcategoryID=1})
+    end
+    PEARK_DATA_LOADING = false
+    _FireEvent("CHAT_MSG_ADDON", "ASMSG_PERK_DATA_DONE", "", "WHISPER", UnitName("player"))
+end
+
 function _G._TickAll(el)
     _G._TIME = _G._TIME + el
     for _, f in ipairs(_G._FRAMES) do
@@ -392,6 +411,8 @@ AP_CORE_SHIM = r'''
 AttuneParserDB = AttuneParserDB or { settings = {} }
 local AP = {
     VERSION = "1.1.3",
+    TTP_API = 2,
+    ModuleLoaded = function() end,
     _isShim = true,
     Data = { BuildInfo = { items = 18106 }, Zones = {}, TopMap = {}, Creatures = {} },
     TIER_PCT = { [0] = 20, [1] = 45, [2] = 75, [3] = 100 },
@@ -420,6 +441,8 @@ function AP:SetSetting(k, v) AttuneParserDB.settings[k] = v; AP:Fire("SETTINGS_U
 function AP:RegisterCallback(ev, fn) AP._cbs[ev] = AP._cbs[ev] or {}; table.insert(AP._cbs[ev], fn) end
 function AP:Fire(ev, ...) for _, fn in ipairs(AP._cbs[ev] or {}) do pcall(fn, ev, ...) end end
 function AP.After(sec, fn) pcall(fn) end
+function AP.Cancel() end -- This shim runs scheduled work immediately.
+AP.XPQuests = {} -- Quest rows are covered with the real core in suite 43.
 function AP.Norm(s) return string.lower(tostring(s or "")) end
 -- Suites 1–21 use a synthetic core. Suite 41 exercises these helpers with
 -- the real core, including bank visibility, suffixes and Russian text.
@@ -662,6 +685,10 @@ function AP:RequestServerSync() end
 function AP:RequestPetLootState() end
 function AP:SyncGuildBankForge() end
 function AP:CanPetLootJunk() return false end
+function AP.OwnedPetLoot() return {} end
+function AP.FinishPetLootBatch() return false end
+function AP.UpdatePetLootSkill() end
+function AP.BeginExternalDisperse() end
 function AP:GetAutoSwapSummary()
     return { on = AP.autoSwap.on, groupMask = AP.autoSwap.groupMask, qualMask = AP.autoSwap.qualMask, orderWorst = AP.autoSwap.orderWorst, boeAllowed = AP.autoSwap.boeAllowed, unlocked = AP.autoSwap.unlocked, sellMask = AP.autoSwap.sellMask, srcMask = AP.autoSwap.srcMask, confirm = AP.autoSwap.confirm, active = AP.autoSwap.active, blacklistCount = 0 }
 end
@@ -678,9 +705,11 @@ function AP:GetAccountCatalogSummary() return { doneBase = 100, totalBase = 1000
 function AP:GetMilestonesSummary() return { done = 100, claimable = 0, loaded = true } end
 function AP:GetScanProgress() return false, 0, 0 end
 function AP:GetActiveDailyGift() return { active = false } end
+function AP:EnsureTitanCatalogue() end
+function AP:EnsureInstanceRank() end
 function AP:GetEquippedAttuneProgress() return { xpMult = 1, guildPct = 0, questsToFinishAllNormal = 0, questsToFinishAllDungeon = 0 } end
 function AP:GetAttuneXPBonuses()
-    return { xpMult = 1, guildPct = 0, talkXP = 40, normalXP = 100, groupXP = 200, dungeonXP = 350 }
+    return { gift = self:GetActiveDailyGift(), xpMult = 1, guildPct = 0, talkXP = 40, normalXP = 100, groupXP = 200, dungeonXP = 350 }
 end
 function AP.FormatXPBonuses() return "Без бонусов", "Без бонусов" end
 function AP:GetParagonInfo()
@@ -735,7 +764,14 @@ function AP:GetLockedZonesMap() return {} end
 function AP:GetBagItemsStatus() return { readyToAbsorb = {}, completedItems = {}, newItems = {}, forgeItems = {} } end
 function AP.ParseItemRecord() return {} end
 function AP:GetZoneMaxDiffs() return 1 end
-function AP:GetZoneAnalysis() return { modeAvailable = true, totalPool = 10, completedCount = 2, newCount = 5, forgeCount = 3, totalRemainStats = 100 } end
+function AP:IsAttuneReady() return true end
+function AP:GetZoneAnalysis(zoneId)
+    local members = {}
+    for _, id in ipairs(self.Data.ZoneItems[zoneId] or {}) do
+        members[#members+1] = { id=id, sfx=0, tier=self:GetItemServerStatus(id).doneTier, remStats=10, high=10, diffMask=1 }
+    end
+    return { members=members, modeAvailable=true, totalPool=10, completedCount=2, newCount=5, forgeCount=3, totalRemainStats=100 }
+end
 function AP:GetItemServerStatus(eid)
     local dt = -1
     if type(rawget(_G, "CustomAttuneProgress")) == "function" then
@@ -804,15 +840,17 @@ def run_tests():
         _active = 1,
         GetActiveTalentGroup = function() return _G.C_Talent._active end,
         GetSelectedCurrency = function() return 1 end,
-        SetActiveTalentGroup = function(g) _G.C_Talent._active = g; SendServerMessage("ACMSG_ACTIVATE_SPEC", g .. ":-1") end,
+        SetActiveTalentGroup = function(g) _G.C_Talent._active = g; _ReloadPerkData(); SendServerMessage("ACMSG_ACTIVATE_SPEC", g .. ":-1") end,
     }
+    _G.GetActiveTalentGroup = _G.C_Talent.GetActiveTalentGroup
     _G.PearkProgress = {
         [101] = { currentRank = 1, maxRank = 1, active = true },
         [102] = { currentRank = 1, maxRank = 1, active = true },
         [103] = { currentRank = 1, maxRank = 1, active = false },
         [104] = { currentRank = 1, maxRank = 1, active = false },
     }
-    _G.PRIME_SetForge = { activeTree = 0, branches = { [0] = { tree = 0, v2 = 12, v4 = 34, active = true } } }
+    _G.PRIME_SetForge = { activeTree = 0, branchKnown = true, allowKnown = true, allowSet = {[12]=true,[34]=true},
+        branches = { [0] = { tree = 0, v2 = 12, v4 = 34, active = true } } }
     _G.PrimePepe = {
         cur = 1, mask = (1 << 1) + (1 << 7) + (1 << 10) + (1 << 15) + (1 << 17) + (1 << 18), sel = 0, slots = 3,
         Send = function(body) SendAddonMessage("ACMSG_PEPE", body, "WHISPER", "TestHero") end,
@@ -842,7 +880,7 @@ def run_tests():
 
     -- Test 1: ResourceBank dust merged
     local stock = AP:GetForgeMaterialStock()
-    assert(stock.rbDustEpic == 15 and stock.totalTitPotential == 5, "ResourceBank stock merge failed")
+    assert(stock.rbDustEpic == 15 and stock.totalTitPotential == 0, "Bank reserves must not enter Bagum stock")
 
     -- Test 2: ItemBank candidate
     local cands = AP:GetOwnedUpgradeCandidates()
@@ -903,11 +941,25 @@ def run_tests():
     assert(SC:ToggleTalBuffBit(0, false) == nil, "Must guard buff toggle until ASMSG_TALORIAN_STATE arrives")
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_TALORIAN_STATE", "0 1", "WHISPER", "TestHero")
     assert(SC.tal.loaded == true, "ASMSG_TALORIAN_STATE must mark SC.tal.loaded")
+    do
+    -- Deliver confirmation before the scheduled timeout, like the real clock.
+    local originalAfter, timers = AP.After, {}
+    AP.After = function(delay, fn, tag) timers[tag or (#timers+1)] = fn end
     SC:ToggleTalBuffBit(0, false)
     SC:ToggleTalBuffBit(1, true)
     SC:ToggleTalBuffBit(3, true)
-    assert(SC.tal.mask == 9, "Talorian buffs failed")
+    assert(SC.tal.mask == 0 and SC.tal.desiredMask == 9, "Pending buff combination lost")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_TALORIAN_STATE", "1 1", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_TALORIAN_STATE", "9 1", "WHISPER", "TestHero")
+    assert(SC.tal.mask == 9 and not SC.tal.pendingMask, "Talorian buffs failed")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PRIMERET", "0\t4\t3\t2\t1\t0\t0\t0\t0\t1\t1", "WHISPER", "TestHero")
     assert(SC:CycleRetinueSlot(2) == 4, "Retinue cycle failed")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PRIMERET", "0\t3\t4\t2\t1\t0\t0\t0\t0\t1\t1", "WHISPER", "TestHero")
+
+    AP.After = originalAfter
+    for _,fire in pairs(timers) do fire() end
+    assert(SC.ret.loaded and SC.tal.loaded, "Acknowledged changes must survive timeout callbacks")
+    end
 
     -- Drain queued Test 5 server-tab sync before isolating Pepe's own 2-call throttle
     _G._TickAll(0.6)
@@ -921,11 +973,19 @@ def run_tests():
     assert(#_G._SENT_ADDON == 2, "Pepe flush failed")
 
     -- Test 7: Build Presets
+    _ReloadPerkData()
     SC:CaptureBuildPreset(1, "Fury Raid")
-    _G.C_Talent._active = 2; _G.PearkProgress[101].active = false; _G.PearkProgress[103].active = true; _G.PRIME_SetForge.branches[0].v2 = 1
+    _G.C_Talent._active = 2; _G.PearkProgress[101].active = false; _G.PearkProgress[103].active = true
+    _ReloadPerkData()
     _G._SENT_SRV = {}; _G._SENT_ADDON = {}
     assert(SC:ApplyBuildPreset(1) == true, "ApplyBuildPreset failed")
     for s = 1, 6 do _G._TickAll(0.35) end
+    _G.PearkProgress[103].active = false
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PERK_TASK_STOPPED", "103", "WHISPER", UnitName("player"))
+    _G._TickAll(0.35)
+    _G.PearkProgress[101].active = true
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PERK_TASK_STARTED", "101:1:0:1:10", "WHISPER", UnitName("player"))
+    _G._TickAll(0.35)
     assert(#_G._SENT_SRV >= 3, "Build preset did not emit spec + peark commands")
 
     -- Test 8: Cooperative QNC + QNP/QNW HUD + PRIMEMTR
@@ -1581,7 +1641,7 @@ def run_tests():
     AP.blacklist = AP.blacklist or {}
     AP.blacklist["61002:-1"] = true
 
-    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "1\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "9\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
     local splitBody15 = table.concat({
         "9001:61001:0:0:0:0:0:0:0:49:100:50:1", -- unabsorbed -> NEVER split
         "9002:61002:0:0:0:0:0:3:0:49:100:50:1", -- blacklisted -> NEVER split
@@ -1614,7 +1674,8 @@ def run_tests():
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DEL", "9301", "WHISPER", "TestHero")
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DEL", "9302", "WHISPER", "TestHero")
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DEL", "9303", "WHISPER", "TestHero")
-    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tsplit", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_DSP_MASS", "3\t3\t\t413050:3\t0\t100", "WHISPER", "TestHero")
+    assert(AP.serverSync.ibSplit.doneCount == 3)
     _G._TickAll(0.45)
     assert(_G._SENT_ADDON[#_G._SENT_ADDON].prefix == "ACMSG_IB_SPLIT" and _G._SENT_ADDON[#_G._SENT_ADDON].body == "9201",
         "Second split step must send single ACMSG_IB_SPLIT 9201 preserving 9202! got: " .. tostring(_G._SENT_ADDON[#_G._SENT_ADDON].prefix) .. "=" .. tostring(_G._SENT_ADDON[#_G._SENT_ADDON].body))
@@ -2233,6 +2294,18 @@ def run_tests():
     ''')
     print("LUPA RESULT:", res)
     assert res == "ALL_21_SUITES_PASSED"
+    lua.execute(r'''
+        local AP = AttuneParser
+        AP:OpenUI("summary")
+        local help = AttuneParserFrame.tabPanels.summary._c2._xpHelpBtn
+        help._scripts.OnEnter(help)
+        local hf = AP_XPHelpFrame
+        hf.tabs.forge._scripts.OnClick(hf.tabs.forge)
+        hf.forgeSwitch._scripts.OnClick(hf.forgeSwitch)
+        assert(hf.rows[5][5]:GetText():find("30-35%", 1, true))
+        hf.closeBtn._scripts.OnClick(hf.closeBtn)
+        AttuneParserFrame:Hide()
+    ''')
     run_suite_21de(lua)
     res21f = lua.execute(r'''
     -- 21f: TalorianTP windows register once in UISpecialFrames and clear EditBox focus cleanly for ESC
@@ -2816,7 +2889,8 @@ def run_real_attune_parser_core_tests():
     NUM_BROWSE_TO_DISPLAY = 8
     FauxScrollFrame_GetOffset = function() return 0 end
     ''')
-    for rel in [r"AttuneParser\AttuneParser_Data.lua", r"AttuneParser\AttuneParser_Data2.lua", r"AttuneParser\AttuneParser.lua", r"AttuneParser\AttuneParser_Skin.lua", r"AttuneParser\AttuneParser_UI.lua"]:
+    modules = ap_toc_rels()
+    for rel in modules:
         p = resolve_addon_path(rel)
         with open(p, "r", encoding="utf-8") as fh:
             lua2.execute(fh.read())
@@ -2944,6 +3018,7 @@ def run_real_attune_parser_core_tests():
     end
     assert((_G.AttuneParserFrame._raisedAt or 0) > 100, "Core AP:OpenUI must call Raise() on AttuneParserFrame!")
 
+    AP.serverAttuneLoaded = true
     -- Test F (21j core): Zone icons, Kind/Dungeon filter fix, Difficulty selector, and Attune vs Paragon XP rules
     assert(AP.FormatMult(1.25) == "1.25" and AP.FormatMult(1.2) == "1.2" and AP.FormatMult(2.0) == "2" and AP.FormatMult(3.75) == "3.75",
         "AP.FormatMult must preserve exact decimals without 2-sig-digit truncation!")
@@ -3556,11 +3631,13 @@ def run_real_full_integrated_tests():
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AS_BL", "99603:-1", "WHISPER", "TestHero")
     assert(AP:IsItemBlacklisted(99603, 2) == true, "ASMSG_AS_BL must accept -1 wildcard tier!")
 
-    -- 5. ASMSG_IB_RES "0\tsplitn" acknowledges batch split & ASMSG_IB_DEL removes before firing callbacks
+    -- 5. IB_RES does not confirm a disenchant, IB_DEL precedes callbacks.
     AP.serverSync.ibSplit.inFlightKind = "splitn"
     AP.serverSync.ibSplit.inFlightAt = _G._TIME
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tsplitn", "WHISPER", "TestHero")
-    assert(AP.serverSync.ibSplit.inFlightKind == nil, "ASMSG_IB_RES 'splitn' must clear inFlightKind!")
+    assert(AP.serverSync.ibSplit.inFlightKind == "splitn", "IB_RES cannot complete a pending batch")
+    AP.serverSync.ibSplit.expected, AP.serverSync.ibSplit.removed = {[99610]=true}, 0
+    AP.serverSync.ibSplit.inFlightCount = 1
 
     _G.PRIME_ItemBank.items = { { guid = 99610, entry = 63021, suffix = 0, forge = 0, link = "item:63021:0:0:0:0:0:0" } }
     _G.PRIME_ItemBank.byGuid = { [99610] = _G.PRIME_ItemBank.items[1] }
@@ -3573,6 +3650,8 @@ def run_real_full_integrated_tests():
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DEL", "99610", "WHISPER", "TestHero")
     assert(sawRemovedOnEvent, "ASMSG_IB_DEL must remove item from SS.ib.items BEFORE firing SERVER_SYNC_UPDATED!")
 
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_DSP_MASS", "1\t1\t\t413050:1\t0\t270", "WHISPER", "TestHero")
+    assert(AP.serverSync.ibSplit.inFlightKind == nil, "DSP_MASS must complete the batch")
     -- 6. TalorianTP QNCWrapper self-heals and does not re-wrap external hook over QNCWrapper
     local sc23 = TalorianTP.serverCtrl
     local _oMac23 = _G.IsMacClient
@@ -3604,6 +3683,9 @@ def run_real_full_integrated_tests():
     assert(sc23.pepe.lastMerchSwap == origSaved and origSaved == 5,
         "Back-to-back MERCHANT_SHOW must preserve initial lastMerchSwap! got=" .. tostring(sc23.pepe.lastMerchSwap))
     _G._FireEvent("MERCHANT_CLOSED")
+    assert(sc23.pepe.lastMerchSwap == 5, "Sending alone must not clear the merchant restore")
+    for i=1,16 do _G._TickAll(0.1) end
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PEPE_STATE", "1 7 5 3", "WHISPER", "TestHero")
     assert(sc23.pepe.lastMerchSwap == nil and sc23.pepe.sel == 5, "MERCHANT_CLOSED must restore sel=5! got=" .. tostring(sc23.pepe.sel))
 
     TalorianTP:SetBlockEnabled("auctionTrade", false)
@@ -3769,9 +3851,11 @@ def run_real_full_integrated_tests():
     _G.MPlusV3 = { on = true }
     _G.GetDungeonDifficulty = function() return 3 end
     _G._SENT_SRV = {}
+    _FireEvent("CHAT_MSG_ADDON", "ASMSG_DUNGEON_LEVEL_INFO_RESPONSE", "1", "WHISPER", "TestHero")
     sc23:SetDungeonTier(3)
     assert(#_G._SENT_SRV > 0 and _G._SENT_SRV[#_G._SENT_SRV].prefix == "ACMSG_MPLUS_DLEVEL" and _G._SENT_SRV[#_G._SENT_SRV].body == "3",
         "24.6: SetDungeonTier(3) in Mythic MPlusV3 must send ACMSG_MPLUS_DLEVEL!")
+    _FireEvent("CHAT_MSG_ADDON", "ASMSG_DUNGEON_LEVEL_INFO_RESPONSE", "3", "WHISPER", "TestHero")
     _G.GetDungeonDifficulty = function() return 1 end
     _G._SENT_ADDON = {}
     sc23:SetDungeonTier(2)
@@ -4213,6 +4297,7 @@ def run_search_and_instance_explorer_tests(include_talorian=True):
         return origTogEJ(self, ...)
     end
 
+    AttuneParser.serverAttuneLoaded = true
     AttuneParser:OpenUI("top")
     local apF = _G.AttuneParserFrame
     assert(apF and apF:IsShown(), "AttuneParserFrame must open!")
@@ -4433,6 +4518,7 @@ def run_prime_clarity_ui_tests(include_talorian=True):
     GameTooltip.AddLine = function(self, t, ...) table.insert(ttLines, tostring(t or "")); if _origAddLine then _origAddLine(self, t, ...) end end
     GameTooltip.AddDoubleLine = function(self, l, r, ...) table.insert(ttDoubles, { tostring(l or ""), tostring(r or "") }); if _origAddDbl then _origAddDbl(self, l, r, ...) end end
 
+    AttuneParser.serverAttuneLoaded = true
     AttuneParser:OpenUI("top")
     local apF = _G.AttuneParserFrame
     assert(apF and apF.subText and not (apF.subText:GetText() or ""):find("В базе:", 1, true),
@@ -4512,6 +4598,7 @@ def run_full_ui_harmonization_tests(include_talorian=True):
     _G._FireEvent("PLAYER_LOGIN")
 
     -- 30.1: Button visual hierarchy (tabs vs filter pills vs action buttons) & empty-state in Top tab
+    AttuneParser.serverAttuneLoaded = true
     AttuneParser:OpenUI("top")
     local apF = _G.AttuneParserFrame
     assert(apF.tabBtns.top._psIsTab == true and apF.ejBtn._psIsPill ~= true,
@@ -4669,6 +4756,7 @@ def run_audit_bugfixes_and_server_perf_tests(include_talorian=True):
     assert(#sentBurst >= 10, "31.4b: Queued sync packets must drain cleanly over OnUpdate ticks! Got " .. tostring(#sentBurst))
 
     -- 31.5: TopTab empty-state reset button uses GetScript("OnClick"), NOT ._scripts.OnClick
+    AttuneParser.serverAttuneLoaded = true
     AttuneParser:OpenUI("top")
     local tp = _G.AttuneParserFrame.tabPanels.top
     local srch = _G.AttuneParserTopSearchBox
@@ -4811,6 +4899,8 @@ def run_audit_bugfixes_and_server_perf_tests(include_talorian=True):
         local origGTTI = _G.GetTalentTabInfo
         local origGPSI = AttuneParser.GetPlayerSpecInfo
         AttuneParser.GetPlayerSpecInfo = function() return { specName = "Неистовство" } end
+        _G.PearkProgress = {[101]={active=true}}
+        _ReloadPerkData()
         local pr = TalorianTP.serverCtrl:CaptureBuildPreset(1)
         AttuneParser.GetPlayerSpecInfo = origGPSI
         _G.GetTalentTabInfo = origGTTI
@@ -4975,9 +5065,9 @@ def run_suite_32_auction_autobuy():
     -- 32.3: Verify preview eligibility & strict rejection reasons
     local elig, estC, estS = AP:GetAuctionAutoBuyPreview()
     assert(#elig == 3, "32.3a: Exactly 3 items (98101, 98103, 98102) must pass pre-check! got=" .. tostring(#elig))
-    -- Sorted by gold/stat: 98101 (50g/20=2.5), 98103 (80g/30=2.67), 98102 (60g/20=3.0)
-    assert(elig[1].itemId == 98101 and elig[2].itemId == 98103 and elig[3].itemId == 98102,
-        string.format("32.3b: GPS sort must order 98101 -> 98103 -> 98102! got=%d,%d,%d", elig[1].itemId, elig[2].itemId, elig[3].itemId))
+    -- Epic melee: round(232 * 20%) = 46, so the blade is now first.
+    assert(elig[1].itemId == 98102 and elig[2].itemId == 98101 and elig[3].itemId == 98103,
+        "32.3b: melee quality floor must affect the price per stat")
 
     -- Verify every blocked item has the exact expected rejection reason
     local byId = {}
@@ -4989,18 +5079,32 @@ def run_suite_32_auction_autobuy():
     local ok7, c7 = AP:EvaluateAuctionAutoBuy(byId[98107], opts); assert(not ok7 and c7 == "owned", "32.3f: owned in ItemBank blocked, got=" .. tostring(c7))
     local ok8, c8 = AP:EvaluateAuctionAutoBuy(byId[98108], opts); assert(not ok8 and c8 == "blacklist", "32.3g: blacklisted blocked, got=" .. tostring(c8))
 
-    -- Verify gold/stat cap blocks 98102 (3.0g/stat) when cap=2.8g/stat
-    AP:SetSetting("aucMaxPerStatGold", 2.8)
+    -- Bounds around 60g / 46. Re-evaluate the live price before paying.
+    assert(byId[98102].gainNowStats == 46)
+    AP:SetSetting("aucMaxPerStatGold", 1.30)
     local okGps, cGps = AP:EvaluateAuctionAutoBuy(byId[98102], eng.GetAutoBuyOpts())
-    assert(not okGps and cGps == "over_gps", "32.3h: maxPerStatGold must block 3.0g/stat when cap=2.8, got=" .. tostring(cGps))
+    assert(not okGps and cGps == "over_gps", "32.3h: cap below 60/46 must reject")
+    AP:SetSetting("aucMaxPerStatGold", 1.31)
+    assert(AP:EvaluateAuctionAutoBuy(byId[98102], eng.GetAutoBuyOpts()))
     AP:SetSetting("aucMaxPerStatGold", 0)
 
     -- 32.4: Execute 2-step verified auto-buy across all 3 eligible items!
-    -- Item 1 (98101): own cheaper lot (10g, flags=1) MUST be skipped; valid lot id=7001 (50g, flags=0) MUST be bought!
-    -- Item 2 (98103): confirmed forge tier 2 lot id=7002 (80g) MUST be bought!
-    -- Item 3 (98102): live lot spiked to 900g (> 250g cap) -> MUST NOT send ACMSG_AH_BID!
+    -- Item 1 (98102): live lot spiked to 900g (> 250g cap) -> MUST NOT send ACMSG_AH_BID!
+    -- Item 2 (98101): own cheaper lot (10g, flags=1) MUST be skipped; valid lot id=7001 (50g, flags=0) MUST be bought!
+    -- Item 3 (98103): confirmed forge tier 2 lot id=7002 (80g) MUST be bought!
     local prevSent = #sent
     assert(AP:StartAuctionAutoBuy() == true and eng.state == "BUY_FETCH_LOTS", "32.4a: StartAuctionAutoBuy must start queue")
+
+    -- Fetch lots for 98102 -> price SPIKED from 60g to 900g! MUST SKIP without ACMSG_AH_BID!
+    _G._TickAll(0.35)
+    assert(sent[#sent].p == "ACMSG_AH_ITEMS" and sent[#sent].m:find("\t98102\t", 1, true), "32.4i: Must fetch live lots for 98102")
+    local sentBeforeSpike = #sent
+    local sL3 = tonumber(sent[#sent].m:match("^(%d+)\t"))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IT", sL3 .. "\t7003\t1\t0\t8000000\t9000000\t4\t0\t0\t0\t0", "WHISPER", "TestHero") -- 900g trap!
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IE", sL3 .. "\t1", "WHISPER", "TestHero")
+    assert(#sent == sentBeforeSpike and eng.boughtCount == 0 and eng.skippedCount == 1,
+        "32.4j: price spike must never produce a bid")
+    prevSent = #sent
 
     -- Fetch lots for 98101
     _G._TickAll(0.35)
@@ -5032,15 +5136,7 @@ def run_suite_32_auction_autobuy():
     assert(eng.boughtCount == 2 and eng.spentCopper == 1300000 and eng.gainedStats == 50,
         "32.4h: 98103 forge purchase must add +30 stats (total 50)")
 
-    -- Fetch lots for 98102 -> price SPIKED from 60g to 900g! MUST SKIP without ACMSG_AH_BID!
-    _G._TickAll(0.35)
-    assert(sent[#sent].p == "ACMSG_AH_ITEMS" and sent[#sent].m:find("\t98102\t", 1, true), "32.4i: Must fetch live lots for 98102")
-    local sentBeforeSpike = #sent
-    local sL3 = tonumber(sent[#sent].m:match("^(%d+)\t"))
-    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IT", sL3 .. "\t7003\t1\t0\t8000000\t9000000\t4\t0\t0\t0\t0", "WHISPER", "TestHero") -- 900g trap!
-    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_AH_IE", sL3 .. "\t1", "WHISPER", "TestHero")
     _G._TickAll(0.5)
-    assert(#sent == sentBeforeSpike, "32.4j: Price-spiked lot (900g > 250g) MUST NOT send ACMSG_AH_BID!")
     assert(eng.state == "IDLE" and eng.skippedCount >= 1 and eng.boughtCount == 2,
         "32.4k: Auto-buy must finish IDLE after safely skipping spiked lot")
 
@@ -5272,6 +5368,7 @@ def run_suite_33_version_check_and_github(include_talorian=True):
     assert(apTg:GetText() == "https://t.me/sodooqie",
         "33.2d: OnChar must immediately restore exact Telegram URL!")
     apTg:SetFocus()
+    AP.serverAttuneLoaded = true
     AP:OpenUI("top")
     assert(apTg:HasFocus() == false, "33.2e: Leaving Settings tab must clear focus on AttuneParserBugLinkEditBox!")
 
@@ -5555,7 +5652,7 @@ def run_suite_34_companions_morkel_xp(include_talorian=True):
     assert(not c3Txt:find("Огран. 80", 1, true),
         "34.2b: Card 3 must NOT show confusing 'Огран. 80' next to Доп. уровень! got=" .. c3Txt)
 
-    -- 34.3: Mor'Kel ASMSG_MORKEL_SET live listener, persistent cache, per-set & grand-total cost calculation
+    -- 34.3: Mor'Kel ASMSG_MORKEL_SET live listener, per-item overrides, per-set & grand-total cost calculation
     AttuneParserDB.morkelCostCache = nil
     local pClass = select(2, UnitClass("player"))
     local sampleSet = nil
@@ -5563,38 +5660,28 @@ def run_suite_34_companions_morkel_xp(include_talorian=True):
         if s.cls == pClass and s.tier == "T10" then sampleSet = s; break end
     end
     assert(sampleSet and #sampleSet.items >= 5, "34.3a: Must find a T10 set for test hero class")
-    -- Pick 5 T10.1 items (first 5 in set or ilvl 251)
-    local t10_1 = {}
-    for _, eid in ipairs(sampleSet.items) do
-        local _, _, _, ilvl = GetItemInfo(eid)
-        if not ilvl or ilvl < 258 then t10_1[#t10_1 + 1] = eid end
-        if #t10_1 >= 5 then break end
-    end
-    -- Feed ASMSG_MORKEL_OPEN + ASMSG_MORKEL_SET with exact server costs for step 0 (buy base), step 2 (Epic->Leg), step 3 (Leg->Tit)
-    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_MORKEL_OPEN", "1", "WHISPER", UnitName("player"))
-    local slotsPayload = string.format(
-        "1:%d:-1:1:0:49426,60|70000,1;3:%d:1:2:1:49426,30|70000,2;5:%d:2:3:1:49426,50|70000,3",
-        t10_1[1], t10_1[2], t10_1[3]
-    )
-    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_MORKEL_SET",
-        "0\t" .. tostring(sampleSet.id) .. "\tДПС\tT10.1\t" .. slotsPayload,
-        "WHISPER", UnitName("player"))
-
-    assert(AttuneParserDB.morkelCostCache and AttuneParserDB.morkelCostCache.byGrade["T10.1"],
-        "34.3b: ASMSG_MORKEL_SET must cache grade step costs in AttuneParserDB.morkelCostCache!")
-    local prog = AP:GetMorKelSetsProgress({ tierFilter = "T10", classFilter = "HERO", onlyIncomplete = false })
-    assert(prog and prog.morkelCost and (prog.morkelCost.knownSteps or 0) > 0,
-        "34.3c: GetMorKelSetsProgress must compute knownSteps > 0 from Morkel cost cache!")
-    local g1 = nil
-    for _, g in ipairs(prog.groups or {}) do
+    -- At ilvl 251: three large and two small slots, plus all three upgrades.
+    AP.isHardmode = true
+    local prog = AP:GetMorKelSetsProgress({tierFilter="T10", classFilter="HERO"})
+    local g1
+    for _, g in ipairs(prog.groups) do
         if g.setId == sampleSet.id and g.grade == 1 then g1 = g; break end
     end
-    assert(g1 and g1.morkelCost and (g1.morkelCost.totals[49426] or 0) > 0 and (g1.morkelCost.totals[70000] or 0) > 0,
-        "34.3d: T10.1 group must aggregate Emblems of Frost (49426) and Mastery Tokens (70000)!")
-    -- 5 unowned pieces x (step0: 60 frost + 1 tok, step2: 30 frost + 2 tok, step3: 50 frost + 3 tok) = 700 frost, 30 tok!
-    assert(g1.morkelCost.complete == true and g1.morkelCost.totals[49426] == 700 and g1.morkelCost.totals[70000] == 30,
-        "34.3e: Exact 5-piece T10.1 total must be 700 Frost & 30 Tokens! got frost="
-        .. tostring(g1.morkelCost.totals[49426]) .. " tok=" .. tostring(g1.morkelCost.totals[70000]))
+    local cost = g1.morkelCost
+    assert(cost.complete and cost.totalSteps == 20 and cost.totals[49426] == 3280 and cost.totals[70000] == 550,
+        "34.3e: ilvl 251 full price mismatch " .. tostring(cost.totalSteps) .. " " .. tostring(cost.totals[49426]))
+    local eid = g1.items[1].eid
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_MORKEL_OPEN", "1", "WHISPER", UnitName("player"))
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_MORKEL_SET",
+        "0\t"..sampleSet.id.."\tTest\tT10\t1:"..eid..":-1:0:0:49426,777", "WHISPER", UnitName("player"))
+    local updated = AP:GetMorKelSetsProgress({tierFilter="T10", classFilter="HERO"})
+    for _, g in ipairs(updated.groups) do
+        if g.key == g1.key then
+            local diff = g.morkelCost.totals[49426] - 3280
+            assert(diff==777-60 or diff==777-95, "34.3b: price leaked to another item")
+        end
+    end
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_MORKEL_OPEN", "1", "WHISPER", UnitName("player"))
 
     -- Verify Sets UI renders Morkel total cost in rCost and footer
     AP:OpenUI("sets")
@@ -5604,8 +5691,8 @@ def run_suite_34_companions_morkel_xp(include_talorian=True):
     stTab.RefreshData()
     local rCostTxt = stTab.rCost and stTab.rCost:GetText() or ""
     local footTxt = stTab.foot and stTab.foot:GetText() or ""
-    assert(rCostTxt:find("700", 1, true) and rCostTxt:find("30", 1, true),
-        "34.3f: Sets tab rCost must display Morkel set total (700 / 30)! got=" .. rCostTxt)
+    assert(rCostTxt:find("3280", 1, true) and rCostTxt:find("550", 1, true),
+        "34.3f: Sets tab rCost must display Morkel set total (3280 / 550)! got=" .. rCostTxt)
     assert(footTxt:find("Итого Мор'Кел", 1, true),
         "34.3g: Sets tab footer must display grand total Morkel cost! got=" .. footTxt)
     ''')
@@ -6641,6 +6728,9 @@ def run_suite_37_autoequip_order_combat_and_perf(include_talorian=True):
 
         -- autoPepeMerchant: MERCHANT_CLOSED during combat -> restores saved Pepe mask cleanly on PLAYER_REGEN_ENABLED!
         local pepeSent = {}
+        -- Earlier bank tests freeze GetTime. Restore the event driver's clock.
+        _G._TIME = GetTime()
+        _G.GetTime = function() return _G._TIME end
         _G.PrimePepe = { cur = 1, mask = 31, sel = 7, slots = 3, Send = function(b) table.insert(pepeSent, b) end }
         local sc = TTP.serverCtrl
         sc.pepe.cur = 1; sc.pepe.mask = 31; sc.pepe.sel = 7; sc.pepe.slots = 3
@@ -6648,6 +6738,7 @@ def run_suite_37_autoequip_order_combat_and_perf(include_talorian=True):
         TalorianTP_DB.serverCtrl.autoPepeMerchant = true
         _G.MerchantFrame = { IsShown = function() return true end }
         _G._FireEvent("MERCHANT_SHOW")
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PEPE_STATE", "1 31 16 5", "WHISPER", "TestHero")
         assert(sc.pepe.lastMerchSwap == 7, "37.9f: MERCHANT_SHOW must save previous Pepe mask")
         -- Combat starts while merchant closes!
         _G.InCombatLockdown = function() return true end
@@ -6657,6 +6748,9 @@ def run_suite_37_autoequip_order_combat_and_perf(include_talorian=True):
         pepeSent = {}
         _G.InCombatLockdown = function() return false end
         _G._FireEvent("PLAYER_REGEN_ENABLED")
+        assert(sc.pepe.lastMerchSwap == 7 and sc.pepe.sel == 16)
+        for i=1,16 do _G._TickAll(0.1) end
+        _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PEPE_STATE", "1 31 7 5", "WHISPER", "TestHero")
         assert(sc.pepe.lastMerchSwap == nil and sc.pepe.sel == 7,
             "37.9h: PLAYER_REGEN_ENABLED must restore deferred Pepe merchant swap! sel=" .. tostring(sc.pepe.sel))
         ''')
@@ -6782,7 +6876,7 @@ def run_suite_38_final_audit_bugfixes(include_talorian=True):
     assert(SS.wb.cd[910060] == nil, "38.3b2: ASMSG_WV2_WBOSS readyU==0 must clear expired SS.wb.cd entry!")
 
     -- 38.3c: ibSplit blocks SPLITN on enchanted/mixed-forge buckets & defers doneCount until ACK
-    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "1\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "5\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
     local origCais38 = _G.CustomAttuneItemStatus
     _G.CustomAttuneItemStatus = function(eid, f, sfx)
         if eid == 71111 then return true, false, 100, true end
@@ -6803,7 +6897,10 @@ def run_suite_38_final_audit_bugfixes(include_talorian=True):
     assert(okS38 == true and (SS.ibSplit.doneCount or 0) == 0,
         "38.3c2: doneCount must stay 0 before server ACK!")
     _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RES", "0\tsplit", "WHISPER", "TestHero")
-    assert(SS.ibSplit.doneCount == 1, "38.3c3: doneCount must increment on code==0 ACK! got=" .. tostring(SS.ibSplit.doneCount))
+    assert(SS.ibSplit.doneCount == 0 and SS.ibSplit.withdrawn, "38.3c3: withdrawal alone is not a successful disenchant")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DEL", tostring(SS.ibSplit.inFlightGuid), "WHISPER", "TestHero")
+    _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_DSP_RES", "ok\t413050\t1\t0\t0\t0\t100", "WHISPER", "TestHero")
+    assert(SS.ibSplit.doneCount == 1, "38.3c4: single DSP result must count once")
     AP:StopItemBankSplit()
     _G.CustomAttuneItemStatus = origCais38
 
@@ -7099,6 +7196,7 @@ def run_suite_39_post_release_audit_tests(include_talorian=True):
     do
         AP._runtimeTopMode = "wednesday"
         AP:SetSetting("topMode", "new")
+        AP.serverAttuneLoaded = true
         AP:OpenUI("top")
         local pf = _G.AttuneParserFrame
         local topBox = pf and pf.tabFrames and pf.tabFrames.top
@@ -7260,19 +7358,19 @@ def run_suite_39_post_release_audit_tests(include_talorian=True):
                 return oCAP and oCAP(eid) or -1, nil, 0, 0
             end
             AP:InvalidateItemStatus(sampleEid)
-            -- Case 1: NOT owned anywhere -> must require tiers {0, 2, 3} (apsLeft == 3)
-            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "1\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
+            -- Case 1: Already absorbed tier 2, no physical item required
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "0\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
             _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DONE", "", "WHISPER", "TestHero")
             local pUnowned = AP:GetMorKelSetsProgress({ classFilter = "ALL" })
             local itUn = pUnowned.groups[1].items[1]
             -- Case 2: Owned in ItemBank at forge=2 -> only needs tier 3 (apsLeft == 1)
-            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "1\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "0\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
             _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_ITEM", "77755:" .. sampleEid .. ":0:0:0:0:0:2:0:49:100:50:1", "WHISPER", "TestHero")
             _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DONE", "", "WHISPER", "TestHero")
             local pOwned = AP:GetMorKelSetsProgress({ classFilter = "ALL" })
             local itOwn = pOwned.groups[1].items[1]
-            assert(itUn and itUn.doneTier == 2 and itUn.apsLeft == 3 and itOwn and itOwn.apsLeft == 1,
-                "39.3c: Unowned Mor'Kel piece with doneTier=2 must need 3 steps (buy + 2 + 3), owned(f=2) only 1! doneTier=" .. tostring(itUn and itUn.doneTier) .. " unowned=" .. tostring(itUn and itUn.apsLeft) .. " owned=" .. tostring(itOwn and itOwn.apsLeft))
+            assert(itUn and itUn.doneTier == 2 and itUn.apsLeft == 1 and itUn.morkelCost.nextStep == 3 and itOwn and itOwn.apsLeft == 1,
+                "39.3c: Unowned Mor'Kel piece with doneTier=2 must only need step 3 regardless of ownership! doneTier=" .. tostring(itUn and itUn.doneTier) .. " unowned=" .. tostring(itUn and itUn.apsLeft) .. " owned=" .. tostring(itOwn and itOwn.apsLeft))
             _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_RESET", "1\t200\t0\t1\t450\t1\t0\t5\t1", "WHISPER", "TestHero")
             _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_IB_DONE", "", "WHISPER", "TestHero")
             AP:InvalidateItemStatus(sampleEid)
@@ -7532,6 +7630,9 @@ def run_suite_39_post_release_audit_tests(include_talorian=True):
             db.pendingMerchRestoreByChar[ck].wasOff = true
             sc.pepe.lastMerchWasOff = false
             _G._FireEvent("MERCHANT_CLOSED")
+            assert(sc.pepe.lastMerchSwap == 14 and sc.pepe.sel == 16)
+            for i=1,16 do _G._TickAll(0.1) end
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PEPE_STATE", "2 65535 14 5", "WHISPER", "TestHero")
             assert(sc.pepe.merchantOpen == false and sc.pepe.cur == 2 and sc.pepe.sel == 14,
                 "39.4h4: MERCHANT_CLOSED must restore mask=14 and keep Pepe summoned when lastMerchWasOff==false! cur=" .. tostring(sc.pepe.cur) .. " sel=" .. tostring(sc.pepe.sel))
             db.autoPepeMerchant = false
@@ -7554,7 +7655,7 @@ def run_suite_39_post_release_audit_tests(include_talorian=True):
                 return oSAM and oSAM(p, b, ...)
             end
             _G.GetCVar = function(k) return (k == "aoeLootEnabled") and "1" or (oGCV and oGCV(k)) end
-            sc.dung.aoeLoot = false
+            _FireEvent("CHAT_MSG_ADDON", "ASMSG_AOE_LOOT_TOGGLE", "0", "WHISPER", "TestHero")
             sc:ToggleAoELoot()
             assert(sc.dung.aoeLoot == true and sentAoE == "1",
                 "39.4i2: ToggleAoELoot from aoeLoot=false with CVar='1' must toggle to true and send '1'! got=" .. tostring(sentAoE))
@@ -7723,6 +7824,7 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
             "40.9a4: ASMSG_DSP_SHARDX must clear normalized shard GUID!")
 
         -- TopTab scroll reset & ServerSyncTab RefreshData
+        AP.serverAttuneLoaded = true
         AP:OpenUI("top")
         local mf = _G.AttuneParserFrame
         local topBox = mf and mf.tabPanels and mf.tabPanels.top
@@ -9788,7 +9890,7 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
             _G.SendAddonMessage = function(p, b)
                 if p == "ACMSG_PRIMERET" and b == "get" then sentRet = sentRet + 1 end
             end
-            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PRIMERET", "1\t2\t0\t0\t1\t1\t1\t1\t1\t1\t1", "UNKNOWN", UnitName("player"))
+            _G._FireEvent("CHAT_MSG_ADDON", "ASMSG_PRIMERET", "1\t2\t0\t3\t1\t1\t1\t1\t1\t1\t1", "UNKNOWN", UnitName("player"))
             _G._TIME = _G._TIME + 3.0
             TTP.serverCtrl._lastReqAllAt = 0
             TTP.serverCtrl:RequestAllStates(false)
@@ -10896,7 +10998,8 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
         SS.ib.dspBatch = true
         SS.ibSplit.inFlightKind = "split"
         SS.ibSplit.inFlightCount = 1
-        SS.onIBSplitRes(0, "ok")
+        SS.ibSplit.expected, SS.ibSplit.removed, SS.ibSplit.withdrawn = {}, 1, true
+        SS.onDisperseResult("split", 1, 1, "")
         assert((SS.ibSplit.scheduledAt - _G._TIME) >= 0.33,
             "40.29c4: onIBSplitRes batch delay must be >=0.34s (above 250ms server anti-flood)! got=" .. tostring(SS.ibSplit.scheduledAt - _G._TIME))
         AP:StopItemBankSplit()
@@ -11771,7 +11874,117 @@ def run_suite_40_full_module_audit_tests(include_talorian=True):
     print(f"SUITE 40 FULL MODULE AUDIT REGRESSION: PASSED (include_talorian={include_talorian})")
 
 
-def run_lua_scenarios(suite, filename, include_talorian):
+def scenario_vm(lua51):
+    if not lua51:
+        vm = lupa.LuaRuntime(unpack_returned_tuples=True)
+        vm.execute(WOW_SHIM)
+        return vm
+
+    from lupa.lua51 import LuaRuntime
+
+    vm = LuaRuntime(unpack_returned_tuples=True)
+    vm.execute("table.unpack = unpack; load = loadstring")
+    vm.globals().bit = vm.table_from({
+        "band": lambda a, b: int(a) & int(b),
+        "bor": lambda a, b: int(a) | int(b),
+        "bxor": lambda a, b: int(a) ^ int(b),
+        "lshift": lambda a, n: int(a) << int(n),
+        "rshift": lambda a, n: int(a) >> int(n),
+    })
+    vm.execute(WOW_SHIM.replace(SHIM_BITS, ""))
+    return vm
+
+
+def check_partial_reload(include_talorian, lua51):
+    """Circle sees new TOC entries on /reload, but cannot open new files until restart."""
+    additions = {"DataAtlas", "DataGains", "DataRun", "Gains", "Rules", "Run"}
+    files = ap_toc_rels() + (ttp_toc_rels() if include_talorian else [])
+    for missing in [additions] + [{module} for module in sorted(additions)]:
+        vm = scenario_vm(lua51)
+        vm.execute('messages = {}; function print(s) table.insert(messages, s) end')
+        skip = {f"AttuneParser\\AttuneParser_{module}.lua" for module in missing}
+        assert skip.issubset(files)
+        for rel in files:
+            if rel not in skip:
+                with open(resolve_addon_path(rel), encoding="utf-8-sig") as src:
+                    vm.execute(src.read(), name="@" + rel)
+        vm.execute("""
+            _FireEvent("ADDON_LOADED", "AttuneParser")
+            _FireEvent("ADDON_LOADED", "TalorianTP")
+            _FireEvent("PLAYER_LOGIN")
+            assert(not AttuneParser and not TalorianTP)
+            assert(#messages == 1 and messages[1]:find("Полностью закройте игру", 1, true))
+        """)
+
+
+    # A stale generated module may exist even though every TOC entry loads.
+    before_core = ["Data.sourceRevision", "Data.zoneRevision", "Data.gainRevision",
+                   "Data.runRevision", "GAINS_API", "Rules.Eras", "Rules.EraID"]
+    for field in before_core:
+        vm = scenario_vm(lua51)
+        vm.execute("function print() end")
+        for rel in files:
+            if rel == r"AttuneParser\AttuneParser.lua":
+                vm.execute("AttuneParser." + field + "=nil")
+            with open(resolve_addon_path(rel), encoding="utf-8-sig") as src:
+                vm.execute(src.read(), name="@" + rel)
+        vm.execute("assert(not AttuneParser and not TalorianTP)")
+
+    for module in ("ServerSync", "ItemBank", "Valdris", "UI"):
+        vm = scenario_vm(lua51)
+        vm.execute("function print() end")
+        for rel in files:
+            if rel != f"AttuneParser\\AttuneParser_{module}.lua":
+                with open(resolve_addon_path(rel), encoding="utf-8-sig") as src:
+                    vm.execute(src.read(), name="@" + rel)
+        vm.execute("""
+            _FireEvent("ADDON_LOADED", "AttuneParser")
+            _FireEvent("PLAYER_LOGIN")
+            assert(not AttuneParser.TTP_API and not TalorianTP)
+            assert(not AttuneParser.SendPrimeMessage("ACMSG_IB_TAKE","1"))
+            assert(not AttuneParser.SendServerWhisp("ACMSG_PETLOOT","junkgo:0"))
+        """)
+
+    # Even if the caller is stale, only the native UI owns paid batch commands.
+    vm = scenario_vm(lua51)
+    for rel in files:
+        with open(resolve_addon_path(rel), encoding="utf-8-sig") as src:
+            vm.execute(src.read(), name="@" + rel)
+    vm.execute("""
+        local ap=AttuneParser
+        assert(ap.TTP_API==2)
+        assert(not ap.SendPrimeMessage("ACMSG_IPROG_ALL","1:2"))
+        assert(not ap.SendServerWhisp("ACMSG_SFORGE_APPLY","0 1 2"))
+        if TalorianTP then TalorianTP.serverCtrl.presetAPI=nil end
+        assert(not ap.SendPrimeMessage("ACMSG_PERK_DEACTIVATE","101"))
+        assert(#_SENT_SRV==0 and #_SENT_ADDON==0)
+    """)
+
+    # An interrupted upgrade can leave earlier Rules and Run modules in place.
+    vm = scenario_vm(lua51)
+    vm.execute('messages = {}; function print(s) table.insert(messages, s) end')
+    for rel in files:
+        if rel == r"AttuneParser\AttuneParser_UI.lua":
+            vm.execute("AttuneParser.Rules.ForgeChanceBand=nil; AttuneParser.Run.RefreshTooltip=nil")
+        with open(resolve_addon_path(rel), encoding="utf-8-sig") as src:
+            vm.execute(src.read(), name="@" + rel)
+    vm.execute("""
+        local ap=AttuneParser
+        assert(not ap.lootForgeEnabled and not ap:GetLootForgeHint(4))
+        assert(#messages==1 and messages[1]:find("обновите все файлы",1,true))
+        ap:EnsureSettings()
+        ap.serverAttuneLoaded=true
+        ap:SetSetting("topMode","run")
+        ap:SetSetting("onlyUnlocked",false)
+        ap:OpenUI("top")
+        local row=AttuneParserFrame.tabPanels.top.rows[1]
+        assert(row._rowData.zone.run)
+        row:GetScript("OnEnter")(row)
+        assert(GameTooltip:GetOwner()==row)
+    """)
+
+
+def run_lua_scenarios(suite, filename, include_talorian, lua51=False):
     """Run each scenario with fresh timers, caches and real TOC order."""
     rels = ap_toc_rels() + (ttp_toc_rels() if include_talorian else [])
     sources = {}
@@ -11782,8 +11995,7 @@ def run_lua_scenarios(suite, filename, include_talorian):
         scenarios = src.read()
 
     def load_cases():
-        vm = lupa.LuaRuntime(unpack_returned_tuples=True)
-        vm.execute(WOW_SHIM)
+        vm = scenario_vm(lua51)
         for rel, source in sources.items():
             vm.execute(source, name="@" + rel)
         return vm.execute(scenarios, name="@" + filename)
@@ -11804,6 +12016,7 @@ def run_lua_scenarios(suite, filename, include_talorian):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--talorian-dir", default=None)
+    parser.add_argument("--lua51", action="store_true", help="Run isolated TOC scenarios (41-48) on Lua 5.1")
     parser.add_argument("--suites", default=None, help="Comma-separated suite IDs or tags (e.g. 32,35,39 or valdris,auction,ui,talorian)")
     parser.add_argument("--quiet", action="store_true", help="Print single-line summary on success (full error on failure)")
     parser.add_argument("--json-summary", default=None, help="Write structured JSON test summary to path")
@@ -11833,10 +12046,14 @@ if __name__ == "__main__":
             ("38", {"core", "ui", "auction", "itembank", "valdris", "morkel", "talorian", "serverhub"}, lambda: run_suite_38_final_audit_bugfixes(include_talorian=True)),
             ("39", {"core", "ui", "auction", "serversync", "itembank", "valdris", "morkel", "talorian", "serverhub", "analysis"}, lambda: run_suite_39_post_release_audit_tests(include_talorian=True)),
             ("40", {"core", "ui", "skin", "integrations", "serversync", "itembank", "valdris", "talorian", "analysis"}, lambda: run_suite_40_full_module_audit_tests(include_talorian=True)),
-            ("41", {"core", "ui", "auction", "serversync", "talorian", "serverhub", "analysis"}, lambda: run_lua_scenarios(41, "server_requests.lua", True)),
-            ("42", {"core", "ui", "timers", "talorian", "serverhub", "analysis"}, lambda: run_lua_scenarios(42, "timers.lua", True)),
-            ("43", {"core", "ui", "cache", "content", "talorian", "serverhub", "analysis"}, lambda: run_lua_scenarios(43, "cache_and_content.lua", True)),
-            ("44", {"valdris", "itembank", "serversync", "talorian"}, lambda: run_lua_scenarios(44, "valdris.lua", True)),
+            ("41", {"core", "ui", "auction", "serversync", "talorian", "serverhub", "analysis"}, lambda: run_lua_scenarios(41, "server_requests.lua", True, args.lua51)),
+            ("42", {"core", "ui", "timers", "talorian", "serverhub", "analysis"}, lambda: run_lua_scenarios(42, "timers.lua", True, args.lua51)),
+            ("43", {"core", "ui", "cache", "content", "talorian", "serverhub", "analysis"}, lambda: run_lua_scenarios(43, "cache_and_content.lua", True, args.lua51)),
+            ("44", {"valdris", "itembank", "serversync", "talorian"}, lambda: run_lua_scenarios(44, "valdris.lua", True, args.lua51)),
+            ("45", {"core", "ui", "analysis", "gains"}, lambda: run_lua_scenarios(45, "hardmode_gains.lua", True, args.lua51)),
+            ("46", {"core", "rules", "serverhub"}, lambda: run_lua_scenarios(46, "hardmode_rules.lua", True, args.lua51)),
+            ("47", {"operations"}, lambda: run_lua_scenarios(47, "hardmode_operations.lua", True, args.lua51)),
+            ("48", {"protocol", "rules", "serverhub"}, lambda: run_lua_scenarios(48, "hardmode_protocol.lua", True, args.lua51)),
         ]
     else:
         if not args.quiet:
@@ -11860,11 +12077,21 @@ if __name__ == "__main__":
             ("38", {"core", "ui", "auction", "itembank", "valdris", "morkel"}, lambda: run_suite_38_final_audit_bugfixes(include_talorian=False)),
             ("39", {"core", "ui", "auction", "serversync", "itembank", "valdris", "morkel"}, lambda: run_suite_39_post_release_audit_tests(include_talorian=False)),
             ("40", {"core", "ui", "skin", "integrations", "serversync", "itembank", "valdris"}, lambda: run_suite_40_full_module_audit_tests(include_talorian=False)),
-            ("41", {"core", "ui", "auction", "serversync"}, lambda: run_lua_scenarios(41, "server_requests.lua", False)),
-            ("42", {"core", "ui", "timers"}, lambda: run_lua_scenarios(42, "timers.lua", False)),
-            ("43", {"core", "ui", "cache", "content"}, lambda: run_lua_scenarios(43, "cache_and_content.lua", False)),
-            ("44", {"valdris", "itembank", "serversync"}, lambda: run_lua_scenarios(44, "valdris.lua", False)),
+            ("41", {"core", "ui", "auction", "serversync"}, lambda: run_lua_scenarios(41, "server_requests.lua", False, args.lua51)),
+            ("42", {"core", "ui", "timers"}, lambda: run_lua_scenarios(42, "timers.lua", False, args.lua51)),
+            ("43", {"core", "ui", "cache", "content"}, lambda: run_lua_scenarios(43, "cache_and_content.lua", False, args.lua51)),
+            ("44", {"valdris", "itembank", "serversync"}, lambda: run_lua_scenarios(44, "valdris.lua", False, args.lua51)),
+            ("45", {"core", "ui", "analysis", "gains"}, lambda: run_lua_scenarios(45, "hardmode_gains.lua", False, args.lua51)),
+            ("46", {"core", "rules", "serverhub"}, lambda: run_lua_scenarios(46, "hardmode_rules.lua", False, args.lua51)),
+            ("47", {"operations"}, lambda: run_lua_scenarios(47, "hardmode_operations.lua", False, args.lua51)),
+            ("48", {"protocol", "rules", "serverhub"}, lambda: run_lua_scenarios(48, "hardmode_protocol.lua", False, args.lua51)),
         ]
+
+    registry.append(("49", {"core", "reload"}, lambda: check_partial_reload(has_talorian, args.lua51)))
+
+    if args.lua51:
+        mode_label += "/Lua 5.1"
+        registry = [entry for entry in registry if entry[0] in {str(n) for n in range(41,50)}]
 
     if args.suites and args.suites.strip().lower() != "all":
         want = {tok.strip().lower() for tok in args.suites.split(",") if tok.strip()}

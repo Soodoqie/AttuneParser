@@ -613,10 +613,18 @@ function cases.tp_repeated_schedule_preserves_native_read()
     assert(retinueReads() == 1, retinueReads())
 end
 
-function cases.tp_expired_confirmation()
-    TP._tpConfirmUntil = GetTime() - 0.1
-    ticks(1)
-    assert(TP._tpConfirmUntil == 0)
+function cases.tp_no_popup_polling()
+    -- A confirmation belonging to another interaction must stay untouched,
+    -- even when a stale pre-upgrade deadline is present.
+    StaticPopup1 = {which = "GOSSIP_CONFIRM", IsVisible = function() return true end}
+    StaticPopup1Text = {GetText = function() return "Переместить вещь?" end}
+    StaticPopup1Button1 = {IsVisible = function() return true end, Click = function() error("foreign popup") end}
+    for _, offset in ipairs({-0.1, 2.5}) do
+        TP._tpConfirmUntil = GetTime() + offset
+        _FireEvent("GOSSIP_CONFIRM")
+        ticks(30)
+    end
+    assert(not TalorianEventFrame._events.GOSSIP_CONFIRM)
 end
 
 function cases.tp_state_sync_busy()

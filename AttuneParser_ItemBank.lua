@@ -1,6 +1,6 @@
 -- AttuneParser_ItemBank.lua - Автонадевание (ACMSG_IB_EQUIP), автоскладирование (ACMSG_IB_PUT) и разбор дублей ItemBank
 local AP = rawget(_G, "AttuneParser")
-if not AP or not AP.serverSync then return end
+if not AP or not AP.ModuleLoaded or not AP.serverSync or not AP.serverSync.bankIncomplete then return end
 
 local SS = AP.serverSync
 
@@ -29,7 +29,7 @@ end
 
 itemDriver:SetScript("OnUpdate", function(self, elapsed)
     local equip, put, split = SS.ibEq, SS.ibPut, SS.ibSplit
-    if not equip.pending and not put.pending and not (split.running and split.pending) then
+    if not equip.pending and not put.pending and not split.pending then
         self:Hide()
         return
     end
@@ -39,11 +39,11 @@ itemDriver:SetScript("OnUpdate", function(self, elapsed)
     local now = GetTime()
     DispatchItemAction(equip, now, AP.RunItemBankAutoEquip)
     DispatchItemAction(put, now, AP.RunItemBankAutoPut)
-    if split.running then DispatchItemAction(split, now, AP.RunItemBankSplitStep) end
+    DispatchItemAction(split, now, AP.RunItemBankSplitStep)
 
     local nextAt = math.min(equip.pending and equip.scheduledAt or math.huge,
         put.pending and put.scheduledAt or math.huge,
-        split.running and split.pending and split.scheduledAt or math.huge)
+        split.pending and split.scheduledAt or math.huge)
     if nextAt == math.huge then
         self:Hide()
     else
@@ -351,12 +351,11 @@ do
     SS._ibCanTG = CanPlayerTG
 
     local function GetIBItems()
+        if SS.bankIncomplete() then return {}, false end
+        if SS.ib.fullLoaded then return SS.ib.items, true end
         local pib = rawget(_G, "PRIME_ItemBank")
         if type(pib) == "table" and type(pib.items) == "table" and #pib.items > 0 then
             return pib.items, true
-        end
-        if SS.ib.fullLoaded then
-            return SS.ib.items, true
         end
         local pwh = rawget(_G, "PRIME_WhereItems")
         local ibg = (type(pwh) == "table" and type(pwh.ibg) == "table" and next(pwh.ibg) ~= nil) and pwh.ibg or SS.wh.ibg
@@ -1081,6 +1080,7 @@ do
     end
 
     function AP:CanItemBankAutoEquipNow(ignoreAutoSetting)
+        if SS.bankIncomplete() then return false, "bank_incomplete" end
         if not ignoreAutoSetting and not (AP:GetSetting("ibAutoEquip") == true) then
             return false, "disabled"
         end
@@ -1102,7 +1102,8 @@ do
         if type(CursorHasItem) == "function" and CursorHasItem() then
             return false, "cursor"
         end
-        if not ignoreAutoSetting and AP.IsValdrisBusy(true, 0) then
+        if AP.BankActionBusy("equip") then return false, "bank_busy" end
+        if AP.IsValdrisBusy(not ignoreAutoSetting, 0) then
             return false, "valdris"
         end
         if not ignoreAutoSetting and IsAutoEquipBlockedWindowOpen() then
@@ -1189,7 +1190,7 @@ do
                     ibEq.pending = true
                     ibEq.scheduledAt = now + 0.30
                     WakeItemDriver()
-                elseif reason == "dead" or reason == "cursor" or reason == "taxi" or reason == "grace" or reason == "login_grace" or reason == "valdris" or reason == "window_open" then
+                elseif reason == "bank_busy" or reason == "dead" or reason == "cursor" or reason == "taxi" or reason == "grace" or reason == "login_grace" or reason == "valdris" or reason == "window_open" then
                     ibEq.pending = true
                     if reason == "grace" then
                         ibEq.scheduledAt = (ibEq.graceUntil or now) + 0.20
@@ -1425,6 +1426,7 @@ do
 
     local function NeedsWornRead()
         return AP:GetSetting("ibAutoEquip") == true
+            and not AP.forgeMapLoaded
             and (type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil)
     end
 
@@ -1454,22 +1456,14 @@ do
             if needWh then
                 AP:RequestWhereItemsSync()
             end
-            if type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil then
+            if NeedsWornRead() then
                 local wornDelay = needWh and 0.38 or 0.0
                 if wornDelay > 0 then
                     AP.After(wornDelay, RequestWornIfNeeded, "ap_ib_toggle_worn")
                 else
                     RequestWornIfNeeded()
                 end
-                if type(AP.QueueServerRequest) == "function" then
-                    AP:QueueServerRequest("ACMSG_FORGE_SYNC")
-                elseif type(AP.SendPrimeMessage) == "function" then
-                    AP.After(wornDelay + 0.50, function()
-                        if AP:GetSetting("ibAutoEquip") == true then
-                            AP.SendPrimeMessage("ACMSG_FORGE_SYNC")
-                        end
-                    end, "ap_ib_toggle_forge")
-                end
+                if AP.QueueServerRequest then AP:QueueServerRequest("ACMSG_FORGE_SYNC", nil, nil, NeedsWornRead) end
             end
             AP:ScheduleItemBankAutoEquip(0.10)
         else
@@ -1521,6 +1515,20 @@ do
     end
 
     function SS.onIBDel(guid)
+        local sp = SS.ibSplit
+        if sp.inFlightKind and sp.expected and sp.expected[guid] then
+            sp.expected[guid] = nil
+            sp.removed = sp.removed + 1
+            sp.inFlightAt = GetTime()
+            local approved = sp.approved
+            -- Only our own expected removal may advance the approved bank
+            -- revision. An intervening ADD/DEL must survive until revalidation.
+            if approved and approved.byGuid[guid] and SS.ib.revision == approved.revision + 1 then
+                approved.byGuid[guid] = nil
+                approved.remaining = approved.remaining - 1
+                approved.revision = SS.ib.revision
+            end
+        end
         if guid and SS.wh and SS.wh.ibg then
             local delEid = SS.wh.ibg[guid]
             SS.wh.ibg[guid] = nil
@@ -1787,6 +1795,12 @@ do
                     if SS.ib and SS.ib.worn then SS.ib.worn[slotId] = nil end
                 end
             end
+            -- A previous auto-equip can still be within its grace interval
+            -- when a mass forge starts. Never lose a manual replacement.
+            local forge = SS.valdris
+            if (vpBusy or (forge and (forge.batch or forge.nativeClick))) and SS.onValdrisEquipChanged then
+                SS.onValdrisEquipChanged(slotId)
+            end
             if recentAutoSwap then
                 if (not ibEq.inFlightSlotId) or (slotId == ibEq.inFlightSlotId) then
                     ibEq.inFlightGuid = nil
@@ -1796,12 +1810,7 @@ do
                 if AP:GetSetting("ibAutoEquip") == true then
                     AP:ScheduleItemBankAutoEquip(0.10)
                 end
-            elseif vpBusy then
-                -- Valdris unequip/restore swap: confirm restore immediately & never trigger 15s manual-swap grace lockout
-                if type(SS.onValdrisEquipChanged) == "function" then
-                    SS.onValdrisEquipChanged(slotId)
-                end
-            else
+            elseif not vpBusy then
                 -- If the changed slot now holds an UNABSORBED item (e.g. stock AutoSwap after combat or player equipping a leveling item),
                 -- do not freeze auto-equip for the other 16 slots for 15 seconds; only grace-pause when empty or absorbed gear was equipped.
                 local curLk = (slotId and type(GetInventoryItemLink) == "function") and GetInventoryItemLink("player", slotId) or nil
@@ -1899,7 +1908,7 @@ do
             ibEq.warmRetries = 0
             ibEq.budgetRetries = 0
             if AP:GetSetting("ibAutoEquip") == true then
-                if type(AP.forgeEquip) ~= "table" or next(AP.forgeEquip) == nil then
+                if NeedsWornRead() then
                     local afterRead = AP.AfterServerRead or AP.After
                     afterRead(5.5, RequestWornIfNeeded, "ap_ib_worn_sync")
                 end
@@ -2370,6 +2379,9 @@ do
     end
 
     function AP:CanItemBankAutoPutNow(ignoreAutoSetting)
+        if SS.bankIncomplete() then return false, "bank_incomplete" end
+        if AP.IsValdrisBusy(false, 0) then return false, "valdris" end
+        if AP.BankActionBusy("put") then return false, "bank_busy" end
         local now = GetTime()
         if not ignoreAutoSetting then
             if not (AP:GetSetting("ibAutoPut") == true) then
@@ -2386,9 +2398,6 @@ do
             end
             if IsBlockedPutWindowOpen() or (AP.aucEngine and AP.aucEngine.state ~= "IDLE") then
                 return false, "window_open"
-            end
-            if AP.IsValdrisBusy(false, 0) then
-                return false, "valdris"
             end
             if now < (ibPut.cooldownUntil or 0) then
                 return false, "cooldown"
@@ -2449,7 +2458,7 @@ do
         local canGo, reason = AP:CanItemBankAutoPutNow(manual == true)
         ibPut.lastReason = reason
         if not canGo then
-            if AP:GetSetting("ibAutoPut") == true and (reason == "manual_pause" or reason == "window_open" or reason == "valdris" or reason == "cursor" or reason == "dead" or reason == "casting" or reason == "cooldown") then
+            if AP:GetSetting("ibAutoPut") == true and (reason == "bank_busy" or reason == "manual_pause" or reason == "window_open" or reason == "valdris" or reason == "cursor" or reason == "dead" or reason == "casting" or reason == "cooldown") then
                 local d = (reason == "manual_pause") and math_max(0.35, (ibPut.manualPauseUntil or now) - now + 0.15)
                     or ((reason == "cooldown") and math_max(0.35, (ibPut.cooldownUntil or now) - now + 0.10))
                     or ((reason == "casting") and 0.30 or 0.60)
@@ -2793,11 +2802,14 @@ do
     end
 
     function AP:GetItemBankSplitPlan(keepForgeCopy)
+        if SS.bankIncomplete() then
+            return { available = false, reason = "Дождитесь полного списка банка", totalCount = 0, groupCount = 0, keptForge = 0, groups = {} }
+        end
         local keep = (keepForgeCopy ~= false)
         local now = GetTime()
-        local pib = rawget(_G, "PRIME_ItemBank")
-        local ibItems = (type(pib) == "table" and type(pib.items) == "table" and #pib.items > 0) and pib.items
-            or ((SS.ib and SS.ib.fullLoaded) and SS.ib.items or nil)
+        local pib = not SS.ib.fullLoaded and rawget(_G, "PRIME_ItemBank")
+        local ibItems = SS.ib.fullLoaded and SS.ib.items
+            or (type(pib) == "table" and type(pib.items) == "table" and #pib.items > 0 and pib.items)
         if not ibItems then
             return {
                 available = false,
@@ -2851,7 +2863,7 @@ do
                     if needKeep then
                         local keepKey = eid .. ":" .. sfx
                         local cur = keepPickByEid[keepKey]
-                        if not cur or forge > cur.forge then
+                        if not cur or forge > cur.forge or (forge == cur.forge and guid < cur.guid) then
                             keepPickByEid[keepKey] = { guid = guid, forge = forge, bKey = bKey }
                         end
                     end
@@ -2986,12 +2998,49 @@ do
         return sp
     end
 
-    function AP:StopItemBankSplit(why)
+    -- SPLITN addresses an entire variant, so counting groups is insufficient.
+    -- Freeze the precise GUIDs shown to the player and compare the unprocessed
+    -- remainder after every delay, including throttling and previous receipts.
+    local function SplitSelection(plan)
+        local approved = {
+            snapshotId = SS.ib.snapshotId, revision = SS.ib.revision or 0,
+            remaining = plan.totalCount, byGuid = {},
+        }
+        for _, group in ipairs(plan.groups) do
+            local variant = group.entry .. ":" .. group.sfx .. ":" .. group.forge
+            for _, guid in ipairs(group.guids) do approved.byGuid[guid] = variant end
+        end
+        return approved
+    end
+
+    local function MatchesSelection(approved, plan)
+        if not approved or not plan.available or not SS.ib.fullLoaded or SS.bankIncomplete()
+            or approved.snapshotId ~= SS.ib.snapshotId or approved.revision ~= (SS.ib.revision or 0)
+            or approved.remaining ~= plan.totalCount then return false end
+        for _, group in ipairs(plan.groups) do
+            local variant = group.entry .. ":" .. group.sfx .. ":" .. group.forge
+            for _, guid in ipairs(group.guids) do
+                if approved.byGuid[guid] ~= variant then return false end
+            end
+        end
+        return true
+    end
+
+    function AP:StopItemBankSplit(why, waitForResult)
         ibSplit.running = false
+        ibSplit.approved = nil
+        -- The server cannot cancel an accepted job. Drain it before another bank action.
+        if ibSplit.inFlightKind and (waitForResult or why == "user" or why == "combat" or why == "мертв") then
+            ibSplit.pending, ibSplit.scheduledAt = true, ibSplit.inFlightAt + 8
+            WakeItemDriver()
+            AP.Chat("|cff38bdf8[AttuneParser]|r Разбор остановлен. Ждём итог уже отправленной партии.")
+            AP:Fire("SERVER_SYNC_UPDATED", "IB_SPLIT_STOP")
+            return
+        end
         ibSplit.pending = false
         ibSplit.inFlightKind = nil
         ibSplit.inFlightGuid = nil
-        ibSplit.inFlightGuids = nil
+        ibSplit.inFlightGuids, ibSplit.expected = nil, nil
         ibSplit.inFlightCount = 0
         if why and DEFAULT_CHAT_FRAME then
             local msg = (why == "combat") and "остановлено (бой)"
@@ -3002,18 +3051,30 @@ do
     end
 
     function AP:RunItemBankSplitStep()
-        if not ibSplit.running then
+        if not ibSplit.running and not ibSplit.inFlightKind then
             return false, "stopped"
         end
-        if AP.IsInCombat() then
+        local now = GetTime()
+        if ibSplit.running and AP.IsInCombat() then
             AP:StopItemBankSplit("combat")
             return false, "combat"
         end
-        if type(UnitIsDeadOrGhost) == "function" and UnitIsDeadOrGhost("player") then
+        if ibSplit.running and type(UnitIsDeadOrGhost) == "function" and UnitIsDeadOrGhost("player") then
             AP:StopItemBankSplit("мертв")
             return false, "dead"
         end
-        local now = GetTime()
+        if ibSplit.inFlightKind then
+            -- IB_DEL is progress, never proof of a successful disenchant.
+            -- One cast per item without the perk. Wait for DSP_RES or DSP_MASS.
+            local deadline = (ibSplit.inFlightAt or now) + 8
+            if now >= deadline then
+                AP:StopItemBankSplit("нет подтверждения, проверьте банк и сумки")
+                return false, "timeout"
+            end
+            ibSplit.pending, ibSplit.scheduledAt = true, deadline
+            WakeItemDriver()
+            return false, "in_flight"
+        end
         if (type(UnitCastingInfo) == "function" and UnitCastingInfo("player"))
            or (type(UnitChannelInfo) == "function" and UnitChannelInfo("player")) then
             ibSplit.pending = true
@@ -3021,27 +3082,6 @@ do
             WakeItemDriver()
             return false, "casting"
         end
-        if ibSplit.inFlightKind then
-            if (now - (ibSplit.inFlightAt or 0)) < 3.5 then
-                ibSplit.pending = true
-                ibSplit.scheduledAt = now + 0.25
-                WakeItemDriver()
-                return false, "in_flight"
-            end
-            if ibSplit.inFlightGuid then
-                ibSplit.failUntil[ibSplit.inFlightGuid] = now + 30
-            end
-            if type(ibSplit.inFlightGuids) == "table" then
-                for _, fg in ipairs(ibSplit.inFlightGuids) do
-                    ibSplit.failUntil[fg] = now + 30
-                end
-            end
-            ibSplit.inFlightKind = nil
-            ibSplit.inFlightGuid = nil
-            ibSplit.inFlightGuids = nil
-            ibSplit.inFlightCount = 0
-        end
-
         if now < (AP._whisperHoldUntil or 0) then
             ibSplit.pending = true
             ibSplit.scheduledAt = math.max(now + 0.08, (AP._whisperHoldUntil or 0) + 0.04)
@@ -3056,7 +3096,16 @@ do
             return false, "rate_limit"
         end
 
+        if AP.IsValdrisBusy(false, 0) or AP.BankActionBusy("split") then
+            AP:StopItemBankSplit("начата другая операция")
+            return false, "busy"
+        end
+
         local sp = AP:GetItemBankSplitPlan(ibSplit.keepForgeCopy ~= false)
+        if not MatchesSelection(ibSplit.approved, sp) then
+            AP:StopItemBankSplit("остановлено. Состав банка или список доступных вещей изменился.")
+            return false, "bank_changed"
+        end
         if not sp.available or not sp.first then
             local cnt = ibSplit.doneCount or 0
             AP:StopItemBankSplit(cnt > 0 and ("завершено (расщеплено: " .. cnt .. ")") or (sp.reason or "готово"))
@@ -3081,6 +3130,8 @@ do
         end
         ibSplit.inFlightKind = g.canBatch and "splitn" or "split"
         ibSplit.inFlightGuid = (not g.canBatch) and g.guids[1] or nil
+        ibSplit.expected, ibSplit.removed, ibSplit.withdrawn = {}, 0, false
+        for _, guid in ipairs(flightGuids) do ibSplit.expected[guid] = true end
         ibSplit.inFlightGuids = flightGuids
         ibSplit.inFlightCount = sendCnt
         ibSplit.inFlightAt = now
@@ -3092,7 +3143,12 @@ do
         return true, g.canBatch and "splitn" or "split", g
     end
 
-    function AP:StartItemBankSplit(keepForgeCopy)
+    function AP:StartItemBankSplit(keepForgeCopy, approved)
+        if SS.bankIncomplete() or not SS.ib.fullLoaded then
+            return false, "Откройте Банк вещей и дождитесь полного списка."
+        end
+        if AP.BankActionBusy() then return false, "bank_busy" end
+        if AP.IsValdrisBusy(false, 0) then return false, "valdris" end
         if AP.IsInCombat() then
             return false, "combat"
         end
@@ -3100,24 +3156,31 @@ do
         if not sp.available or (sp.totalCount or 0) == 0 then
             return false, sp.reason or "no_candidates"
         end
+        ibSplit.approved = approved or SplitSelection(sp)
         ibSplit.running = true
         ibSplit.keepForgeCopy = (keepForgeCopy ~= false)
         ibSplit.doneCount = 0
         ibSplit.lastError = nil
         ibSplit.inFlightKind = nil
         ibSplit.inFlightGuid = nil
-        ibSplit.inFlightGuids = nil
+        ibSplit.inFlightGuids, ibSplit.expected = nil, nil
         ibSplit.inFlightCount = 0
         return AP:RunItemBankSplitStep()
     end
 
     function AP:PromptItemBankSplit(keepForgeCopy)
+        if SS.bankIncomplete() or not SS.ib.fullLoaded then
+            AP.Chat("|cffffd200[Разбор]|r Откройте Банк вещей и дождитесь полного списка.")
+            return false, "bank_incomplete"
+        end
         local sp = AP:GetItemBankSplitPlan(keepForgeCopy)
         if not sp.available or (sp.totalCount or 0) == 0 then
             AP.Chat("|cff38bdf8[AttuneParser]|r Расщепление дублей: " .. tostring(sp.reason or ("нет лишних поглощенных копий (под ковку оставлено: " .. tostring(sp.keptForge or 0) .. ")")))
             return false, sp.reason or "no_candidates"
         end
         if _G.StaticPopupDialogs and _G.StaticPopup_Show then
+            local approved = SplitSelection(sp)
+            local consumed = false
             _G.StaticPopupDialogs["ATTUNEPARSER_IB_SPLIT"] = {
                 text = string.format(
                     "Расщепить из Банка вещей: %d шт. (%d групп)?\n\nЗатрагиваются только полностью поглощенные дубли (сохранено копий под ковку до Титанического: %d; ЧС не трогается).",
@@ -3126,15 +3189,64 @@ do
                 button1 = YES or "Расщепить",
                 button2 = NO or "Отмена",
                 timeout = 0, whileDead = 1, hideOnEscape = 1, showAlert = 1,
-                OnAccept = function() AP:StartItemBankSplit(keepForgeCopy) end,
+                OnAccept = function()
+                    if consumed then return end
+                    consumed = true
+                    if not MatchesSelection(approved, AP:GetItemBankSplitPlan(keepForgeCopy)) then
+                        AP.Chat("|cffffd200[AttuneParser]|r Список банка изменился. Проверьте разбор заново.")
+                        return
+                    end
+                    AP:StartItemBankSplit(keepForgeCopy, approved)
+                end,
+                OnCancel = function() consumed = true end,
             }
             _G.StaticPopup_Show("ATTUNEPARSER_IB_SPLIT")
             return true, "prompt"
         end
-        return AP:StartItemBankSplit(keepForgeCopy)
+        return false, "Не удалось показать подтверждение расщепления."
+    end
+
+    function SS.onDisperseResult(kind, done, asked, reason)
+        if not ibSplit.inFlightKind or not ibSplit.expected then return end
+        if kind ~= ibSplit.inFlightKind then
+            -- A refused batch can report a single profession error.
+            if done == 0 and kind == "split" then AP:StopItemBankSplit("сервер отклонил расщепление") end
+            return
+        end
+        if kind == "split" and not ibSplit.withdrawn and done > 0 then return end
+        if asked ~= ibSplit.inFlightCount or done > ibSplit.removed then
+            AP:StopItemBankSplit("результат не совпал с изменениями банка")
+            return
+        end
+        if done ~= asked or reason ~= "" then
+            ibSplit.doneCount = (ibSplit.doneCount or 0) + done
+            AP:StopItemBankSplit("сервер остановил операцию, расщеплено " .. done .. " из " .. asked)
+            return
+        end
+        local now = GetTime()
+        ibSplit.pending = false
+        local ackCnt = tonumber(ibSplit.inFlightCount) or 1
+        ibSplit.doneCount = (ibSplit.doneCount or 0) + ackCnt
+        ibSplit.thrRetries = 0
+        ibSplit.inFlightKind = nil
+        ibSplit.inFlightGuid = nil
+        ibSplit.inFlightGuids, ibSplit.expected = nil, nil
+        ibSplit.inFlightCount = 0
+        ibSplit.lastError = nil
+        if ibSplit.running then
+            ibSplit.pending = true
+            ibSplit.scheduledAt = now + ((SS.ib and SS.ib.dspBatch) and 0.34 or 1.40)
+            WakeItemDriver()
+        end
+        AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
     end
 
     function SS.onIBSplitRes(code, text)
+        if not ibSplit.inFlightKind then return end
+        if code == 0 then
+            if text == "split" and ibSplit.inFlightKind == "split" then ibSplit.withdrawn = true end
+            return
+        end
         local now = GetTime()
         if code and code ~= 0 then
             local fGuid = ibSplit.inFlightGuid
@@ -3166,20 +3278,8 @@ do
             AP:StopItemBankSplit("отклонен: " .. ibSplit.lastError)
             return
         end
-        local ackCnt = tonumber(ibSplit.inFlightCount) or 1
-        ibSplit.doneCount = (ibSplit.doneCount or 0) + ackCnt
-        ibSplit.thrRetries = 0
-        ibSplit.inFlightKind = nil
-        ibSplit.inFlightGuid = nil
-        ibSplit.inFlightGuids = nil
-        ibSplit.inFlightCount = 0
-        ibSplit.lastError = nil
-        if ibSplit.running then
-            ibSplit.pending = true
-            ibSplit.scheduledAt = now + ((SS.ib and SS.ib.dspBatch) and 0.34 or 1.40)
-            WakeItemDriver()
-        end
-        AP:Fire("SERVER_SYNC_UPDATED", "ASMSG_IB_RES")
     end
 
 end
+
+AP.ModuleLoaded("ItemBank", 2)

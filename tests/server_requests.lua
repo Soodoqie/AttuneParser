@@ -575,7 +575,7 @@ end
 
 function cases.ap_login_native_reply()
     AP:RequestServerSync(false, {login = true})
-    fireReply("ATTUNE_STATS", "1:2:3")
+    fireReply("ATTUNE_STATS", "1\t0||")
     fireReply("FORGE_MAP", "")
     ticks(50)
     expect("ACMSG_ATTUNE_STATS_REQUEST", 0)
@@ -609,9 +609,9 @@ end
 
 function cases.ap_sockets_map_while_queued()
     AP.statsCalc.RequestSlotSocketsSync(true)
-    fireReply("SSOCK_MAP", "1:1:100")
+    fireReply("SSOCK_MAP", "1:0:100")
     ticks(20)
-    assert(AP.statsCalc.slotSockets.map[1][1] == 100)
+    assert(AP.statsCalc.slotSockets.map[1][0] == 100)
     expect("ACMSG_SSOCK_SYNC", 0)
 end
 
@@ -760,10 +760,19 @@ end
 function cases.ap_bank_actions_preserved()
     AP:OpenItemBank()
     AP:OpenResourceBank()
-    AP:TakeItemBankItem(7)
-    AP:TakeItemBankItem(8)
-    AP:SplitItemBankItem(9)
-    AP:PutAllToItemBank(2)
+    assert(AP:TakeItemBankItem(7))
+    assert(not AP:TakeItemBankItem(7) and not AP:SplitItemBankItem(7))
+    assert(AP:TakeItemBankItem(8))
+    assert(not AP:PutAllToItemBank(2))
+    expect("ACMSG_IB_TAKE", 2)
+    expect("ACMSG_IB_SPLIT", 0)
+    expect("ACMSG_IB_PUTALL", 0)
+    fireReply("IB_DEL", "7")
+    fireReply("IB_DEL", "8")
+    assert(AP:SplitItemBankItem(9))
+    assert(not AP:SplitItemBankItem(9) and not AP:PutAllToItemBank(2))
+    fireReply("DSP_RES", "ok\t413050\t1\t0\t0\t0\t270")
+    assert(AP:PutAllToItemBank(2))
     AP:DepositAllResources(3)
     expect("ACMSG_IB_TAKE", 1, "7")
     expect("ACMSG_IB_TAKE", 1, "8")
@@ -888,6 +897,70 @@ function cases.ap_rejected_commands()
     expect("ACMSG_BAGUM_OPEN", 0)
 end
 
+function cases.ap_native_autoabsorb_no_echo()
+    local refresh, localWrites = 0, 0
+    AP:RegisterCallback("AUTOSWAP_UPDATED", function() refresh = refresh + 1 end)
+    CustomAttuneAutoSwap = {on=false}
+    local function receive(field)
+        return function(value, fromServer)
+            if not fromServer then error("would send twice") end
+            localWrites = localWrites + 1
+            CustomAttuneAutoSwap[field] = value
+        end
+    end
+    local stock = CustomAttuneAutoSwap
+    stock.set, stock.setMask, stock.setQMask = receive("on"), receive("mask"), receive("quality")
+    AP.InstallWhisperObserver()
+    stock.on = true
+    SendServerMessage("ACMSG_AUTOABSORB_ON")
+    SendServerMessage("ACMSG_AAMASK_SET", "7")
+    SendServerMessage("ACMSG_AAQUAL_SET", "28")
+    -- Another observer of the same transport must not trigger more work.
+    AP._observeSync("ACMSG_AAQUAL_SET", GetTime(), "28", true)
+    assert(AP:GetAutoSwapSummary().on == true and AP.autoSwap.groupMask == 7 and AP.autoSwap.qualMask == 28)
+    assert(refresh == 3 and localWrites == 0)
+    assert(AP:SetAutoAbsorb(false) and AP:SetAutoAbsorb(false))
+    assert(AP:SetAutoAbsorbGroupBit(4, false) == 3)
+    assert(AP:SetAutoAbsorbQualBit(4, false) == 24)
+    assert(stock.on == false and stock.mask == 3 and stock.quality == 24)
+    assert(localWrites == 3 and refresh == 6)
+    expect("ACMSG_AUTOABSORB_OFF", 1)
+    expect("ACMSG_AUTOABSORB_ON", 1)
+    expect("ACMSG_AAMASK_SET", 2)
+    expect("ACMSG_AAQUAL_SET", 2)
+    AP._observeSync("ACMSG_AAMASK_SET", GetTime(), "32", true)
+    AP._observeSync("ACMSG_AAQUAL_SET", GetTime(), "1.5", true)
+    assert(AP.autoSwap.groupMask == 3 and AP.autoSwap.qualMask == 24)
+    SendServerMessage = function() return false end
+    assert(not AP:SetAutoAbsorb(true) and not AP.autoSwap.on and not stock.on)
+    assert(not AP:SetAutoAbsorbGroupBit(4,true) and stock.mask == 3 and localWrites == 3)
+end
+
+function cases.ap_autoabsorb_late_read_during_cooldown()
+    local stock = {on=false}
+    CustomAttuneAutoSwap = stock
+    stock.set = function(v, localOnly) if localOnly then stock.on = v end end
+    stock.setMask = function(v, localOnly) if localOnly then stock.mask = v end end
+    stock.setQMask = function(v, localOnly) if localOnly then stock.quality = v end end
+    local function choose()
+        assert(AP:SetAutoAbsorb(true))
+        assert(AP:SetAutoAbsorbGroupBit(4, true) == 7)
+        assert(AP:SetAutoAbsorbQualBit(4, false) == 56)
+    end
+    choose()
+    -- Both listeners process an old snapshot while writes are coalesced.
+    fireReply("AUTOABSORB", "0")
+    fireReply("AAMASK", "3")
+    fireReply("AAQUAL", "60")
+    stock.on, stock.mask, stock.quality = false, 3, 60
+    choose()
+    assert(AP.autoSwap.on and AP.autoSwap.groupMask == 7 and AP.autoSwap.qualMask == 56)
+    assert(stock.on and stock.mask == 7 and stock.quality == 56)
+    expect("ACMSG_AUTOABSORB_ON", 1)
+    expect("ACMSG_AAMASK_SET", 1)
+    expect("ACMSG_AAQUAL_SET", 1)
+end
+
 function cases.ap_repeated_settings()
     AP.autoSwap.unlocked = true
     for i = 1, 10 do
@@ -929,9 +1002,9 @@ function cases.ap_junk_scan_correlation()
     for i = 1, 10 do AP:ScanPetLootJunk(1) end
     expect("ACMSG_PETLOOT", 1, "junkscan:1")
     AP:ScanPetLootJunk(2)
-    fireReply("PETLOOT_JUNK", "1:3:0:0:0:0:0:0:1:0")
+    fireReply("PETLOOT_JUNK", "1:3:3:0:0:0:0:0:1:0")
     assert(AP.petLootJunk.askPending)
-    fireReply("PETLOOT_JUNK", "2:3:0:0:0:0:0:0:1:0")
+    fireReply("PETLOOT_JUNK", "2:3:3:0:0:0:0:0:1:0")
     assert(not AP.petLootJunk.askPending)
     expect("ACMSG_PETLOOT", 0, "junkgo:2")
 end
@@ -1393,6 +1466,12 @@ function cases.ap_bid_same_lot_after_send()
     assert(eng.state == "IDLE" and eng.boughtCount == 0 and eng.spentCopper == 0)
 end
 
+function cases.ap_bid_is_not_buyout()
+    local eng = startBid()
+    fireReply("AH_R", "BID\t1\tOK\t7001\tbid")
+    assert(eng.state == "IDLE" and eng.boughtCount == 0 and eng.spentCopper == 0)
+end
+
 function cases.ap_bid_ambiguous_receipt()
     local eng = startBid()
     nativeWhisper("AH_BID", "7002\t500000")
@@ -1424,7 +1503,7 @@ local function loginAndOpen(at)
     ticks(100)
     expect("ACMSG_GOLDVAULT", 1)
     expect("ACMSG_DUNGEON_LEVEL_INFO_REQUEST", 1)
-    expect("ACMSG_AOE_LOOT_TOGGLE", 1)
+    expect("ACMSG_AOE_LOOT_TOGGLE", 0)
 end
 
 function cases.tp_open_before_login_timer() loginAndOpen(49) end
@@ -1441,10 +1520,10 @@ function cases.tp_merge_state()
     expect("ACMSG_PEPE", 1, "req")
     sc:RequestAllStates(false)
     ticks(80)
-    expect("ACMSG_AOE_LOOT_TOGGLE", 1)
+    expect("ACMSG_AOE_LOOT_TOGGLE", 0)
     sc:RequestAllStates(true)
     ticks(80)
-    expect("ACMSG_AOE_LOOT_TOGGLE", 2)
+    expect("ACMSG_AOE_LOOT_TOGGLE", 0)
 end
 
 function cases.tp_skip_arrived_state()
@@ -1621,26 +1700,26 @@ local function nativeStateReads()
     SendAddonMessage("ACMSG_AOE_LOOT_TOGGLE", "", "WHISPER", "TestHero")
 end
 
-local function checkStateReads()
+local function checkStateReads(nativeLoot)
     ticks(80)
     expect("ACMSG_PRIMERET", 1, "get")
     expect("ACMSG_TALORIAN", 1, "get")
     expect("ACMSG_GOLDVAULT", 1, "get")
     expect("ACMSG_PEPE", 1, "req")
     expect("ACMSG_DUNGEON_LEVEL_INFO_REQUEST", 1, "")
-    expect("ACMSG_AOE_LOOT_TOGGLE", 1, "")
+    expect("ACMSG_AOE_LOOT_TOGGLE", nativeLoot and 1 or 0, "")
 end
 
 function cases.tp_native_state_first()
     nativeStateReads()
     sc:RequestAllStates(false)
-    checkStateReads()
+    checkStateReads(true)
 end
 
 function cases.tp_native_during_state_queue()
     sc:RequestAllStates(false)
     nativeStateReads()
-    checkStateReads()
+    checkStateReads(true)
 end
 
 function cases.tp_actions_are_not_reads()
@@ -1786,15 +1865,24 @@ function cases.tp_native_tier_and_same_value()
     nativeWhisper("DUNGEON_LEVEL_SET", 2)
     for i = 1, 10 do sc:SetDungeonTier(2) end
     expect("ACMSG_DUNGEON_LEVEL_SET", 1)
-    sc:SetDungeonTier(3)
-    sc:SetDungeonTier(2)
+    fireReply("DUNGEON_LEVEL_INFO_RESPONSE", "2")
+    ticks(8)
+    assert(sc:SetDungeonTier(2))
+    expect("ACMSG_DUNGEON_LEVEL_SET", 1)
+    assert(sc:SetDungeonTier(3))
+    assert(not sc:SetDungeonTier(2) and sc.dung.tier == 2)
+    fireReply("DUNGEON_LEVEL_INFO_RESPONSE", "3")
+    assert(sc:SetDungeonTier(2))
     expect("ACMSG_DUNGEON_LEVEL_SET", 3)
 end
 
 function cases.tp_mplus_tier_cooldown()
     MPlusV3 = {on = true}
     GetDungeonDifficulty = function() return 3 end
+    fireReply("DUNGEON_LEVEL_INFO_RESPONSE", "1")
     assert(sc:SetDungeonTier(2))
+    assert(not sc:SetDungeonTier(3) and sc.dung.tier == 1)
+    fireReply("DUNGEON_LEVEL_INFO_RESPONSE", "2")
     assert(not sc:SetDungeonTier(3) and sc.dung.tier == 2)
     ticks(6)
     assert(sc:SetDungeonTier(3))
@@ -1888,9 +1976,11 @@ function cases.tp_pepe_full_queue()
 end
 
 function cases.tp_retinue_change_cooldown()
-    local old = sc.ret.slots[2] or 0
+    fireReply("PRIMERET", "0\t4\t3\t2\t1\t0\t0\t0\t0\t1\t1")
     for i = 1, 10 do sc:CycleRetinueSlot(2) end
-    assert(sc.ret.slots[2] == (old + 1) % 5)
+    assert(sc.ret.slots[2] == 3)
+    fireReply("PRIMERET", "0\t3\t4\t2\t1\t0\t0\t0\t0\t1\t1")
+    assert(sc.ret.slots[2] == 4 and sc.ret.slots[1] == 3)
     expect("ACMSG_PRIMERET", 1)
     ticks(3)
     sc:CycleRetinueSlot(2)
@@ -1898,9 +1988,11 @@ function cases.tp_retinue_change_cooldown()
 end
 
 function cases.tp_tal_buff_and_auto()
+    fireReply("TALORIAN_STATE","7 0")
     for i = 1, 10 do sc:CastTalBuffNow() end
     expect("ACMSG_TALORIAN", 1, "buff")
     for i = 1, 10 do sc:SetTalAuto(true) end
+    fireReply("TALORIAN_STATE","7 1")
     sc:SetTalAuto(false)
     expect("ACMSG_TALORIAN", 1, "auto:1")
     expect("ACMSG_TALORIAN", 1, "auto:0")
@@ -1922,30 +2014,88 @@ function cases.tp_gold_and_settings_send_failure()
 end
 
 function cases.tp_reset_cooldown()
-    local calls = 0
+    local calls, prompts, instance = 0, 0, 77
+    GetNumSavedInstances = function() return 1 end
+    GetSavedInstanceInfo = function() return "Испытание чемпиона", instance, 180, 2, true, false end
     SendChatMessage = function(s, channel)
         assert(s == ".in un all" and channel == "SAY")
         calls = calls + 1
     end
+    StaticPopup_Show = function(key)
+        assert(key == "TALORIANTP_RESET_ALL")
+        prompts = prompts + 1
+        return {}
+    end
+    TP:OpenUI(1)
+    TalorianMainFrame.resetBtn._scripts.OnClick()
     for i = 1, 10 do TalorianTP_ResetAllCD() end
-    assert(calls == 1)
+    assert(calls == 0 and prompts == 1)
+    local popup = StaticPopupDialogs.TALORIANTP_RESET_ALL
+    assert(popup.text:find("100") and popup.text:find("Испытание чемпиона") and popup.text:find("Пепе"))
+    popup.OnCancel()
+    popup.OnAccept()
+    assert(calls == 0 and TalorianTP_ResetAllCD())
+    instance = 78
+    StaticPopupDialogs.TALORIANTP_RESET_ALL.OnAccept()
+    assert(calls == 0 and TalorianTP_ResetAllCD())
+    local accept = StaticPopupDialogs.TALORIANTP_RESET_ALL.OnAccept
+    _TickAll(21)
+    accept()
+    assert(calls == 0 and TalorianTP_ResetAllCD())
+    accept()
+    assert(calls == 0)
+    accept = StaticPopupDialogs.TALORIANTP_RESET_ALL.OnAccept
+    accept()
+    accept()
+    assert(calls == 1 and not TalorianTP_ResetAllCD())
     ticks(11)
-    TalorianTP_ResetAllCD()
-    assert(calls == 2)
+    assert(TalorianTP_ResetAllCD())
+    _IN_COMBAT = true
+    StaticPopupDialogs.TALORIANTP_RESET_ALL.OnAccept()
+    assert(calls == 1)
+    _IN_COMBAT = false
+    StaticPopup_Show = nil
+    assert(not TalorianTP_ResetAllCD() and calls == 1)
 end
 
 local function prepareBuild()
     PearkProgress = {[101] = {active = true}, [102] = {active = true}}
-    sc:CaptureBuildPreset(1, "Test")
+    _ReloadPerkData()
+    assert(sc:CaptureBuildPreset(1, "Test"))
     PearkProgress[101].active, PearkProgress[102].active = false, false
 end
 
 function cases.tp_build_repeated_start()
     prepareBuild()
     for i = 1, 10 do sc:ApplyBuildPreset(1) end
+    ticks(12)
+    expect("ACMSG_PERK_ACTIVATE", 1)
+    PearkProgress[101].active = true
+    fireReply("PERK_TASK_STARTED", "101:1:0:1:10")
     ticks(40)
     expect("ACMSG_PERK_ACTIVATE", 1, "101")
     expect("ACMSG_PERK_ACTIVATE", 1, "102")
+end
+
+function cases.tp_build_refused()
+    prepareBuild()
+    sc:ApplyBuildPreset(1)
+    fireReply("PERK_TASK_STARTED", "999:1:0:1:10")
+    fireReply("PERK_TASK_STARTED", "101")
+    fireReply("PERK_TASK_STARTED", "101abc")
+    ticks(12)
+    fireReply("PERK_ACTIVATE_FAILED", "101:limit")
+    ticks(40)
+    expect("ACMSG_PERK_ACTIVATE", 1)
+    assert(sc.statusLine:find("101",1,true))
+end
+
+function cases.tp_build_timeout()
+    prepareBuild()
+    sc:ApplyBuildPreset(1)
+    ticks(210)
+    expect("ACMSG_PERK_ACTIVATE", 1)
+    assert(sc.statusLine:find("не подтвердил",1,true))
 end
 
 function cases.tp_build_state_changed()
@@ -1998,6 +2148,8 @@ local function merchantFailure(hold)
     ticks(20)
     expect("ACMSG_PEPE", 1, "perks:2")
     expect("ACMSG_PEPE", 1, "perks:1")
+    assert(sc.pepe.lastMerchSwap == 1)
+    fireReply("PEPE_STATE", "1 7 1 3")
     assert(sc.pepe.lastMerchSwap == nil and sc.pepe.sel == 1)
 end
 
@@ -2005,6 +2157,7 @@ function cases.tp_merchant_direct_failure() merchantFailure(false) end
 function cases.tp_merchant_queued_failure() merchantFailure(true) end
 
 function cases.tp_buff_separate_from_auto()
+    fireReply("TALORIAN_STATE","7 0")
     sc:CastTalBuffNow()
     sc:SetTalAuto(true)
     sc:CastTalBuffNow()
@@ -2023,14 +2176,21 @@ function cases.tp_build_spec_native_first()
             SendServerMessage("ACMSG_ACTIVATE_SPEC", id .. ":" .. (currency - 1))
         end,
     }
-    sc:CaptureBuildPreset(1, "Test")
+    PearkProgress = {[101] = {active = true}}
+    _ReloadPerkData()
+    assert(sc:CaptureBuildPreset(1, "Test"))
     active = 1
+    _ReloadPerkData()
     C_Talent.SetActiveTalentGroup(3)
     for i = 1, 10 do sc:ApplyBuildPreset(1) end
     expect("ACMSG_ACTIVATE_SPEC", 1, "3:1")
     currency = 3
-    sc:ApplyBuildPreset(1)
-    expect("ACMSG_ACTIVATE_SPEC", 1, "3:2")
+    assert(not sc:ApplyBuildPreset(1))
+    expect("ACMSG_ACTIVATE_SPEC", 0, "3:2")
+    assert(sc.statusLine:find("цену", 1, true))
+    active = 3
+    _ReloadPerkData()
+    assert(sc:ApplyBuildPreset(1))
 end
 
 function cases.tp_aoe_silent_native_read_only_once()
@@ -2041,10 +2201,11 @@ function cases.tp_aoe_silent_native_read_only_once()
     expect("ACMSG_AOE_LOOT_TOGGLE", 1, "")
     sc:RequestAllStates(true)
     ticks(80)
-    expect("ACMSG_AOE_LOOT_TOGGLE", 2, "")
+    expect("ACMSG_AOE_LOOT_TOGGLE", 1, "")
 end
 
 function cases.tp_aoe_timeout_is_not_success()
+    AP.isHardmode = false -- optional protocol on other clients
     assert(sc:ToggleAoELoot())
     for i = 1, 10 do sc:ToggleAoELoot() end
     ticks(25)
@@ -2082,10 +2243,15 @@ local function captureDualSpec(setter)
     GetActiveTalentGroup = function() return active end
     SetActiveTalentGroup = setter
     PearkProgress = {[101] = {active = true}}
-    sc:CaptureBuildPreset(1, "Dual")
+    _ReloadPerkData()
+    assert(sc:CaptureBuildPreset(1, "Dual"))
     active = 1
     PearkProgress[101].active = false
-    return function() active = 2 end
+    _ReloadPerkData()
+    return function(wait)
+        active = 2
+        if not wait then _ReloadPerkData() end
+    end
 end
 
 function cases.tp_dual_spec_wait_before_perk()
@@ -2144,8 +2310,11 @@ function cases.tp_spec_missing_currency()
     local active = 3
     C_Talent = {GetActiveTalentGroup = function() return active end,
         SetActiveTalentGroup = function() error("currency is missing") end}
-    sc:CaptureBuildPreset(1, "Extra")
+    PearkProgress = {[101] = {active = true}}
+    _ReloadPerkData()
+    assert(sc:CaptureBuildPreset(1, "Extra"))
     active = 1
+    _ReloadPerkData()
     assert(not sc:ApplyBuildPreset(1))
     expect("ACMSG_ACTIVATE_SPEC", 0)
 end
@@ -2162,11 +2331,15 @@ end
 function cases.tp_spec_wait_for_perks()
     local confirm = captureDualSpec(function() end)
     sc:ApplyBuildPreset(1)
-    confirm()
+    confirm(true)
     PearkProgress = nil
     ticks(8)
     expect("ACMSG_PERK_ACTIVATE", 0)
     PearkProgress = {[101] = {active = false}}
+    ticks(6)
+    expect("ACMSG_PERK_ACTIVATE", 0)
+    expect("ACMSG_PERK_DATA_REQUEST", 1)
+    _ReloadPerkData(true)
     ticks(10)
     expect("ACMSG_PERK_ACTIVATE", 1)
 end
@@ -2175,7 +2348,8 @@ local function applyTwoPerks()
     local confirm = captureDualSpec(function() end)
     TalorianTP_DB.serverCtrl.buildPresets[1].pearkSetIds = {101,102}
     PearkProgress[102] = {active = false}
-    sc:ApplyBuildPreset(1)
+    _ReloadPerkData()
+    assert(sc:ApplyBuildPreset(1))
     confirm()
     ticks(4)
     expect("ACMSG_PERK_ACTIVATE", 1)
@@ -2208,8 +2382,11 @@ end
 
 function cases.tp_perk_option_preflight()
     PearkProgress = {[101] = {active = true}}
-    sc:CaptureBuildPreset(1, "Option")
-    PearkProgress = {[102] = {active = true}}
+    _ReloadPerkData()
+    assert(sc:CaptureBuildPreset(1, "Option"))
+    PearkProgress = {[101] = {active = false}, [102] = {active = true}}
+    _ReloadPerkData()
+    PerkInformTargetOptions = {[101] = {{value = 2}}}
     PerkInformRequiredTargetOption = {[101] = true}
     PearkTargetOptions = {}
     assert(not sc:ApplyBuildPreset(1))
@@ -2217,35 +2394,237 @@ function cases.tp_perk_option_preflight()
     expect("ACMSG_PERK_DEACTIVATE", 0)
     expect("ACMSG_PERK_ACTIVATE", 0)
     assert(sc.statusLine:find("101", 1, true))
+    PearkTargetOptions[101] = 4
+    assert(not sc:ApplyBuildPreset(1))
+    expect("ACMSG_PERK_DEACTIVATE", 0)
     PearkTargetOptions[101] = 2
     assert(sc:ApplyBuildPreset(1))
+    ticks(15)
+    expect("ACMSG_PERK_ACTIVATE", 0)
+    PearkProgress[102].active = false
+    fireReply("PERK_TASK_STOPPED", "102")
     ticks(15)
     expect("ACMSG_PERK_DEACTIVATE", 1)
     expect("ACMSG_PERK_ACTIVATE", 1)
 end
 
+local function prepareRecipe()
+    PRIME_SetForge = {
+        activeTree = 0, branchKnown = true, allowKnown = true, allowSet = {[12] = true, [34] = true},
+        branches = {[0] = {tree = 0, v2 = 12, v4 = 34, active = true}},
+        price = {forge = 0, reforge = 0, cur = 0, free = true},
+    }
+    PearkProgress = {[101] = {active = true}, [102] = {active = true}}
+    _ReloadPerkData()
+    local preset = assert(sc:CaptureBuildPreset(1, "Forge"))
+    PearkProgress[101].active, PearkProgress[102].active = false, false
+    return PRIME_SetForge, PRIME_SetForge.branches[0], preset
+end
+
 function cases.tp_forge_changed_during_preset()
-    PRIME_SetForge = {activeTree = 0, branches = {[0] = {tree = 0, v2 = 12, v4 = 34, active = true}}}
-    PearkProgress = {[101] = {active = true}}
-    sc:CaptureBuildPreset(1, "Forge")
-    PearkProgress[101].active = false
-    PRIME_SetForge.branches[0].v2 = 1
+    local sf, branch = prepareRecipe()
     assert(sc:ApplyBuildPreset(1))
-    PRIME_SetForge.branches[0].v2 = 12
+    branch.v2 = 1
+    PearkProgress[101].active = true
+    fireReply("PERK_TASK_STARTED", "101:1:0:1:10")
     ticks(15)
+    expect("ACMSG_PERK_ACTIVATE", 1)
+    expect("ACMSG_SFORGE_APPLY", 0)
+    assert(sc.statusLine:find("+101", 1, true))
+end
+
+function cases.tp_forge_before_spec_and_before_perks()
+    local sf, branch, preset = prepareRecipe()
+    local switches = 0
+    SetActiveTalentGroup = function() switches = switches + 1 end
+    preset.specGroup = 2
+    for _, pair in ipairs({{1,0}, {0,2}, {1,2}}) do
+        preset.sfV2, preset.sfV4 = unpack(pair)
+        assert(not sc:ApplyBuildPreset(1))
+    end
+    preset.sfV2, preset.sfV4 = 12, 34
+    PRIME_SetForge = nil
+    PearkProgress[101].active = true
+    assert(not sc:CaptureBuildPreset(1) and TalorianTP_DB.serverCtrl.buildPresets[1] == preset)
+    assert(not sc:ApplyBuildPreset(1))
+    PRIME_SetForge = sf
+    sf.activeTree = 1
+    assert(not sc:ApplyBuildPreset(1))
+    sf.activeTree, sf.busy = 0, true
+    assert(not sc:ApplyBuildPreset(1))
+    sf.busy, sf.allowSet[34] = false, false
+    assert(not sc:ApplyBuildPreset(1))
+    sf.allowSet[34] = true
+    branch.v2 = 1
+    assert(not sc:ApplyBuildPreset(1) and sc.statusLine:find("Тордана"))
+    preset.specGroup = 1
+    assert(not sc:ApplyBuildPreset(1))
+    assert(switches == 0)
+    expect("ACMSG_PERK_ACTIVATE", 0)
+    expect("ACMSG_SFORGE_APPLY", 0)
+end
+
+function cases.tp_forge_manual_price_and_updated_branch()
+    local sf, branch = prepareRecipe()
+    sf.F = {IsShown = function() return true end}
+    fireReply("SFORGE_OPEN", "1")
+    branch.v2, branch.v4 = 0, 0
+    assert(not sc:ApplyBuildPreset(1) and sc.statusLine:find("неизвестна"))
+    sf.price = {forge = 120, reforge = 30, cur = 70020, free = false}
+    fireReply("SFORGE_PRICE", "120\t30\t70020\t0")
+    assert(not sc:ApplyBuildPreset(1))
+    assert(sc.statusLine:find("120") and sc.statusLine:find("не хватает") and sc.statusLine:find("12+34",1,true))
+    GetItemCount = function(id) assert(id == 70020); return 153 end
+    branch.v2, branch.v4 = 1, 2
+    assert(not sc:ApplyBuildPreset(1))
+    assert(sc.statusLine:find("30") and sc.statusLine:find("есть 153"))
+    fireReply("SFORGE_RESULT", "APPLY\tOK\t1\tOK")
+    assert(not sc:ApplyBuildPreset(1))
+    expect("ACMSG_PERK_ACTIVATE", 0)
+    branch.v2, branch.v4 = 12, 34
+    assert(not sc:ApplyBuildPreset(1))
+    fireReply("SFORGE_BRANCH_END", "0\t5")
+    assert(not sc:ApplyBuildPreset(1))
+    fireReply("SFORGE_BRANCH", "0\t12\t34\t0\t1")
+    fireReply("SFORGE_BRANCH_END", "0\t5")
+    assert(sc:ApplyBuildPreset(1))
     expect("ACMSG_PERK_ACTIVATE", 1)
     expect("ACMSG_SFORGE_APPLY", 0)
 end
 
 function cases.tp_spec_cache_not_ready()
-    GetActiveTalentGroup = function() return 2 end
-    C_Talent = {GetActiveTalentGroup = function() return 1 end, GetSpecInfoCache = function() end}
-    local preset = sc:CaptureBuildPreset(1, "Native")
-    assert(preset.specGroup == 2)
+    local native, custom, cache = 1, 1, {}
+    GetActiveTalentGroup = function() return native end
+    C_Talent = {GetActiveTalentGroup = function() return custom end, GetSpecInfoCache = function() return cache end}
+    PearkProgress = {[101] = {active = true}, [102] = {active = false}}
+    _ReloadPerkData()
+    local saved = assert(sc:CaptureBuildPreset(1))
+    PearkProgress[102].active = true
+    native = 2
+    _FireEvent("ACTIVE_TALENT_GROUP_CHANGED", 2, 1)
+    assert(not sc:ApplyBuildPreset(1))
+    _ReloadPerkData()
+    assert(not sc:CaptureBuildPreset(1))
+    cache = nil
+    _ReloadPerkData()
+    assert(not sc:CaptureBuildPreset(1))
+    native, custom = 1, 2
+    _ReloadPerkData()
+    assert(not sc:CaptureBuildPreset(1))
+    assert(TalorianTP_DB.serverCtrl.buildPresets[1] == saved)
+    custom = 1
+    _FireEvent("ACTIVE_TALENT_GROUP_CHANGED", 1, 2)
+    assert(not sc:ApplyBuildPreset(1))
+    expect("ACMSG_PERK_DEACTIVATE", 0)
+    _ReloadPerkData()
+    assert(sc:ApplyBuildPreset(1))
+    expect("ACMSG_PERK_DEACTIVATE", 1, "102")
+end
+
+function cases.tp_spec_event_even_before_getters_update()
+    prepareBuild()
+    _FireEvent("ACTIVE_TALENT_GROUP_CHANGED", 2, 1)
+    assert(not sc:ApplyBuildPreset(1))
+    _ReloadPerkData()
+    assert(not sc:ApplyBuildPreset(1))
+    expect("ACMSG_PERK_ACTIVATE", 0)
+end
+
+function cases.tp_spec_delayed_custom_cache_recovers()
+    local confirm = captureDualSpec(function() end)
+    local custom = 1
+    C_Talent = {GetActiveTalentGroup = function() return custom end}
+    assert(sc:ApplyBuildPreset(1))
+    confirm(true)
+    _FireEvent("ACTIVE_TALENT_GROUP_CHANGED", 2, 1)
+    ticks(8)
+    expect("ACMSG_PERK_DATA_REQUEST", 0)
+    expect("ACMSG_PERK_ACTIVATE", 0)
+    custom = 2
+    ticks(7)
+    expect("ACMSG_PERK_DATA_REQUEST", 1)
+    _ReloadPerkData(true)
+    ticks(8)
+    expect("ACMSG_PERK_ACTIVATE", 1, "101")
+end
+
+function cases.tp_spec_overlapping_requests_need_fresh_read()
+    local confirm = captureDualSpec(function() end)
+    assert(sc:ApplyBuildPreset(1))
+    PearkDataRequestToken = 1
+    SendServerMessage("ACMSG_PERK_DATA_REQUEST", "ruRU")
+    confirm(true)
+    _FireEvent("ACTIVE_TALENT_GROUP_CHANGED", 2, 1)
+    PearkDataRequestToken = 2
+    SendServerMessage("ACMSG_PERK_DATA_REQUEST", "ruRU")
+    _ReloadPerkData(true)
+    ticks(6)
+    _ReloadPerkData(true)
+    ticks(8)
+    expect("ACMSG_PERK_DATA_REQUEST", 2)
+    expect("ACMSG_PERK_ACTIVATE", 0)
+    assert(not sc:ApplyBuildPreset(1))
+    _ReloadPerkData()
+    assert(sc:ApplyBuildPreset(1))
+    expect("ACMSG_PERK_ACTIVATE", 1, "101")
+end
+
+function cases.tp_spec_late_reply_to_previous_group()
+    local active = 1
+    GetActiveTalentGroup = function() return active end
+    PearkProgress = {[101] = {active = true}, [102] = {active = false}}
+    _ReloadPerkData()
+    local saved = assert(sc:CaptureBuildPreset(1))
+    PearkDataRequestToken = 7
+    SendServerMessage("ACMSG_PERK_DATA_REQUEST", "ruRU")
+    active = 2
+    _FireEvent("ACTIVE_TALENT_GROUP_CHANGED", 2, 1)
+    PearkProgress[102].active = true
+    _ReloadPerkData(true) -- late RESET + DONE for #1 while #2 is active
+    assert(not sc:CaptureBuildPreset(1))
+    assert(TalorianTP_DB.serverCtrl.buildPresets[1] == saved)
+    _ReloadPerkData(true) -- orphan replay
+    assert(not sc:CaptureBuildPreset(1))
+    PearkDataRequestToken = 8
+    SendServerMessage("ACMSG_PERK_DATA_REQUEST", "ruRU")
+    _ReloadPerkData(true)
+    assert(sc:CaptureBuildPreset(1).specGroup == 2)
+end
+
+function cases.tp_spec_pending_ignores_old_request()
+    local confirm = captureDualSpec(function() end)
+    assert(sc:ApplyBuildPreset(1))
+    PearkDataRequestToken = 4
+    SendServerMessage("ACMSG_PERK_DATA_REQUEST", "ruRU")
+    confirm(true)
+    _FireEvent("ACTIVE_TALENT_GROUP_CHANGED", 2, 1)
+    ticks(8)
+    expect("ACMSG_PERK_DATA_REQUEST", 1)
+    PearkProgress = {[101] = {active = true}, [102] = {active = true}}
+    _ReloadPerkData(true)
+    ticks(10)
+    expect("ACMSG_PERK_DEACTIVATE", 0)
+    expect("ACMSG_PERK_DATA_REQUEST", 2)
+    PearkProgress = {[101] = {active = false}}
+    _ReloadPerkData(true)
+    ticks(10)
+    expect("ACMSG_PERK_ACTIVATE", 1, "101")
+    expect("ACMSG_PERK_DEACTIVATE", 0)
+end
+
+function cases.tp_spec_token_changes_before_reset()
+    prepareBuild()
+    PearkDataRequestToken = 12
+    SendServerMessage("ACMSG_PERK_DATA_REQUEST", "ruRU")
+    PearkDataRequestToken = 13
+    _ReloadPerkData(true)
+    assert(not sc:ApplyBuildPreset(1))
+    expect("ACMSG_PERK_ACTIVATE", 0)
 end
 
 function cases.tp_repeated_perk_ids()
     PearkProgress = {[101] = {active = true}}
+    _ReloadPerkData()
     local preset = sc:CaptureBuildPreset(1, "Duplicate")
     preset.pearkSetIds = {"101", 101, 101}
     PearkProgress[101].active = false
@@ -2256,12 +2635,264 @@ end
 
 function cases.tp_malformed_preset_stops_before_send()
     PearkProgress = {[101] = {active = true}, [102] = {active = true}}
+    _ReloadPerkData()
     local preset = sc:CaptureBuildPreset(1, "Broken")
     for _, invalid in ipairs({{[1] = 101, [3] = 102}, "wrong", {101, -5}, {101, {}}}) do
         preset.pearkSetIds = invalid
         assert(not sc:ApplyBuildPreset(1))
         ticks(10)
     end
+    expect("ACMSG_PERK_DEACTIVATE", 0)
+    expect("ACMSG_PERK_ACTIVATE", 0)
+end
+
+function cases.tp_foreign_popups_never_accepted()
+    manualGossip(false)
+    _FireEvent("GOSSIP_CLOSED")
+    local selected, clicked = 0, 0
+    GetGossipOptions = function() return "Нексус", "gossip" end
+    SelectGossipOption = function(i) assert(i == 1); selected = selected + 1 end
+    for _, popup in ipairs({
+        {"GOSSIP_CONFIRM", "Сбросить сохранения за 100 золотых?"},
+        {"PARTY_INVITE", "Приглашает Талориан"},
+        {"OTHER_DIALOG", "Переместить вещь?"},
+        {"CONFIRM_PURCHASE", "Купить портал?"},
+    }) do
+        -- Each popup must be tested with a live route, including in one-shot mode.
+        TalorianTP_SetTarget("Нексус")
+        StaticPopup1 = {which = popup[1], IsVisible = function() return true end}
+        StaticPopup1Text = {GetText = function() return popup[2] end}
+        StaticPopup1Button1 = {IsVisible = function() return true end, Click = function() clicked = clicked + 1 end}
+        _FireEvent("GOSSIP_SHOW")
+        _FireEvent("GOSSIP_CONFIRM")
+        ticks(5)
+        _FireEvent("GOSSIP_CLOSED")
+        _FireEvent("GOSSIP_CONFIRM")
+        ticks(5)
+    end
+    assert(selected == 4 and clicked == 0)
+    TalorianTP_SetTarget("Нексус")
+    UnitName = function(u) return u == "player" and "TestHero" or "Другой NPC" end
+    UnitGUID = function() return "0xF130000123000001" end
+    _FireEvent("GOSSIP_SHOW")
+    _FireEvent("GOSSIP_CONFIRM")
+    ticks(30)
+    assert(selected == 4 and clicked == 0)
+end
+
+local function nativeSummon(auto, delay, favorite)
+    delay = delay or 0
+    fireReply("TALORIAN_STATE", auto and "7 1" or "7 0")
+    AP.InstallWhisperObserver()
+    summon()
+    AP.After(delay + 0.3, function() SendServerMessage("ACMSG_TALORIAN", "fx") end)
+    if favorite then AP.After(delay + 0.4, function() SendServerMessage("ACMSG_TALORIAN", "fav:Нексус") end) end
+    AP.After(delay + 2.3, function() SendServerMessage("ACMSG_TALORIAN", "summoned") end)
+    ticks(10)
+    sc.ret.near[2] = true
+    ticks(50)
+    expect("ACMSG_TALORIAN", 1, "summoned")
+    expect("ACMSG_TALORIAN", auto and 0 or 1, "buff")
+    assert(TP:TriggerBufferAutoCast("slash"))
+    expect("ACMSG_TALORIAN", auto and 1 or 2, "buff")
+end
+
+function cases.tp_summon_auto_native() nativeSummon(true) end
+function cases.tp_summon_auto_native_delayed() nativeSummon(true, 1.5) end
+function cases.tp_summon_native_interleaved_favorite() nativeSummon(true, 1.65, true) end
+function cases.tp_summon_no_auto_native() nativeSummon(false) end
+
+function cases.tp_favorite_wait_for_reply()
+    assert(not sc:ToggleTalFav("Нексус"))
+    fireReply("TALORIAN_FAV", "")
+    assert(sc:ToggleTalFav("Нексус"))
+    for i = 1, 10 do assert(not sc:ToggleTalFav("Нексус")) end
+    assert(not sc.tal.fav["Нексус"])
+    _FireEvent("CHAT_MSG_ADDON", "ASMSG_TALORIAN_FAV", "Нексус", "WHISPER", "Other")
+    assert(not sc.tal.fav["Нексус"])
+    fireReply("TALORIAN_FAV", "Око")
+    ticks(10)
+    assert(not sc:ToggleTalFav("Нексус"))
+    expect("ACMSG_TALORIAN", 1, "fav:Нексус")
+    fireReply("TALORIAN_FAV", "Око\tНексус")
+    assert(sc.tal.fav["Нексус"] and sc:ToggleTalFav("Нексус"))
+    ticks(55)
+    assert(sc.tal.fav["Нексус"] and not sc:ToggleTalFav("Нексус"))
+    expect("ACMSG_TALORIAN", 2, "fav:Нексус")
+    fireReply("TALORIAN_FAV", "Око")
+    assert(not sc.tal.fav["Нексус"] and sc:ToggleTalFav("Нексус"))
+end
+
+function cases.tp_perk_snapshot_requires_matching_done()
+    prepareBuild()
+    local saved = TalorianTP_DB.serverCtrl.buildPresets[1]
+    PearkProgress = {}
+    AP:Fire("PERK_DATA_REQUESTED")
+    fireReply("PERK_DATA_RESET", "")
+    PEARK_DATA_LOADING = true
+    IsShiftKeyDown = function() return true end
+    assert(not sc:CaptureBuildPreset(1) and not sc:ApplyBuildPreset(1))
+    PearkProgress = {[101] = {active = true}}
+    PEARK_DATA_LOADING = false
+    assert(not sc:CaptureBuildPreset(1) and not sc:ApplyBuildPreset(1))
+    GetActiveTalentGroup = function() return 2 end
+    fireReply("PERK_DATA_DONE", "")
+    fireReply("PERK_DATA_DONE", "")
+    assert(not sc:CaptureBuildPreset(1) and not sc:ApplyBuildPreset(1))
+    _ReloadPerkData()
+    PearkProgress = nil
+    assert(not sc:CaptureBuildPreset(1) and not sc:ApplyBuildPreset(1))
+    assert(TalorianTP_DB.serverCtrl.buildPresets[1] == saved)
+    expect("ACMSG_PERK_ACTIVATE", 0)
+    expect("ACMSG_PERK_DEACTIVATE", 0)
+end
+
+function cases.tp_perk_done_incomplete_and_late_delta()
+    prepareBuild()
+    local saved = TalorianTP_DB.serverCtrl.buildPresets[1]
+    AP:Fire("PERK_DATA_REQUESTED")
+    fireReply("PERK_DATA_RESET", "")
+    PearkProgress = {[101] = {active = true}}
+    fireReply("PERK_DATA_DONE", "")
+    assert(not sc:CaptureBuildPreset(1))
+    PearkProgress[102] = {active = false}
+    fireReply("PERK_PROGRESS", "102:0:1:0:1:0")
+    assert(not sc:CaptureBuildPreset(1) and not sc:ApplyBuildPreset(1))
+    AP:Fire("PERK_DATA_REQUESTED")
+    fireReply("PERK_DATA_RESET", "")
+    fireReply("PERK_PROGRESS", "102:0:1:0:1:bad")
+    fireReply("PERK_DATA_DONE", "")
+    assert(not sc:CaptureBuildPreset(1) and not sc:ApplyBuildPreset(1))
+    assert(TalorianTP_DB.serverCtrl.buildPresets[1] == saved)
+    PearkDataRequestToken = 3
+    AP:Fire("PERK_DATA_REQUESTED")
+    fireReply("PERK_DATA_RESET", "")
+    PearkDataRequestToken = 4
+    fireReply("PERK_DATA_DONE", "")
+    assert(not sc:CaptureBuildPreset(1))
+    _ReloadPerkData()
+    assert(sc:CaptureBuildPreset(1))
+end
+
+function cases.tp_perk_empty_explicit_only()
+    prepareBuild()
+    local saved = TalorianTP_DB.serverCtrl.buildPresets[1]
+    PearkProgress = {}
+    _ReloadPerkData()
+    assert(not sc:CaptureBuildPreset(1))
+    assert(TalorianTP_DB.serverCtrl.buildPresets[1] == saved)
+    IsShiftKeyDown = function() return true end
+    local empty = assert(sc:CaptureBuildPreset(2))
+    PearkProgress = {[101] = {active = true}, [403] = {active = true}}
+    PerkInformAlwaysActive = {[403] = true}
+    _ReloadPerkData()
+    saved.pearkSetIds = {403}
+    assert(not sc:ApplyBuildPreset(1))
+    saved.pearkSetIds = {} -- Legacy empty selection lacks confirmation.
+    assert(not sc:ApplyBuildPreset(1))
+    IsShiftKeyDown = function() return false end
+    assert(not sc:ApplyBuildPreset(2))
+    IsShiftKeyDown = function() return true end
+    assert(sc:ApplyBuildPreset(2))
+    expect("ACMSG_PERK_DEACTIVATE", 1, "101")
+    PearkProgress[101].active = false
+    fireReply("PERK_TASK_STOPPED", "101")
+    ticks(20)
+    expect("ACMSG_PERK_DEACTIVATE", 1)
+    assert(empty.emptyConfirmed and #empty.pearkSetIds == 0)
+end
+
+function cases.tp_perk_unavailable_stops_before_removal()
+    prepareBuild()
+    PearkProgress = {[102] = {active = true}, [103] = {active = true}}
+    _ReloadPerkData()
+    assert(not sc:ApplyBuildPreset(1))
+    PearkProgress[101] = {active = false}
+    _ReloadPerkData()
+    PerkInformActivationLocked = {[101] = true}
+    assert(not sc:ApplyBuildPreset(1))
+    PerkInformActivationLocked = nil
+    PerkInformAlwaysActive = {[101] = true}
+    assert(not sc:ApplyBuildPreset(1))
+    PerkInformAlwaysActive = nil
+    AP:Fire("PERK_DATA_REQUESTED")
+    fireReply("PERK_DATA_RESET", "")
+    fireReply("PERK_SET_BLOCK", "101")
+    fireReply("PERK_DATA_DONE", "")
+    assert(not sc:ApplyBuildPreset(1))
+    expect("ACMSG_PERK_DEACTIVATE", 0)
+    expect("ACMSG_PERK_ACTIVATE", 0)
+end
+
+function cases.tp_perk_cap_and_exemptions()
+    PearkProgress = {}
+    for id = 1, 6 do PearkProgress[id] = {active = true} end
+    _ReloadPerkData()
+    local preset = assert(sc:CaptureBuildPreset(1))
+    PearkProgress[1].active = false
+    PearkProgress[7] = {active = true}
+    _ReloadPerkData()
+    assert(not sc:ApplyBuildPreset(1))
+    assert(sc.statusLine:find("5", 1, true))
+    table.remove(preset.pearkSetIds)
+    PerkInformAlwaysActive = {[7] = true}
+    assert(not sc:ApplyBuildPreset(1))
+    expect("ACMSG_PERK_DEACTIVATE", 0)
+    for _, row in ipairs(PearkSets) do row.categoryID = 6 end
+    preset.pearkSetIds[6] = 6
+    assert(sc:ApplyBuildPreset(1))
+    expect("ACMSG_PERK_ACTIVATE", 1, "1")
+    expect("ACMSG_PERK_DEACTIVATE", 0)
+end
+
+function cases.tp_perk_combinable_and_success_then_failure()
+    prepareBuild()
+    PerkInformTargetOptions = {[101] = {{value=1}, {value=2, combinable=true}, {value=4, combinable=true}}}
+    PerkInformTargetOptionLimit, PearkTargetOptions = {[101] = 1}, {[101] = 7}
+    assert(not sc:ApplyBuildPreset(1))
+    PearkTargetOptions[101] = 3
+    assert(sc:ApplyBuildPreset(1))
+    PearkProgress[101].active = true
+    fireReply("PERK_TASK_STARTED", "101:1:0:1:10")
+    ticks(10)
+    fireReply("PERK_ACTIVATE_FAILED", "102:limit")
+    ticks(100)
+    assert(sc.statusLine:find("+101",1,true) and sc.statusLine:find("102",1,true))
+    expect("ACMSG_PERK_ACTIVATE", 2)
+end
+
+function cases.tp_perk_saved_option_changed()
+    PearkProgress = {[101] = {active = true}, [102] = {active = false}}
+    PerkInformTargetOptions = {[101] = {{value=1}, {value=2}}}
+    PearkTargetOptions = {[101] = 2}
+    _ReloadPerkData()
+    local saved = assert(sc:CaptureBuildPreset(1))
+    PearkTargetOptions[101] = 1
+    PearkProgress[101].active, PearkProgress[102].active = false, true
+    assert(not sc:ApplyBuildPreset(1))
+    assert(saved.pearkOptions[101] == 2 and PearkTargetOptions[101] == 1)
+    expect("ACMSG_PERK_DEACTIVATE", 0)
+    PearkTargetOptions[101] = 2
+    assert(sc:ApplyBuildPreset(1))
+    expect("ACMSG_PERK_DEACTIVATE", 1, "102")
+end
+
+function cases.tp_perk_state_refresh_cancels_queue()
+    prepareBuild()
+    assert(sc:ApplyBuildPreset(1))
+    _ReloadPerkData()
+    fireReply("PERK_TASK_STARTED", "101:1:0:1:10")
+    ticks(40)
+    expect("ACMSG_PERK_ACTIVATE", 1)
+end
+
+function cases.tp_spec_new_target_missing()
+    local confirm = captureDualSpec(function() end)
+    assert(sc:ApplyBuildPreset(1))
+    PearkProgress = {[102] = {active = true}}
+    confirm()
+    ticks(20)
+    assert(sc.statusLine:find("Спек #2",1,true) and sc.statusLine:find("101",1,true))
     expect("ACMSG_PERK_DEACTIVATE", 0)
     expect("ACMSG_PERK_ACTIVATE", 0)
 end

@@ -944,19 +944,12 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                     end
                 end
             end
-            for _, it in pairs(AP.petLootItems or {}) do
-                if type(it) == "table" and it.itemId then
-                    PushOwned(map, it.itemId, "petloot", tonumber(it.forgeTier) or 0, "item:" .. it.itemId)
-                end
-            end
-            local ppl = rawget(_G, "PRIME_PetLoot")
-            if type(ppl) == "table" and type(ppl.items) == "table" then
-                for _, it in pairs(ppl.items) do
-                    if type(it) == "table" then
-                        local peid = tonumber(it.entry or it.itemId or it.id)
-                        if peid then
-                            PushOwned(map, peid, "petloot", tonumber(it.forge or it.forgeTier) or 0, "item:" .. peid)
-                        end
+            for _, it in pairs(AP.OwnedPetLoot()) do
+                if type(it) == "table" then
+                    local eid = tonumber(it.itemId or it.entry or it.id)
+                    if eid then
+                        PushOwned(map, eid, "petloot", tonumber(it.forgeTier or it.forge) or 0,
+                            it.itemId and AP.PetLootLink(it) or ("item:" .. eid))
                     end
                 end
             end
@@ -965,12 +958,22 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
 
         local INV_TO_MORKEL_SLOT = { [1] = 1, [3] = 3, [5] = 5, [20] = 5, [7] = 7, [10] = 10 }
         local MORKEL_ITEM_TO_TIER = {}
-        for _, sDef in ipairs(AP.MORKEL_SETS or {}) do
-            for _, eid in ipairs(sDef.items or {}) do
-                MORKEL_ITEM_TO_TIER[eid] = sDef.tier
+        local previousLevel = {[264]=251, [277]=264}
+        for _, set in ipairs(AP.MORKEL_SETS or {}) do
+            local bySlot = {}
+            for _, eid in ipairs(set.items) do
+                MORKEL_ITEM_TO_TIER[eid] = set.tier
+                local meta = MORKEL_META[eid]
+                local slot = INV_TO_MORKEL_SLOT[meta.inv]
+                bySlot[slot] = bySlot[slot] or {}
+                bySlot[slot][meta.ilvl] = eid
+                meta.class, meta.slot = set.cls, slot
+            end
+            for _, eid in ipairs(set.items) do
+                local meta = MORKEL_META[eid]
+                meta.previous = bySlot[meta.slot][previousLevel[meta.ilvl]]
             end
         end
-
         local MORKEL_CUR_ORDER = { 47241, 49426, 70000, 70017, 70018, 70019, 70020 }
         local MORKEL_CUR_RANK = {}
         for idx, cid in ipairs(MORKEL_CUR_ORDER) do MORKEL_CUR_RANK[cid] = idx end
@@ -995,28 +998,10 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
 
         SS.morkelLive = SS.morkelLive or { expected = 0, byEntry = {}, updatedAt = 0 }
 
-        local function EnsureMorKelCostDB()
-            AttuneParserDB = AttuneParserDB or {}
-            local c = AttuneParserDB.morkelCostCache
-            if type(c) ~= "table" then
-                c = { byItem = {}, byGradeSlot = {}, byGrade = {} }
-                AttuneParserDB.morkelCostCache = c
-            end
-            c.byItem = c.byItem or {}
-            c.byGradeSlot = c.byGradeSlot or {}
-            c.byGrade = c.byGrade or {}
-            return c
-        end
-
-        local function CloneCostList(list)
-            local out = {}
-            for _, comp in ipairs(list or {}) do
-                local ci, cn = tonumber(comp.item), tonumber(comp.count)
-                if ci and ci > 0 and cn and cn > 0 then
-                    out[#out + 1] = { item = ci, count = cn }
-                end
-            end
-            return out
+        local function GradeLabel(tier, grade)
+            if grade <= 0 then return tier .. " (без кэша)" end
+            if grade == 1 then return tier end
+            return tier .. "." .. (grade - 1)
         end
 
         local function ResolveMorKelGradeKey(eid, fallbackTier)
@@ -1028,11 +1013,12 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
             local meta = MORKEL_META[eid]
             local ilvl = tonumber(meta and meta.ilvl) or 0
             if ilvl <= 0 and type(GetItemInfo) == "function" then
-                ilvl = tonumber(select(4, GetItemInfo(eid))) or 0
+                local _, _, _, level = GetItemInfo(eid)
+                ilvl = tonumber(level) or 0
             end
             if tier and ilvl > 0 then
                 local gr = DetectSubGrade(tier, ilvl)
-                if gr and gr > 0 then return tier .. "." .. gr end
+                if gr and gr > 0 then return GradeLabel(tier, gr) end
             end
             if type(fallbackTier) == "string" and fallbackTier ~= "" and fallbackTier ~= "DONE" then
                 return fallbackTier
@@ -1040,50 +1026,21 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
             return tier or "T9"
         end
 
-        local function RecordMorKelStepCost(eid, gradeKey, slotCode, step, costList)
-            if not costList or #costList == 0 or step == nil then return end
-            local db = EnsureMorKelCostDB()
-            local sKey = tostring(step)
-            if eid and eid > 0 then
-                db.byItem[eid] = db.byItem[eid] or {}
-                db.byItem[eid][sKey] = CloneCostList(costList)
+        local function LookupMorKelStepCost(eid, step)
+            local live = SS.morkelLive.byEntry[eid]
+            if live and #live.cost > 0 and ((live.status == 0 and step == 0)
+                or (live.status == 1 and live.next == step)) then
+                return live.cost
             end
-            if gradeKey and gradeKey ~= "" then
-                if slotCode and slotCode > 0 then
-                    db.byGradeSlot[gradeKey] = db.byGradeSlot[gradeKey] or {}
-                    db.byGradeSlot[gradeKey][slotCode] = db.byGradeSlot[gradeKey][slotCode] or {}
-                    db.byGradeSlot[gradeKey][slotCode][sKey] = CloneCostList(costList)
-                end
-                db.byGrade[gradeKey] = db.byGrade[gradeKey] or {}
-                db.byGrade[gradeKey][sKey] = CloneCostList(costList)
+            local meta = MORKEL_META[eid]
+            if AP.isHardmode and meta then
+                return AP.Rules.MorKelPrice(meta.ilvl, meta.slot, meta.class, meta.previous, step)
             end
         end
 
-        local function LookupMorKelStepCost(eid, gradeKey, slotCode, step)
-            local sKey = tostring(step)
-            local live = SS.morkelLive and SS.morkelLive.byEntry and SS.morkelLive.byEntry[eid]
-            if live and live.cost and #live.cost > 0 then
-                local liveStep = (live.status == 0) and 0 or live.next
-                if liveStep == step then
-                    return live.cost, "live"
-                end
-            end
-            local db = EnsureMorKelCostDB()
-            local bi = db.byItem[eid]
-            if bi and bi[sKey] and #bi[sKey] > 0 then
-                return bi[sKey], "item"
-            end
-            if gradeKey and gradeKey ~= "" then
-                local gs = db.byGradeSlot[gradeKey]
-                if gs and slotCode and gs[slotCode] and gs[slotCode][sKey] and #gs[slotCode][sKey] > 0 then
-                    return gs[slotCode][sKey], "slot"
-                end
-                local bg = db.byGrade[gradeKey]
-                if bg and bg[sKey] and #bg[sKey] > 0 then
-                    return bg[sKey], "grade"
-                end
-            end
-            return nil, nil
+        local function MorKelSpendable(id)
+            -- The NPC checks GetItemCount(id) without bank or resource storage.
+            return type(GetItemCount) == "function" and (GetItemCount(id, false) or 0) or 0
         end
 
         local function AddCostIntoTotals(totals, costList)
@@ -1116,7 +1073,7 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
             return ids
         end
 
-        local function ComputeMorKelPieceCost(eid, gradeKey, invId, doneTier, isCompleted, owned, ownedForge)
+        local function ComputeMorKelPieceCost(eid, doneTier, isCompleted, ownedForge)
             local out = {
                 totals = {},
                 steps = {},
@@ -1130,26 +1087,12 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
             if isCompleted or (doneTier and doneTier >= 3) then
                 return out
             end
-            local slotCode = INV_TO_MORKEL_SLOT[invId] or 0
-            local steps = {}
-            if owned then
-                local isClosedBank = (owned.where == "bank") and not (_G.BankFrame and _G.BankFrame:IsShown())
-                local startF = isClosedBank
-                    and math_max(tonumber(ownedForge) or 0, math_max(0, doneTier or -1))
-                    or math_max(0, tonumber(ownedForge) or 0)
-                for s = startF + 1, 3 do
-                    steps[#steps + 1] = s
-                end
-            else
-                -- У Мор'Кела при отсутствии физической вещи на руках (даже при doneTier 0/1/2) нужно заново купить базу (step=0 -> Эпик T1), затем T2 и T3.
-                steps = { 0, 2, 3 }
-            end
-
+            local steps = AP.Rules.MorKelSteps(doneTier, ownedForge)
             out.steps = steps
             out.totalSteps = #steps
             out.nextStep = steps[1]
             for idx, s in ipairs(steps) do
-                local cList = LookupMorKelStepCost(eid, gradeKey, slotCode, s)
+                local cList = LookupMorKelStepCost(eid, s)
                 if cList and #cList > 0 then
                     out.knownSteps = out.knownSteps + 1
                     AddCostIntoTotals(out.totals, cList)
@@ -1164,7 +1107,10 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
 
         function SS.onMorKelMsg(prefix, message)
             message = tostring(message or "")
-            if prefix == "ASMSG_MORKEL_OPEN" then
+            if prefix == "ASMSG_MORKEL_CLOSE" then
+                SS.morkelLive.byEntry = {}
+                AP:Fire("SERVER_SYNC_UPDATED", prefix)
+            elseif prefix == "ASMSG_MORKEL_OPEN" then
                 SS.morkelLive.expected = tonumber(message) or 0
                 SS.morkelLive.byEntry = {}
                 SS.morkelLive.updatedAt = (type(GetTime) == "function" and GetTime()) or 0
@@ -1180,7 +1126,11 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                         local cur = tonumber(curS) or -1
                         local nx = tonumber(nxS) or 0
                         local st = tonumber(stS) or 0
-                        if eid > 0 then
+                        local valid = (st == 0 and cur == -1 and nx == 0)
+                            or (st == 1 and cur >= 0 and cur < 3 and nx == cur + 1)
+                            or (st == 2 and cur >= 0 and cur <= 3 and nx == 0)
+                            or (st == 3 and cur == 3 and nx == 0)
+                        if eid > 0 and valid and costS then
                             local costList = {}
                             if costS and costS ~= "" then
                                 for comp in costS:gmatch("[^|]+") do
@@ -1194,6 +1144,7 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                             local gradeKey = ResolveMorKelGradeKey(eid, tierS)
                             SS.morkelLive.byEntry[eid] = {
                                 iset = iset,
+                                ownedEpoch = AP._ownedEpoch,
                                 tier = tierS or "",
                                 gradeKey = gradeKey,
                                 slotCode = sc,
@@ -1202,12 +1153,6 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                                 status = st,
                                 cost = costList,
                             }
-                            if #costList > 0 then
-                                local step = (st == 0) and 0 or ((nx >= 1 and nx <= 3) and nx or nil)
-                                if step ~= nil then
-                                    RecordMorKelStepCost(eid, gradeKey, sc, step, costList)
-                                end
-                            end
                             changed = true
                         end
                     end
@@ -1225,48 +1170,46 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
             end
         end
 
+        -- T10 exchange costs include one specific item per slot. Never count
+        -- extra copies of a helmet towards a missing chest or another set.
+        local function CostRows(totals, full)
+            local rows, pieces = {}, {name="Части предыдущего комплекта", need=0, have=0}
+            for _, cid in ipairs(SortedCurrencyIds(totals)) do
+                local need, have = totals[cid], MorKelSpendable(cid)
+                if MORKEL_META[cid] and not full then
+                    pieces.need = pieces.need + need
+                    pieces.have = pieces.have + math.min(have, need)
+                else
+                    local name = (full and MORKEL_CUR_FULL[cid]) or MORKEL_CUR_SHORT[cid]
+                    if not name then
+                        name = (MORKEL_META[cid] and MORKEL_META[cid].name)
+                            or (type(GetItemInfo) == "function" and GetItemInfo(cid)) or ("#" .. cid)
+                    end
+                    rows[#rows+1] = {itemId=cid, name=name, need=need, have=have}
+                end
+            end
+            if pieces.need > 0 then rows[#rows+1] = pieces end
+            return rows
+        end
+
         function AP:FormatMorKelCost(totals, opts)
             opts = opts or {}
-            local ids = SortedCurrencyIds(totals)
-            if #ids == 0 then return "" end
-            local sep = opts.sep or ", "
             local parts = {}
-            for _, cid in ipairs(ids) do
-                local need = totals[cid] or 0
-                local have = AP.GetCurrencyCountTotal and AP:GetCurrencyCountTotal(cid) or 0
-                local col = (have >= need) and "|cff40ff40" or "|cffff9f43"
-                local nm = (opts.fullNames and MORKEL_CUR_FULL[cid]) or MORKEL_CUR_SHORT[cid]
-                if not nm then
-                    local gi = (type(GetItemInfo) == "function") and GetItemInfo(cid) or nil
-                    nm = gi or ("#" .. cid)
-                end
-                local icStr = ""
-                if opts.withIcons and type(GetItemIcon) == "function" then
-                    local ic = GetItemIcon(cid)
-                    if ic then icStr = "|T" .. ic .. ":13:13:0:0|t " end
-                end
-                parts[#parts + 1] = string.format("%s%s%d|r %s", icStr, col, need, nm)
+            for _, row in ipairs(CostRows(totals, opts.fullNames)) do
+                local col = (row.have >= row.need) and "|cff40ff40" or "|cffff9f43"
+                local icon = row.itemId and opts.withIcons and GetItemIcon and GetItemIcon(row.itemId)
+                local image = icon and ("|T" .. icon .. ":13:13:0:0|t ") or ""
+                parts[#parts+1] = string.format("%s%s%d|r %s", image, col, row.need, row.name)
             end
-            return table.concat(parts, sep)
+            return table.concat(parts, opts.sep or ", ")
         end
 
         function AP:GetMorKelCostBreakdownLines(costObj)
-            local lines = {}
-            if not costObj or not costObj.totals then return lines end
-            local ids = SortedCurrencyIds(costObj.totals)
-            for _, cid in ipairs(ids) do
-                local need = costObj.totals[cid] or 0
-                local have = AP.GetCurrencyCountTotal and AP:GetCurrencyCountTotal(cid) or 0
-                local nm = MORKEL_CUR_FULL[cid] or ((type(GetItemInfo) == "function") and GetItemInfo(cid)) or ("Предмет #" .. cid)
-                local shortDef = math_max(0, need - have)
-                lines[#lines + 1] = {
-                    itemId = cid,
-                    name = nm,
-                    need = need,
-                    have = have,
-                    deficit = shortDef,
-                    enough = (have >= need),
-                }
+            if not costObj or not costObj.totals then return {} end
+            local lines = CostRows(costObj.totals, false)
+            for _, row in ipairs(lines) do
+                row.deficit = math_max(0, row.need - row.have)
+                row.enough = row.deficit == 0
             end
             return lines
         end
@@ -1317,8 +1260,18 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                         local remStats = (info and info.remainStats) or 0
                         local isComp = (info and info.isCompleted) == true
                         local owForge = ow and (tonumber(ow.forge) or 0) or nil
-                        local gradeKey = (grade > 0) and (sDef.tier .. "." .. grade) or sDef.tier
-                        local pieceCost = ComputeMorKelPieceCost(eid, gradeKey, invId, doneTier, isComp, ow, owForge)
+                        -- Status 1/3 confirms absorbed progress. Status 2 only confirms
+                        -- a physical copy, which may have moved since the NPC replied.
+                        local live = SS.morkelLive.byEntry[eid]
+                        if live and (live.status == 1 or live.status == 3) and live.cur > doneTier then
+                            doneTier = live.cur
+                            isComp = doneTier == 3
+                            curPct = AP.TIER_PCT[doneTier] or 0
+                            remStats = AP:ProjectGain(eid, 0, AP.TIER_PCT[3], curPct)
+                        elseif live and live.status == 2 and live.ownedEpoch == AP._ownedEpoch then
+                            owForge = math_max(owForge or -1, live.cur)
+                        end
+                        local pieceCost = ComputeMorKelPieceCost(eid, doneTier, isComp, owForge)
                         local rec = {
                             eid = eid,
                             name = (giName and giName ~= "" and giName) or (meta and meta.name) or (info and info.name) or ("Предмет #" .. eid),
@@ -1352,7 +1305,7 @@ local tonumber, tostring, pairs, ipairs = tonumber, tostring, pairs, ipairs
                                 tier = sDef.tier,
                                 grade = grade,
                                 gradeIlvl = gradeIlvl,
-                                gradeLabel = (grade > 0) and (sDef.tier .. "." .. grade) or (sDef.tier .. " (без кэша)"),
+                                gradeLabel = GradeLabel(sDef.tier, grade),
                                 name = sDef.name,
                                 role = sDef.role,
                                 cls = sDef.cls,
